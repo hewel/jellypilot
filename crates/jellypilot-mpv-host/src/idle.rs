@@ -6,10 +6,11 @@
 //! application owns inhibition instead, mirroring mpv's `playback_active`
 //! semantics (inhibit only while a file is loaded and unpaused).
 //!
-//! Wayland binds `zwp_idle_inhibit_manager_v1` on the presentation surface;
-//! X11 suspends the screensaver on a private connection (suspension is
-//! per-connection and lifts automatically if the process dies). Both are
-//! driven by the same desired/surface reconciliation in [`IdleInhibit`].
+//! Wayland binds `zwp_idle_inhibit_manager_v1` once per display connection and
+//! creates/destroys per-surface inhibitors on the presentation surface; X11
+//! suspends the screensaver on a private connection (suspension is
+//! per-connection and lifts automatically if the process dies). Both are driven
+//! by the same desired/surface reconciliation in [`IdleInhibit`].
 //!
 //! Handle lifetime contract: the caller transfers native display and window
 //! owners ([`std::any::Any`] clones) into this struct for as long as a binding
@@ -21,11 +22,19 @@
 //! disconnects the borrowed display.
 
 use std::any::Any;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::Error;
+
+static WAYLAND_REGISTRY_INITS: AtomicU64 = AtomicU64::new(0);
+
+/// Cumulative Wayland `wl_registry` initializations attempted by [`IdleInhibit`].
+pub fn wayland_registry_inits() -> u64 {
+    WAYLAND_REGISTRY_INITS.load(Ordering::Relaxed)
+}
 
 /// Opaque owner keeping a native display or window object alive.
 type Owner = Arc<dyn Any + Send + Sync>;
@@ -33,34 +42,61 @@ type Owner = Arc<dyn Any + Send + Sync>;
 /// A bound inhibitor plus the owners that keep its raw handles valid.
 ///
 /// `_bound` is an opaque RAII guard: dropping it performs the protocol
-/// teardown (Wayland `destroy` requests, X11 resume) on a best-effort basis —
-/// teardown requests are queued and flushed, but a failed flush is silently
-/// discarded. There is no consumer for release errors, and the server drops
-/// the objects when the display connection closes anyway.
+/// teardown (Wayland `zwp_idle_inhibitor_v1.destroy`, X11 resume) on a
+/// best-effort basis — teardown requests are queued and flushed, while the
+/// cached display session (if any) outlives `Active` via struct field order.
 struct Active {
     _bound: Box<dyn Any + Send>,
     _display: Owner,
     _window: Owner,
 }
 
+enum SessionError {
+    /// Transient failure (such as outbound socket `WouldBlock`): keep the
+    /// cached display session so retrying does not allocate another `wl_registry`.
+    Transient(Error),
+    /// The bound protocol global was removed or the display connection failed
+    /// fatally: retire this display session and stop retrying until `display_changed`.
+    Terminal(Error),
+}
+
+trait DisplaySession: Send {
+    /// Services non-blocking protocol events (such as `wl_registry.global_remove`)
+    /// and returns `false` if the bound manager is no longer usable.
+    fn poll(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn acquire(
+        &mut self,
+        surface: RawWindowHandle,
+        token: u64,
+    ) -> Result<Box<dyn Any + Send>, SessionError>;
+}
+
 /// Selects how [`IdleInhibit`] binds a platform inhibitor.
 enum Binder {
     Native,
     #[cfg(test)]
-    Recording(Arc<std::sync::Mutex<Vec<Event>>>),
+    Recording(Arc<std::sync::Mutex<RecordingState>>),
 }
 
 /// Reconciles the desired inhibition state with the registered display and
 /// presentation surface. All methods are idempotent; callers may invoke them
 /// on every projection update.
 pub struct IdleInhibit {
-    /// Declared first so the bound inhibitor is released before the surface
-    /// and display owners whose handles it was created from.
+    /// Declared first so any bound per-surface inhibitor sends its `destroy`
+    /// request before `session` tears down the manager/queue or `display` and
+    /// `surfaces` drop the native handle owners.
     active: Option<Active>,
+    /// Cached per-display manager session, dropped after `active` and before
+    /// `display`'s `Owner` releases the borrowed native display connection.
+    session: Option<Box<dyn DisplaySession>>,
     binder: Binder,
     desired: bool,
-    /// Set once the compositor or server reports the mechanism absent; avoids
-    /// re-attempting a bind that can never succeed until the display changes.
+    /// Set once the compositor or server reports the mechanism absent, removes
+    /// the bound manager global, or suffers a fatal display error; avoids
+    /// re-attempting `wl_registry` initialization until `display_changed`.
     unsupported: bool,
     display: Option<(RawDisplayHandle, Owner)>,
     surfaces: Vec<SurfaceSlot>,
@@ -86,6 +122,7 @@ impl IdleInhibit {
     pub const fn new() -> Self {
         Self {
             active: None,
+            session: None,
             binder: Binder::Native,
             desired: false,
             unsupported: false,
@@ -97,19 +134,25 @@ impl IdleInhibit {
         }
     }
 
-    /// Takes ownership of the display once at compositor creation. The raw
-    /// handle is extracted from the exact retained owner, so the stored
-    /// pointer cannot outlive the object it names; a changed display
-    /// invalidates any binding bound against the old one.
+    /// Takes ownership of the display at compositor creation.
+    ///
+    /// Replacing the display tears down any active inhibitor first, then the
+    /// cached display session, and invalidates surfaces/selection registered
+    /// against the previous display so handles from two connections can never
+    /// be mixed. `desired` and monotonic surface tokens survive so stale drops
+    /// from the old display remain harmless no-ops.
     pub fn display_changed<D>(&mut self, display: D)
     where
         D: HasDisplayHandle + Send + Sync + 'static,
     {
+        self.active = None;
+        self.session = None;
+        self.surfaces.clear();
+        self.selected = None;
         let handle = display.display_handle().ok().map(|handle| handle.as_raw());
         self.display = handle.map(|handle| (handle, Arc::new(display) as Owner));
         self.unsupported = false;
-        self.active = None;
-        self.sync();
+        self.last_error = None;
     }
 
     /// Registers a native surface without changing presentation ownership.
@@ -154,21 +197,24 @@ impl IdleInhibit {
     }
 
     /// Drives the desired state from the playback projection. Acquires on the
-    /// rising edge, releases on the falling edge, and is a no-op otherwise.
+    /// rising edge, releases on the falling edge, and services pending protocol
+    /// notifications on steady calls.
     pub fn set_desired(&mut self, desired: bool) {
         self.desired = desired;
         self.sync();
     }
 
-    /// Releases any binding and forgets all registered handles. Used at
-    /// compositor teardown; `desired` is preserved so a later compositor can
-    /// re-acquire without the session re-asserting.
+    /// Releases any binding, tears down the cached display session, and forgets
+    /// all registered handles. Used at compositor teardown; `desired` is
+    /// preserved so a later compositor can re-acquire without re-assertion.
     pub fn shutdown(&mut self) {
         self.active = None;
+        self.session = None;
         self.surfaces.clear();
         self.selected = None;
         self.display = None;
         self.unsupported = false;
+        self.last_error = None;
     }
 
     /// Whether a platform inhibitor is currently bound.
@@ -186,7 +232,25 @@ impl IdleInhibit {
         self.last_error.as_deref()
     }
 
+    fn poll_session(&mut self) -> bool {
+        let Some(session) = self.session.as_mut() else {
+            return true;
+        };
+        if let Err(error) = session.poll() {
+            // Drop active inhibitor before retiring the session whose manager created it.
+            self.active = None;
+            self.session = None;
+            self.unsupported = true;
+            self.last_error = Some(error.to_string());
+            return false;
+        }
+        true
+    }
+
     fn sync(&mut self) {
+        if !self.poll_session() {
+            return;
+        }
         if !self.desired || self.unsupported {
             self.active = None;
             return;
@@ -194,41 +258,65 @@ impl IdleInhibit {
         if self.active.is_some() {
             return;
         }
-        let surface = self
+        let Some((display, display_owner)) = self.display.clone() else {
+            return;
+        };
+        let Some(surface_index) = self
             .surfaces
             .iter()
-            .find(|slot| Some(slot.token) == self.selected);
-        let (Some((display, display_owner)), Some(surface)) = (self.display.clone(), surface)
+            .position(|slot| Some(slot.token) == self.selected)
         else {
             return;
         };
-        let bound = match &self.binder {
-            Binder::Native => bind_native(display, surface.handle),
-            #[cfg(test)]
-            Binder::Recording(events) => {
-                events
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(Event::Acquired(surface.token));
-                Ok(Some(Box::new(RecordedBound {
-                    events: Arc::clone(events),
-                }) as Box<dyn Any + Send>))
+        let surface_token = self.surfaces[surface_index].token;
+        let surface_handle = self.surfaces[surface_index].handle;
+        let surface_owner = Arc::clone(&self.surfaces[surface_index].owner);
+
+        if self.session.is_none() {
+            let opened = match &self.binder {
+                Binder::Native => open_native_session(display, Arc::clone(&display_owner)),
+                #[cfg(test)]
+                Binder::Recording(state) => open_recording_session(Arc::clone(state)),
+            };
+            match opened {
+                Ok(Some(session)) => {
+                    self.session = Some(session);
+                }
+                Ok(None) => {
+                    self.unsupported = true;
+                    self.last_error = None;
+                    return;
+                }
+                Err(SessionError::Transient(error)) => {
+                    self.last_error = Some(error.to_string());
+                    return;
+                }
+                Err(SessionError::Terminal(error)) => {
+                    self.unsupported = true;
+                    self.last_error = Some(error.to_string());
+                    return;
+                }
             }
+        }
+
+        let Some(session) = self.session.as_mut() else {
+            return;
         };
-        match bound {
-            Ok(Some(bound)) => {
+        match session.acquire(surface_handle, surface_token) {
+            Ok(bound) => {
                 self.last_error = None;
                 self.active = Some(Active {
                     _bound: bound,
                     _display: display_owner,
-                    _window: Arc::clone(&surface.owner),
+                    _window: surface_owner,
                 });
             }
-            Ok(None) => {
-                self.unsupported = true;
-                self.last_error = None;
+            Err(SessionError::Transient(error)) => {
+                self.last_error = Some(error.to_string());
             }
-            Err(error) => {
+            Err(SessionError::Terminal(error)) => {
+                self.session = None;
+                self.unsupported = true;
                 self.last_error = Some(error.to_string());
             }
         }
@@ -241,63 +329,62 @@ impl Default for IdleInhibit {
     }
 }
 
-/// Binds a platform inhibitor for the given handles.
-///
-/// `Ok(None)` means the compositor or server lacks the mechanism; `Err` is a
-/// transient failure worth retrying on the next state change.
-fn bind_native(
+fn open_native_session(
     display: RawDisplayHandle,
-    surface: RawWindowHandle,
-) -> Result<Option<Box<dyn Any + Send>>, Error> {
+    display_owner: Owner,
+) -> Result<Option<Box<dyn DisplaySession>>, SessionError> {
     match display {
-        RawDisplayHandle::Wayland(display) => match surface {
-            RawWindowHandle::Wayland(surface) => {
-                // SAFETY: the registered owners keep the display and window
-                // objects alive for the binding's lifetime; the handles are
-                // real libwayland objects from winit's client_system backend.
-                unsafe {
-                    wayland::Inhibitor::new(
-                        display.display.as_ptr().cast(),
-                        surface.surface.as_ptr().cast(),
-                    )
-                }
-                .map(|inhibitor| inhibitor.map(|i| Box::new(i) as Box<dyn Any + Send>))
-            }
-            _ => Err(Error::from("Wayland display with a non-Wayland surface")),
-        },
-        RawDisplayHandle::Xcb(_) | RawDisplayHandle::Xlib(_) => x11::Inhibitor::new()
-            .map(|inhibitor| inhibitor.map(|i| Box::new(i) as Box<dyn Any + Send>)),
+        RawDisplayHandle::Wayland(display) => {
+            // SAFETY: `display_owner` is moved into `wayland::Session` and
+            // dropped last, keeping the real libwayland `wl_display` from
+            // winit's `client_system` backend valid for the session's lifetime.
+            unsafe { wayland::Session::new(display.display.as_ptr().cast(), display_owner) }
+                .map(|session| session.map(|session| Box::new(session) as Box<dyn DisplaySession>))
+        }
+        RawDisplayHandle::Xcb(_) | RawDisplayHandle::Xlib(_) => x11::Session::new()
+            .map(|session| session.map(|session| Box::new(session) as Box<dyn DisplaySession>)),
         _ => Ok(None),
     }
 }
 
 #[cfg(target_os = "linux")]
 mod wayland {
+    use std::any::Any;
     use std::ffi::c_void;
-    use wayland_client::backend::{Backend, ObjectId};
+    use std::sync::atomic::Ordering;
+
+    use raw_window_handle::RawWindowHandle;
+    use wayland_client::backend::{Backend, ObjectId, WaylandError};
     use wayland_client::globals::{registry_queue_init, GlobalList, GlobalListContents};
-    use wayland_client::protocol::wl_registry::WlRegistry;
+    use wayland_client::protocol::wl_registry::{self, WlRegistry};
     use wayland_client::protocol::wl_surface::WlSurface;
     use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
     use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
     use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1;
 
-    use super::Error;
+    use super::{DisplaySession, Error, Owner, SessionError, WAYLAND_REGISTRY_INITS};
 
-    /// Wayland state for the inhibitor's private event queue. The registry's
-    /// global list is maintained internally by `registry_queue_init`; the
-    /// inhibitor objects emit no events.
-    struct State;
+    /// Private queue state tracking whether the compositor removed the bound
+    /// `zwp_idle_inhibit_manager_v1` global while the display stays open.
+    struct State {
+        manager_name: Option<u32>,
+        manager_removed: bool,
+    }
 
     impl Dispatch<WlRegistry, GlobalListContents> for State {
         fn event(
-            _: &mut Self,
+            state: &mut Self,
             _: &WlRegistry,
-            _: <WlRegistry as Proxy>::Event,
+            event: <WlRegistry as Proxy>::Event,
             _: &GlobalListContents,
             _: &Connection,
             _: &QueueHandle<Self>,
         ) {
+            if let wl_registry::Event::GlobalRemove { name } = event {
+                if state.manager_name == Some(name) {
+                    state.manager_removed = true;
+                }
+            }
         }
     }
 
@@ -325,105 +412,194 @@ mod wayland {
         }
     }
 
-    /// A `zwp_idle_inhibitor_v1` bound on the application's surface.
-    ///
-    /// Field order matters: `inhibitor`, `manager`, and `globals` are
-    /// destroyed before `connection`/`_queue` so their teardown requests still
-    /// reach the wire. The caller retains the window owner, keeping
-    /// `wl_surface` alive for the inhibitor's lifetime.
-    pub struct Inhibitor {
+    struct BoundInhibitor {
         inhibitor: ZwpIdleInhibitorV1,
-        manager: ZwpIdleInhibitManagerV1,
-        globals: Option<GlobalList>,
         connection: Connection,
-        _queue: EventQueue<State>,
     }
 
-    impl Inhibitor {
-        /// Binds `zwp_idle_inhibit_manager_v1` on the foreign display and
-        /// creates an inhibitor for `surface`.
+    impl Drop for BoundInhibitor {
+        fn drop(&mut self) {
+            self.inhibitor.destroy();
+            let _ = self.connection.flush();
+        }
+    }
+
+    /// Cached Wayland `zwp_idle_inhibit_manager_v1` bound once per display.
+    ///
+    /// Field order matters: `manager` and `globals` send teardown requests on
+    /// `connection`/`queue` before `_display` releases the foreign `wl_display`.
+    pub struct Session {
+        manager: ZwpIdleInhibitManagerV1,
+        globals: Option<GlobalList>,
+        state: State,
+        queue: EventQueue<State>,
+        connection: Connection,
+        _display: Owner,
+    }
+
+    impl Session {
+        /// Initializes one `wl_registry` on the foreign display and binds
+        /// `zwp_idle_inhibit_manager_v1` for reuse across pause/resume, reopen,
+        /// and PiP surface transitions.
         ///
         /// # Safety
-        /// `display` and `surface` must be live libwayland `wl_display` /
-        /// `wl_surface` objects owned by the caller, and must remain valid
-        /// until the returned inhibitor is dropped. Owner retention is
-        /// required regardless of whether the backend tracks liveness for the
-        /// adopted ids; the caller's contract is the sole guarantee that the
-        /// surface outlives the binding.
+        /// `display` must be a live libwayland `wl_display` kept valid by
+        /// `display_owner` for the lifetime of the returned session.
         pub unsafe fn new(
             display: *mut c_void,
-            surface: *mut c_void,
-        ) -> Result<Option<Self>, Error> {
-            // SAFETY: the caller guarantees `display` is a live wl_display.
+            display_owner: Owner,
+        ) -> Result<Option<Self>, SessionError> {
+            // SAFETY: `display_owner` retains the live `wl_display` and is
+            // stored as the final field of `Session`.
             let backend = unsafe { Backend::from_foreign_display(display.cast()) };
             let connection = Connection::from_backend(backend);
-            let (globals, queue) = registry_queue_init::<State>(&connection)
-                .map_err(|_| Error::from("Wayland registry roundtrip failed"))?;
-            // SAFETY: the caller guarantees `surface` is a live wl_surface;
-            // from_ptr also verifies the interface name matches. Adopted
-            // before any object creation so a failure leaves nothing behind.
-            let surface = unsafe {
-                ObjectId::from_ptr(WlSurface::interface(), surface.cast())
-                    .and_then(|id| WlSurface::from_id(&connection, id))
-                    .map_err(|_| Error::from("surface handle is not a wl_surface"))
+            // Count before `registry_queue_init`: it sends `wl_display.get_registry`
+            // prior to its fallible initial roundtrip.
+            WAYLAND_REGISTRY_INITS.fetch_add(1, Ordering::Relaxed);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "sole per-display Wayland global initialization; reused across all inhibitor transitions"
+            )]
+            let (globals, mut queue) =
+                registry_queue_init::<State>(&connection).map_err(|error| {
+                    SessionError::Terminal(Error::from(format!(
+                        "Wayland registry roundtrip failed: {error}"
+                    )))
+                })?;
+            let mut state = State {
+                manager_name: None,
+                manager_removed: false,
             };
-            let surface = match surface {
-                Ok(surface) => surface,
+            let _ = queue.dispatch_pending(&mut state);
+
+            let interface = ZwpIdleInhibitManagerV1::interface().name;
+            let found = globals.contents().with_list(|list| {
+                list.iter()
+                    .find(|global| global.interface == interface)
+                    .map(|global| (global.name, global.version))
+            });
+            let Some((manager_name, version)) = found else {
+                globals.destroy();
+                let _ = connection.flush();
+                return Ok(None);
+            };
+            if version < 1 {
+                globals.destroy();
+                let _ = connection.flush();
+                return Err(SessionError::Terminal(Error::from(
+                    "idle-inhibit bind: unsupported version",
+                )));
+            }
+            state.manager_name = Some(manager_name);
+            let manager: ZwpIdleInhibitManagerV1 =
+                globals
+                    .registry()
+                    .bind(manager_name, 1, &queue.handle(), ());
+
+            match connection.flush() {
+                Ok(()) => {}
+                Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(error) => {
-                    globals.destroy();
-                    let _ = connection.flush();
-                    return Err(error);
-                }
-            };
-            // Everything after this point must release the globals on
-            // failure; the borrowed display outlives us, so nothing cleans
-            // these objects up implicitly.
-            let built = (|| {
-                let manager = match globals.bind::<ZwpIdleInhibitManagerV1, State, ()>(
-                    &queue.handle(),
-                    1..=1,
-                    (),
-                ) {
-                    Ok(manager) => manager,
-                    Err(wayland_client::globals::BindError::NotPresent) => return Ok(None),
-                    Err(error) => return Err(Error::from(format!("idle-inhibit bind: {error}"))),
-                };
-                let inhibitor = manager.create_inhibitor(&surface, &queue.handle(), ());
-                if connection.flush().is_err() {
-                    // Queue the teardown requests so a later successful flush
-                    // cannot leave a live inhibitor behind after we report
-                    // failure.
-                    inhibitor.destroy();
                     manager.destroy();
-                    return Err(Error::from("Wayland flush failed"));
-                }
-                Ok(Some((inhibitor, manager)))
-            })();
-            match built {
-                Ok(Some((inhibitor, manager))) => Ok(Some(Self {
-                    inhibitor,
-                    manager,
-                    globals: Some(globals),
-                    connection,
-                    _queue: queue,
-                })),
-                Ok(None) => {
                     globals.destroy();
                     let _ = connection.flush();
-                    Ok(None)
+                    return Err(SessionError::Terminal(Error::from(format!(
+                        "Wayland manager flush failed: {error}"
+                    ))));
+                }
+            }
+
+            Ok(Some(Self {
+                manager,
+                globals: Some(globals),
+                state,
+                queue,
+                connection,
+                _display: display_owner,
+            }))
+        }
+
+        fn drain_pending(&mut self) -> Result<(), Error> {
+            match self.connection.flush() {
+                Ok(()) => {}
+                Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => {
+                    return Err(Error::from(format!(
+                        "Wayland idle queue flush failed: {error}"
+                    )))
+                }
+            }
+            self.queue
+                .dispatch_pending(&mut self.state)
+                .map_err(|error| {
+                    Error::from(format!("Wayland idle queue dispatch failed: {error}"))
+                })?;
+            if self.state.manager_removed {
+                return Err(Error::from(
+                    "Wayland zwp_idle_inhibit_manager_v1 global was removed",
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    impl DisplaySession for Session {
+        fn poll(&mut self) -> Result<(), Error> {
+            self.drain_pending()
+        }
+
+        fn acquire(
+            &mut self,
+            surface: RawWindowHandle,
+            _token: u64,
+        ) -> Result<Box<dyn Any + Send>, SessionError> {
+            self.drain_pending().map_err(SessionError::Terminal)?;
+            let RawWindowHandle::Wayland(surface) = surface else {
+                return Err(SessionError::Terminal(Error::from(
+                    "Wayland display with a non-Wayland surface",
+                )));
+            };
+            // SAFETY: `IdleInhibit` retains the surface owner inside `Active`
+            // until `BoundInhibitor` is dropped, and `from_ptr` verifies the
+            // libwayland proxy's interface matches `wl_surface`.
+            let surface = unsafe {
+                ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast())
+                    .and_then(|id| WlSurface::from_id(&self.connection, id))
+                    .map_err(|_| {
+                        SessionError::Terminal(Error::from("surface handle is not a wl_surface"))
+                    })?
+            };
+            let inhibitor = self
+                .manager
+                .create_inhibitor(&surface, &self.queue.handle(), ());
+            match self.connection.flush() {
+                // `WouldBlock` leaves the serialized `create_inhibitor` request
+                // queued in `wayland-backend`; retain the bound guard and flush
+                // remaining bytes on subsequent ticks rather than churning
+                // create/destroy pairs under backpressure.
+                Ok(()) => Ok(Box::new(BoundInhibitor {
+                    inhibitor,
+                    connection: self.connection.clone(),
+                })),
+                Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    Ok(Box::new(BoundInhibitor {
+                        inhibitor,
+                        connection: self.connection.clone(),
+                    }))
                 }
                 Err(error) => {
-                    globals.destroy();
-                    let _ = connection.flush();
-                    Err(error)
+                    inhibitor.destroy();
+                    Err(SessionError::Terminal(Error::from(format!(
+                        "Wayland flush failed: {error}"
+                    ))))
                 }
             }
         }
     }
 
-    impl Drop for Inhibitor {
+    impl Drop for Session {
         fn drop(&mut self) {
-            self.inhibitor.destroy();
+            let _ = self.queue.dispatch_pending(&mut self.state);
             self.manager.destroy();
             if let Some(globals) = self.globals.take() {
                 globals.destroy();
@@ -434,44 +610,64 @@ mod wayland {
 }
 
 mod x11 {
+    use std::any::Any;
+
+    use raw_window_handle::RawWindowHandle;
     use x11rb::connection::Connection;
     use x11rb::errors::ConnectionError;
     use x11rb::protocol::screensaver;
     use x11rb::rust_connection::RustConnection;
 
-    use super::Error;
+    use super::{DisplaySession, Error, SessionError};
 
-    /// An XScreenSaver suspension held on a private connection. Suspension is
-    /// per-connection, so process death releases it automatically; `resume`
-    /// lifts it explicitly while the connection is still open.
-    pub struct Inhibitor {
-        connection: RustConnection,
-    }
+    /// Verified XScreenSaver capability on `$DISPLAY`; each active inhibition
+    /// holds a private X11 connection so process exit lifts suspension.
+    pub struct Session;
 
-    impl Inhibitor {
-        /// Suspends the screensaver on `$DISPLAY`. Returns `Ok(None)` when the
-        /// server lacks the MIT-SCREEN-SAVER extension or predatesSuspend (1.1).
-        pub fn new() -> Result<Option<Self>, Error> {
-            let (connection, _) =
-                x11rb::connect(None).map_err(|error| Error::from(error.to_string()))?;
+    impl Session {
+        pub fn new() -> Result<Option<Self>, SessionError> {
+            let (connection, _) = x11rb::connect(None)
+                .map_err(|error| SessionError::Transient(Error::from(error.to_string())))?;
             let version = match screensaver::query_version(&connection, 1, 1) {
                 Ok(cookie) => match cookie.reply() {
                     Ok(reply) => reply,
-                    Err(_) => return Err(Error::from("XScreenSaver version query failed")),
+                    Err(_) => {
+                        return Err(SessionError::Transient(Error::from(
+                            "XScreenSaver version query failed",
+                        )))
+                    }
                 },
                 Err(ConnectionError::UnsupportedExtension) => return Ok(None),
-                Err(error) => return Err(Error::from(error.to_string())),
+                Err(error) => return Err(SessionError::Transient(Error::from(error.to_string()))),
             };
             if version.server_major_version < 1
                 || (version.server_major_version == 1 && version.server_minor_version < 1)
             {
                 return Ok(None);
             }
-            let inhibitor = Self { connection };
-            inhibitor.suspend(1)?;
-            Ok(Some(inhibitor))
+            Ok(Some(Self))
         }
+    }
 
+    impl DisplaySession for Session {
+        fn acquire(
+            &mut self,
+            _surface: RawWindowHandle,
+            _token: u64,
+        ) -> Result<Box<dyn Any + Send>, SessionError> {
+            let (connection, _) = x11rb::connect(None)
+                .map_err(|error| SessionError::Transient(Error::from(error.to_string())))?;
+            let inhibitor = Inhibitor { connection };
+            inhibitor.suspend(1).map_err(SessionError::Transient)?;
+            Ok(Box::new(inhibitor))
+        }
+    }
+
+    struct Inhibitor {
+        connection: RustConnection,
+    }
+
+    impl Inhibitor {
         fn suspend(&self, suspend: u32) -> Result<(), Error> {
             screensaver::suspend(&self.connection, suspend)
                 .map_err(|error| Error::from(error.to_string()))?
@@ -495,33 +691,120 @@ mod x11 {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
-    Acquired(u64),
-    Released,
+    SessionOpened(usize),
+    SessionClosed(usize),
+    Acquired(usize, u64),
+    Released(usize, u64),
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct RecordingState {
+    events: Vec<Event>,
+    next_session: usize,
+    fail_next_acquire_transient: bool,
+    fail_next_acquire_terminal: bool,
+    remove_manager: bool,
+}
+
+#[cfg(test)]
+struct RecordedSession {
+    id: usize,
+    state: Arc<std::sync::Mutex<RecordingState>>,
+}
+
+#[cfg(test)]
+impl DisplaySession for RecordedSession {
+    fn poll(&mut self) -> Result<(), Error> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.remove_manager {
+            guard.remove_manager = false;
+            return Err(Error::from("manager global removed"));
+        }
+        Ok(())
+    }
+
+    fn acquire(
+        &mut self,
+        _surface: RawWindowHandle,
+        token: u64,
+    ) -> Result<Box<dyn Any + Send>, SessionError> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.fail_next_acquire_transient {
+            guard.fail_next_acquire_transient = false;
+            return Err(SessionError::Transient(Error::from("would block")));
+        }
+        if guard.fail_next_acquire_terminal {
+            guard.fail_next_acquire_terminal = false;
+            return Err(SessionError::Terminal(Error::from("display disconnected")));
+        }
+        guard.events.push(Event::Acquired(self.id, token));
+        Ok(Box::new(RecordedBound {
+            session_id: self.id,
+            token,
+            state: Arc::clone(&self.state),
+        }))
+    }
+}
+
+#[cfg(test)]
+impl Drop for RecordedSession {
+    fn drop(&mut self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .events
+            .push(Event::SessionClosed(self.id));
+    }
 }
 
 #[cfg(test)]
 struct RecordedBound {
-    events: Arc<std::sync::Mutex<Vec<Event>>>,
+    session_id: usize,
+    token: u64,
+    state: Arc<std::sync::Mutex<RecordingState>>,
 }
 
 #[cfg(test)]
 impl Drop for RecordedBound {
     fn drop(&mut self) {
-        self.events
+        self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(Event::Released);
+            .events
+            .push(Event::Released(self.session_id, self.token));
     }
 }
 
 #[cfg(test)]
+fn open_recording_session(
+    state: Arc<std::sync::Mutex<RecordingState>>,
+) -> Result<Option<Box<dyn DisplaySession>>, SessionError> {
+    let id = {
+        let mut guard = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.next_session += 1;
+        let id = guard.next_session;
+        guard.events.push(Event::SessionOpened(id));
+        id
+    };
+    Ok(Some(Box::new(RecordedSession { id, state })))
+}
+
+#[cfg(test)]
 impl IdleInhibit {
-    /// A controller whose binder records acquire/release events instead of
-    /// touching the platform. Exists to prove the reconciliation invariants —
-    /// especially stale surface drops — without a compositor.
-    fn recording(events: Arc<std::sync::Mutex<Vec<Event>>>) -> Self {
+    /// A controller whose binder records session and surface acquire/release
+    /// events without touching a native display server.
+    fn recording(state: Arc<std::sync::Mutex<RecordingState>>) -> Self {
         Self {
-            binder: Binder::Recording(events),
+            binder: Binder::Recording(state),
             ..Self::new()
         }
     }
@@ -538,15 +821,12 @@ mod tests {
     use std::ptr::NonNull;
     use std::sync::Mutex;
 
-    /// A fake owner whose handles point at a fixed sentinel address. The
-    /// recording binder never dereferences them; they exist only to exercise
-    /// the handle/owner plumbing.
     struct FakeWindow(u8);
 
     impl HasWindowHandle for FakeWindow {
         fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
             let handle = WaylandWindowHandle::new(
-                NonNull::new(&self.0 as *const u8 as *mut c_void).unwrap(),
+                NonNull::new((&raw const self.0).cast_mut().cast::<c_void>()).unwrap(),
             );
             // SAFETY: the sentinel pointer is never dereferenced by the
             // recording binder; it only distinguishes handle identity.
@@ -555,168 +835,243 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct FakeDisplay;
+    struct FakeDisplay(u8);
 
     impl HasDisplayHandle for FakeDisplay {
         fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
             let handle = WaylandDisplayHandle::new(
-                NonNull::new(std::ptr::dangling_mut::<c_void>()).unwrap(),
+                NonNull::new((&raw const self.0).cast_mut().cast::<c_void>()).unwrap(),
             );
             // SAFETY: see FakeWindow.
             Ok(unsafe { DisplayHandle::borrow_raw(RawDisplayHandle::Wayland(handle)) })
         }
     }
-    fn events() -> Arc<Mutex<Vec<Event>>> {
-        Arc::new(Mutex::new(Vec::new()))
+
+    fn state() -> Arc<Mutex<RecordingState>> {
+        Arc::new(Mutex::new(RecordingState::default()))
     }
 
-    fn taken(events: &Arc<Mutex<Vec<Event>>>) -> Vec<Event> {
+    fn taken(state: &Arc<Mutex<RecordingState>>) -> Vec<Event> {
         std::mem::take(
-            &mut events
+            &mut state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .events,
         )
     }
 
     #[test]
-    fn acquires_on_desired_with_surface_and_releases_on_undesired() {
-        let events = events();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&events));
-        inhibit.display_changed(&FakeDisplay);
-        let token = inhibit.register_surface(FakeWindow(1));
-        inhibit.select_surface(Some(token));
+    fn reuses_one_display_session_across_pause_reopen_and_pip_handoffs() {
+        let state = state();
+        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
+        inhibit.display_changed(FakeDisplay(1));
+        let main = inhibit.register_surface(FakeWindow(1));
+        inhibit.select_surface(Some(main));
 
+        // Lazily opens session 1 on the rising edge and ignores duplicate true.
+        inhibit.set_desired(true);
         inhibit.set_desired(true);
         assert!(inhibit.inhibited());
-        inhibit.set_desired(true);
-        assert_eq!(taken(&events), [Event::Acquired(token)]);
+        assert_eq!(
+            taken(&state),
+            [Event::SessionOpened(1), Event::Acquired(1, main)]
+        );
 
+        // Pause releases the surface inhibitor while keeping session 1 cached.
         inhibit.set_desired(false);
         assert!(!inhibit.inhibited());
-        assert_eq!(taken(&events), [Event::Released]);
+        assert_eq!(taken(&state), [Event::Released(1, main)]);
+
+        // Unpause re-acquires on session 1 without another registry roundtrip.
+        inhibit.set_desired(true);
+        assert_eq!(taken(&state), [Event::Acquired(1, main)]);
+
+        // PiP transfer and return reuse session 1.
+        let pip = inhibit.register_surface(FakeWindow(2));
+        inhibit.select_surface(Some(pip));
+        inhibit.select_surface(Some(main));
+        inhibit.surface_dropped(pip);
+        assert_eq!(
+            taken(&state),
+            [
+                Event::Released(1, main),
+                Event::Acquired(1, pip),
+                Event::Released(1, pip),
+                Event::Acquired(1, main),
+            ]
+        );
+
+        // Last-window close into Background Residency and reopen still reuse session 1.
+        inhibit.surface_dropped(main);
+        let reopened = inhibit.register_surface(FakeWindow(3));
+        inhibit.select_surface(Some(reopened));
+        assert_eq!(
+            taken(&state),
+            [Event::Released(1, main), Event::Acquired(1, reopened)]
+        );
     }
 
     #[test]
     fn binds_when_surface_arrives_after_desired() {
-        let events = events();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&events));
-        inhibit.display_changed(&FakeDisplay);
+        let state = state();
+        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
+        inhibit.display_changed(FakeDisplay(1));
         inhibit.set_desired(true);
         assert!(!inhibit.inhibited());
+        assert_eq!(taken(&state), []);
 
         let token = inhibit.register_surface(FakeWindow(1));
         inhibit.select_surface(Some(token));
         assert!(inhibit.inhibited());
-        assert_eq!(taken(&events), [Event::Acquired(token)]);
+        assert_eq!(
+            taken(&state),
+            [Event::SessionOpened(1), Event::Acquired(1, token)]
+        );
     }
 
     #[test]
     fn stale_surface_drop_keeps_the_newer_binding() {
-        let events = events();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&events));
-        inhibit.display_changed(&FakeDisplay);
+        let state = state();
+        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
+        inhibit.display_changed(FakeDisplay(1));
         let old = inhibit.register_surface(FakeWindow(1));
         inhibit.select_surface(Some(old));
         inhibit.set_desired(true);
-        assert_eq!(taken(&events), [Event::Acquired(old)]);
+        taken(&state);
 
-        // The compositor creates the replacement surface before dropping the
-        // old one (SurfaceError::Lost path); the stale drop must not release
-        // the new binding.
         let new = inhibit.register_surface(FakeWindow(2));
         inhibit.select_surface(Some(new));
-        assert_eq!(taken(&events), [Event::Released, Event::Acquired(new)]);
+        assert_eq!(
+            taken(&state),
+            [Event::Released(1, old), Event::Acquired(1, new)]
+        );
         inhibit.surface_dropped(old);
         assert!(inhibit.inhibited());
-        assert_eq!(taken(&events), []);
+        assert_eq!(taken(&state), []);
 
         inhibit.surface_dropped(new);
         assert!(!inhibit.inhibited());
-        assert_eq!(taken(&events), [Event::Released]);
+        assert_eq!(taken(&state), [Event::Released(1, new)]);
     }
 
     #[test]
-    fn surface_drop_releases_and_reopen_reacquires() {
-        let events = events();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&events));
-        inhibit.display_changed(&FakeDisplay);
-        let token = inhibit.register_surface(FakeWindow(1));
-        inhibit.select_surface(Some(token));
+    fn display_replacement_releases_inhibitor_before_session_and_rejects_old_surfaces() {
+        let state = state();
+        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
+        inhibit.display_changed(FakeDisplay(1));
+        let surface_a = inhibit.register_surface(FakeWindow(1));
+        inhibit.select_surface(Some(surface_a));
         inhibit.set_desired(true);
-        assert_eq!(taken(&events), [Event::Acquired(token)]);
+        taken(&state);
 
-        inhibit.surface_dropped(token);
+        // Replacing the display tears down surface_a's inhibitor BEFORE closing
+        // session 1, and never pairs session 2 with surface_a.
+        inhibit.display_changed(FakeDisplay(2));
         assert!(!inhibit.inhibited());
-        assert_eq!(taken(&events), [Event::Released]);
+        assert_eq!(
+            taken(&state),
+            [Event::Released(1, surface_a), Event::SessionClosed(1)]
+        );
 
-        // Desired survived the close: reopening the window rebinds.
-        let token = inhibit.register_surface(FakeWindow(2));
-        inhibit.select_surface(Some(token));
+        let surface_b = inhibit.register_surface(FakeWindow(2));
+        inhibit.select_surface(Some(surface_b));
         assert!(inhibit.inhibited());
-        assert_eq!(taken(&events), [Event::Acquired(token)]);
+        assert_eq!(
+            taken(&state),
+            [Event::SessionOpened(2), Event::Acquired(2, surface_b)]
+        );
+
+        // A late drop of display 1's surface cannot disturb display 2's binding.
+        inhibit.surface_dropped(surface_a);
+        assert!(inhibit.inhibited());
+        assert_eq!(taken(&state), []);
     }
 
     #[test]
-    fn shutdown_releases_and_forgets_handles() {
-        let events = events();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&events));
-        inhibit.display_changed(&FakeDisplay);
+    fn transient_flush_error_retains_session_for_retry_without_new_registry() {
+        let state = state();
+        state.lock().unwrap().fail_next_acquire_transient = true;
+        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
+        inhibit.display_changed(FakeDisplay(1));
+        let token = inhibit.register_surface(FakeWindow(1));
+        inhibit.select_surface(Some(token));
+
+        inhibit.set_desired(true);
+        assert!(!inhibit.inhibited());
+        assert_eq!(inhibit.last_error(), Some("would block"));
+        assert_eq!(taken(&state), [Event::SessionOpened(1)]);
+
+        // Next projection retries on the same cached session 1.
+        inhibit.set_desired(true);
+        assert!(inhibit.inhibited());
+        assert_eq!(inhibit.last_error(), None);
+        assert_eq!(taken(&state), [Event::Acquired(1, token)]);
+    }
+
+    #[test]
+    fn manager_removal_releases_active_inhibitor_and_stops_retrying_until_display_changes() {
+        let state = state();
+        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
+        inhibit.display_changed(FakeDisplay(1));
         let token = inhibit.register_surface(FakeWindow(1));
         inhibit.select_surface(Some(token));
         inhibit.set_desired(true);
-        assert_eq!(taken(&events), [Event::Acquired(token)]);
+        taken(&state);
+
+        state.lock().unwrap().remove_manager = true;
+        inhibit.set_desired(true);
+        assert!(!inhibit.inhibited());
+        assert_eq!(inhibit.last_error(), Some("manager global removed"));
+        assert_eq!(
+            taken(&state),
+            [Event::Released(1, token), Event::SessionClosed(1)]
+        );
+
+        // Further projections on the same display do not allocate new sessions.
+        inhibit.set_desired(true);
+        assert_eq!(taken(&state), []);
+    }
+
+    #[test]
+    fn shutdown_releases_inhibitor_before_closing_session() {
+        let state = state();
+        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
+        inhibit.display_changed(FakeDisplay(1));
+        let token = inhibit.register_surface(FakeWindow(1));
+        inhibit.select_surface(Some(token));
+        inhibit.set_desired(true);
+        taken(&state);
 
         inhibit.shutdown();
         assert!(!inhibit.inhibited());
-        assert_eq!(taken(&events), [Event::Released]);
+        assert_eq!(
+            taken(&state),
+            [Event::Released(1, token), Event::SessionClosed(1)]
+        );
 
-        // Desired persists, but without handles nothing rebinds until the
-        // next compositor registers its display and surface.
         inhibit.set_desired(true);
         assert!(!inhibit.inhibited());
-        assert_eq!(taken(&events), []);
-    }
-
-    #[test]
-    fn new_browse_surface_cannot_steal_inhibit_and_return_rebinds_main() {
-        let events = events();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&events));
-        inhibit.display_changed(&FakeDisplay);
-        let main = inhibit.register_surface(FakeWindow(1));
-        inhibit.select_surface(Some(main));
-        inhibit.set_desired(true);
-        assert_eq!(taken(&events), [Event::Acquired(main)]);
-
-        let pip = inhibit.register_surface(FakeWindow(2));
-        assert_eq!(taken(&events), []);
-        inhibit.select_surface(Some(pip));
-        assert_eq!(taken(&events), [Event::Released, Event::Acquired(pip)]);
-
-        inhibit.select_surface(Some(main));
-        assert_eq!(taken(&events), [Event::Released, Event::Acquired(main)]);
-        inhibit.surface_dropped(pip);
-        assert!(inhibit.inhibited());
-        assert_eq!(taken(&events), []);
+        assert_eq!(taken(&state), []);
     }
 
     #[test]
     fn selected_surface_loss_does_not_fall_back_to_another_live_surface() {
-        let events = events();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&events));
-        inhibit.display_changed(&FakeDisplay);
+        let state = state();
+        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
+        inhibit.display_changed(FakeDisplay(1));
         let main = inhibit.register_surface(FakeWindow(1));
         let pip = inhibit.register_surface(FakeWindow(2));
         inhibit.select_surface(Some(pip));
         inhibit.set_desired(true);
-        taken(&events);
+        taken(&state);
 
         inhibit.surface_dropped(pip);
         inhibit.set_desired(true);
         assert!(!inhibit.inhibited());
-        assert_eq!(taken(&events), [Event::Released]);
+        assert_eq!(taken(&state), [Event::Released(1, pip)]);
 
         inhibit.select_surface(Some(main));
         assert!(inhibit.inhibited());
-        assert_eq!(taken(&events), [Event::Acquired(main)]);
+        assert_eq!(taken(&state), [Event::Acquired(1, main)]);
     }
 }

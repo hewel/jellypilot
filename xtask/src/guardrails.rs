@@ -309,6 +309,18 @@ fn workspace_isolation_and_unsafe_boundaries_hold() {
         "Audited FFI/handoff crate {name:?} ({}) must set [lints.rust] unsafe_op_in_unsafe_fn = \"deny\".",
         manifest_path.display()
       );
+      for lint in ["disallowed_methods", "disallowed_types"] {
+        let level = parsed
+          .get("lints")
+          .and_then(|l| l.get("clippy"))
+          .and_then(|c| c.get(lint))
+          .and_then(Value::as_str);
+        assert!(
+          matches!(level, Some("warn" | "deny" | "forbid")),
+          "Audited FFI/handoff crate {name:?} ({}) must enable [lints.clippy] {lint} so root clippy.toml guardrails apply.",
+          manifest_path.display()
+        );
+      }
     } else {
       let inherits = parsed
         .get("lints")

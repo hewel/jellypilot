@@ -40,10 +40,10 @@ mod idle;
 mod interop;
 mod pool;
 
-pub use gpu::DeviceContext;
+pub use gpu::{capability_queries, surface_configurations, DeviceContext};
 pub use iced_wgpu::wgpu;
 #[cfg(target_os = "linux")]
-pub use idle::IdleInhibit;
+pub use idle::{wayland_registry_inits, IdleInhibit};
 pub use interop::{Host, QueueGuard, QueueLock, TargetColor};
 
 /// Sanitized initialization or GPU-host error; never includes media input.

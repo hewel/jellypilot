@@ -1,7 +1,37 @@
 use crate::{Error, QueueLock};
 use ash::vk;
 use iced_wgpu::wgpu;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+static CAPABILITY_QUERIES: AtomicU64 = AtomicU64::new(0);
+static SURFACE_CONFIGURATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Cumulative explicit `wgpu::Surface::get_capabilities` queries routed through [`DeviceContext`].
+pub fn capability_queries() -> u64 {
+    CAPABILITY_QUERIES.load(Ordering::Relaxed)
+}
+
+/// Cumulative native swapchain configurations performed through [`DeviceContext::configure_surface`].
+pub fn surface_configurations() -> u64 {
+    SURFACE_CONFIGURATIONS.load(Ordering::Relaxed)
+}
+
+fn query_surface_capabilities(
+    surface: &wgpu::Surface<'_>,
+    adapter: &wgpu::Adapter,
+) -> wgpu::SurfaceCapabilities {
+    CAPABILITY_QUERIES.fetch_add(1, Ordering::Relaxed);
+    // Mesa's Wayland WSI runs four `wsi_wl_display_init` setups (4 `wl_registry`
+    // objects + 12 synchronous Wayland roundtrips) per capability query, and
+    // compositors without `wl_fixes` retain every `wl_registry` until client
+    // disconnect. Keep this single cold-path gateway and cache per surface.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "sole cold-path WSI capability gateway; callers cache the result per surface"
+    )]
+    surface.get_capabilities(adapter)
+}
 
 /// Decoder-import extensions enabled on the shared device when the driver
 /// advertises them. Linux imports DMA-BUF frames; Windows records NT-handle
@@ -24,6 +54,7 @@ const DECODER_IMPORT_EXTENSIONS: &[&std::ffi::CStr] = &[
 pub struct DeviceContext {
     pub(crate) adapter: wgpu::Adapter,
     surface_format: wgpu::TextureFormat,
+    available_formats: Vec<wgpu::TextureFormat>,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     queue_lock: Arc<QueueLock>,
@@ -47,6 +78,19 @@ impl DeviceContext {
     /// MPV's producer images and private sampled texture remain RGB10A2.
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.surface_format
+    }
+
+    /// Formats advertised by the bootstrap surface when [`DeviceContext::new`] ran.
+    pub fn available_formats(&self) -> &[wgpu::TextureFormat] {
+        &self.available_formats
+    }
+
+    /// Queries presentation capabilities once for a newly created native surface.
+    ///
+    /// Call only on cold-path surface creation; callers must cache the result
+    /// rather than re-querying on redraws or resize configurations.
+    pub fn surface_capabilities(&self, surface: &wgpu::Surface<'_>) -> wgpu::SurfaceCapabilities {
+        query_surface_capabilities(surface, &self.adapter)
     }
 
     /// Linux's HDR compositor needs continuous alpha coverage for translucent UI.
@@ -102,6 +146,7 @@ impl DeviceContext {
         configuration: &wgpu::SurfaceConfiguration,
     ) {
         let _guard = self.queue_lock.lock();
+        SURFACE_CONFIGURATIONS.fetch_add(1, Ordering::Relaxed);
         surface.configure(&self.device, configuration);
     }
 
@@ -135,11 +180,11 @@ impl DeviceContext {
     ) -> Result<Self, Error> {
         let adapter =
             wgpu::util::initialize_adapter_from_env_or_default(instance, Some(surface)).await?;
-        let capabilities = surface.get_capabilities(&adapter);
-        let surface_format = select_surface_format(&capabilities.formats).ok_or_else(|| {
+        let capabilities = query_surface_capabilities(surface, &adapter);
+        let available_formats = capabilities.formats;
+        let surface_format = select_surface_format(&available_formats).ok_or_else(|| {
             Error::from(format!(
-                "the Vulkan surface has no supported SDR output format; available: {:?}",
-                capabilities.formats
+                "the Vulkan surface has no supported SDR output format; available: {available_formats:?}",
             ))
         })?;
         let format = adapter.get_texture_format_features(wgpu::TextureFormat::Rgb10a2Unorm);
@@ -316,6 +361,7 @@ impl DeviceContext {
         Ok(Self {
             adapter,
             surface_format,
+            available_formats,
             device,
             queue,
             queue_lock: Arc::new(QueueLock::new()),

@@ -9,6 +9,33 @@ use serde_json::json;
 
 static RUN: OnceLock<Mutex<Run>> = OnceLock::new();
 
+fn capability_queries() -> u64 {
+  #[cfg(any(target_os = "linux", target_os = "windows"))]
+  {
+    jellypilot_mpv_host::capability_queries()
+  }
+  #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+  0
+}
+
+fn surface_configurations() -> u64 {
+  #[cfg(any(target_os = "linux", target_os = "windows"))]
+  {
+    jellypilot_mpv_host::surface_configurations()
+  }
+  #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+  0
+}
+
+fn wayland_registry_inits() -> u64 {
+  #[cfg(target_os = "linux")]
+  {
+    jellypilot_mpv_host::wayland_registry_inits()
+  }
+  #[cfg(not(target_os = "linux"))]
+  0
+}
+
 struct Sustained {
   requested: Duration,
   started: Instant,
@@ -71,6 +98,8 @@ struct Run {
   dropped_hosts: usize,
   renderers: usize,
   surfaces: usize,
+  surfaces_created: u64,
+  wayland_display: bool,
   closed: bool,
   complete: bool,
   finished: bool,
@@ -193,6 +222,12 @@ impl Run {
     report["processId"] = json!(std::process::id());
     report["hostsCreated"] = json!(self.hosts);
     report["hostsDropped"] = json!(self.dropped_hosts);
+    report["surfacesCreated"] = json!(self.surfaces_created);
+    report["capabilityQueries"] = json!(capability_queries());
+    report["surfaceConfigurations"] = json!(surface_configurations());
+    report["hdrReconfigurations"] = json!(crate::embedded::hdr_reconfigurations());
+    report["waylandRegistryInits"] = json!(wayland_registry_inits());
+    report["waylandDisplay"] = json!(self.wayland_display);
     report["hostIdentity"] = json!(format!(
       "{}:{}:{}",
       self.run_id,
@@ -326,6 +361,8 @@ pub(crate) fn initialize(arguments: &[String]) -> Result<(), String> {
     dropped_hosts: 0,
     renderers: 0,
     surfaces: 0,
+    surfaces_created: 0,
+    wayland_display: false,
     closed: false,
     complete: false,
     finished: false,
@@ -478,6 +515,31 @@ pub(crate) fn finish(
     if (run.hosts != 1 || run.dropped_hosts != 1) && run.error.is_none() {
       run.error =
         Some("Daemon did not create and release exactly one retained embedded host".into());
+    }
+    if run.error.is_none() {
+      let expected_cycles = run
+        .sustained
+        .as_ref()
+        .map_or(1_u64, |sustained| u64::from(sustained.completed_cycles));
+      if let Err(error) = validate_resource_bounds(
+        &run.scenario,
+        expected_cycles,
+        ResourceCounters {
+          surfaces_created: run.surfaces_created,
+          capability_queries: capability_queries(),
+          surface_configurations: surface_configurations(),
+          hdr_reconfigurations: crate::embedded::hdr_reconfigurations(),
+          wayland_registry_inits: wayland_registry_inits(),
+          wayland_display: run.wayland_display,
+        },
+      ) {
+        run.error = Some(error);
+      } else {
+        run.checks.push(
+          "surface capabilities cached per surface without steady-state WSI or Wayland registry growth"
+            .into(),
+        );
+      }
     }
     if crate::embedded::options()
       .is_some_and(|options| crate::embedded::ipc_endpoint_alive(&options.ipc))
@@ -702,6 +764,58 @@ pub(crate) fn host_created(adapter: String, host_abi: u32) {
     }
   });
 }
+#[derive(Clone, Copy)]
+struct ResourceCounters {
+  surfaces_created: u64,
+  capability_queries: u64,
+  surface_configurations: u64,
+  hdr_reconfigurations: u64,
+  wayland_registry_inits: u64,
+  wayland_display: bool,
+}
+
+fn validate_resource_bounds(
+  scenario: &str,
+  expected_cycles: u64,
+  counters: ResourceCounters,
+) -> Result<(), String> {
+  let min_surfaces = if scenario == "gpu" {
+    1_u64.saturating_add(2_u64.saturating_mul(expected_cycles))
+  } else {
+    1
+  };
+  if counters.surfaces_created < min_surfaces {
+    return Err(format!(
+      "Expected at least {min_surfaces} created surfaces for {scenario}, observed {}",
+      counters.surfaces_created
+    ));
+  }
+  let max_queries = 1_u64.saturating_add(counters.surfaces_created);
+  if counters.capability_queries < 2 || counters.capability_queries > max_queries {
+    return Err(format!(
+      "Surface capability queries ({}) exceeded cold-path bound 2..={max_queries} for {} created surfaces",
+      counters.capability_queries, counters.surfaces_created
+    ));
+  }
+  let min_configs = counters
+    .surfaces_created
+    .saturating_add(counters.hdr_reconfigurations);
+  if counters.surface_configurations < min_configs {
+    return Err(format!(
+      "Surface configurations ({}) were fewer than created surfaces + HDR transitions ({min_configs})",
+      counters.surface_configurations
+    ));
+  }
+  let expected_registry_inits = u64::from(scenario == "gpu" && counters.wayland_display);
+  if counters.wayland_registry_inits != expected_registry_inits {
+    return Err(format!(
+      "Wayland idle-inhibitor registry initializations ({}) did not match expected {expected_registry_inits}",
+      counters.wayland_registry_inits
+    ));
+  }
+  Ok(())
+}
+
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) fn compositor_dropped() {
   with_run(|run| run.dropped_hosts += 1);
@@ -711,8 +825,12 @@ pub(crate) fn renderer_created() {
   with_run(|run| run.renderers += 1);
 }
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-pub(crate) fn surface_created() {
-  with_run(|run| run.surfaces += 1);
+pub(crate) fn surface_created(is_wayland: bool) {
+  with_run(|run| {
+    run.surfaces += 1;
+    run.surfaces_created += 1;
+    run.wayland_display |= is_wayland;
+  });
 }
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) fn surface_dropped() {
@@ -1005,6 +1123,40 @@ mod gpu_probe {
       self.since = Instant::now();
       self.copied = false;
       with_run(|run| {
+        let caps = capability_queries();
+        let configs = surface_configurations();
+        let hdr_reconfigs = crate::embedded::hdr_reconfigurations();
+        let registries = wayland_registry_inits();
+        if matches!(phase, 10 | 7) {
+          let start_phase = if phase == 10 { 1_u64 } else { 6_u64 };
+          if let Some(baseline) = run.phase_history.iter().rev().find(|entry| {
+            entry["cycle"].as_u64() == Some(u64::from(run.cycle))
+              && entry["phase"].as_u64() == Some(start_phase)
+          }) {
+            let base_caps = baseline["capabilityQueries"].as_u64().unwrap_or(caps);
+            let base_configs = baseline["surfaceConfigurations"]
+              .as_u64()
+              .unwrap_or(configs);
+            let base_hdr = baseline["hdrReconfigurations"]
+              .as_u64()
+              .unwrap_or(hdr_reconfigs);
+            let config_delta = configs.saturating_sub(base_configs);
+            let hdr_delta = hdr_reconfigs.saturating_sub(base_hdr);
+            if caps != base_caps
+              || configs < base_configs
+              || hdr_reconfigs < base_hdr
+              || hdr_delta > 2
+              || config_delta != hdr_delta
+            {
+              run.record_failure(
+                format!(
+                  "Unchanged-surface GPU span {start_phase}->{phase} performed unexpected WSI work: capabilityQueries {base_caps}->{caps}, surfaceConfigurations {base_configs}->{configs}, hdrReconfigurations {base_hdr}->{hdr_reconfigs}"
+                ),
+                self.since,
+              );
+            }
+          }
+        }
         run.advance_phase(phase, self.since);
         run.phase_history.push(json!({
           "phase": phase,
@@ -1015,6 +1167,11 @@ mod gpu_probe {
           "hostsDropped": run.dropped_hosts,
           "renderersCreated": run.renderers,
           "liveSurfaces": run.surfaces,
+          "surfacesCreated": run.surfaces_created,
+          "capabilityQueries": caps,
+          "surfaceConfigurations": configs,
+          "hdrReconfigurations": hdr_reconfigs,
+          "waylandRegistryInits": registries,
           "actualHostAbi": run.actual_host_abi
         }));
         let _ = run.save(false);
@@ -1816,6 +1973,8 @@ mod tests {
       dropped_hosts: 0,
       renderers: 1,
       surfaces: 1,
+      surfaces_created: 1,
+      wayland_display: true,
       closed: false,
       complete: false,
       finished: false,
@@ -1946,5 +2105,31 @@ mod tests {
     assert!(run.complete_cycle(finished));
     assert_eq!(run.finished_at, Some(finished));
     assert_eq!(run.elapsed(), Duration::from_millis(3250));
+  }
+
+  #[test]
+  fn resource_bounds_reject_vacuous_counts_and_excess_queries_or_registries() {
+    let counts = |surfaces_created,
+                  capability_queries,
+                  surface_configurations,
+                  hdr_reconfigurations,
+                  wayland_registry_inits,
+                  wayland_display| ResourceCounters {
+      surfaces_created,
+      capability_queries,
+      surface_configurations,
+      hdr_reconfigurations,
+      wayland_registry_inits,
+      wayland_display,
+    };
+    assert!(validate_resource_bounds("gpu", 1, counts(3, 4, 3, 0, 1, true)).is_ok());
+    assert!(validate_resource_bounds("gpu", 1, counts(3, 4, 4, 1, 0, false)).is_ok());
+    assert!(validate_resource_bounds("tray", 1, counts(1, 2, 1, 0, 0, true)).is_ok());
+    assert!(validate_resource_bounds("gpu", 1, counts(0, 0, 0, 0, 0, true)).is_err());
+    assert!(validate_resource_bounds("gpu", 2, counts(3, 4, 3, 0, 1, true)).is_err());
+    assert!(validate_resource_bounds("gpu", 1, counts(3, 5, 3, 0, 1, true)).is_err());
+    assert!(validate_resource_bounds("gpu", 1, counts(3, 4, 3, 1, 1, true)).is_err());
+    assert!(validate_resource_bounds("gpu", 1, counts(3, 4, 3, 0, 2, true)).is_err());
+    assert!(validate_resource_bounds("tray", 1, counts(1, 2, 1, 0, 1, true)).is_err());
   }
 }

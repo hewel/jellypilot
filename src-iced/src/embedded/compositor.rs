@@ -34,6 +34,10 @@ pub(crate) struct Surface {
   /// drop (the compositor creates the replacement before dropping the old
   /// surface) leave the newer registration untouched.
   idle_token: u64,
+  /// Cached once at `create_surface`; Mesa's Wayland WSI evaluates global
+  /// `wp_color_manager_v1` capabilities and creates 4 `wl_registry` objects per
+  /// WSI query, so redraws and resizes must never re-query surface capabilities.
+  pq_capable: bool,
   hdr: bool,
   size: (u32, u32),
   ui_target: Option<(wgpu::TextureView, wgpu::BindGroup)>,
@@ -110,60 +114,144 @@ fn unavailable(reason: impl std::fmt::Display) -> iced::advanced::graphics::core
   }
 }
 
-impl Compositor {
-  /// The surface must be 10-bit and support PQ signaling. This describes the
-  /// presentation chain, not the physical display's current HDR mode or peak luminance.
-  fn hdr_capable(&self, native: &wgpu::Surface) -> bool {
-    if !cfg!(target_os = "linux")
-      || std::env::var_os("WAYLAND_DISPLAY").is_none()
-      || self.context.surface_format() != wgpu::TextureFormat::Rgb10a2Unorm
-    {
-      return false;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SurfaceSupport {
+  format_supported: bool,
+  pq_capable: bool,
+}
+
+/// Checks whether a newly created surface supports the retained device's
+/// presentation format and, on Linux Wayland, 10-bit PQ signaling.
+fn evaluate_surface_support(
+  is_wayland: bool,
+  required_format: wgpu::TextureFormat,
+  capabilities: &wgpu::SurfaceCapabilities,
+) -> SurfaceSupport {
+  let format_supported = capabilities.formats.contains(&required_format);
+  let pq_capable = cfg!(target_os = "linux")
+    && is_wayland
+    && format_supported
+    && required_format == wgpu::TextureFormat::Rgb10a2Unorm
+    && capabilities.format_capabilities.iter().any(|capability| {
+      capability.format == required_format
+        && capability
+          .color_spaces
+          .contains(wgpu::SurfaceColorSpaces::BT2100_PQ)
+    });
+  SurfaceSupport {
+    format_supported,
+    pq_capable,
+  }
+}
+
+fn is_wayland_window(
+  window: &(impl iced::window::raw_window_handle::HasWindowHandle + ?Sized),
+) -> bool {
+  matches!(
+    window.window_handle().map(|handle| handle.as_raw()),
+    Ok(iced::window::raw_window_handle::RawWindowHandle::Wayland(_))
+  )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct HdrDecision {
+  surface_hdr: bool,
+  published_state: Option<crate::embedded::HdrState>,
+  reconfigure: bool,
+}
+
+/// Pure display-free HDR target policy evaluated against cached surface PQ support.
+fn resolve_hdr(
+  selected: bool,
+  host_abi: u32,
+  pq_capable: bool,
+  preference: jellypilot_core::config::HdrOutput,
+  hdr_content: bool,
+  current_surface_hdr: bool,
+) -> HdrDecision {
+  // ABI v1 libmpv cannot describe a dynamic target: HDR stays off.
+  let chain_hdr10 = host_abi >= 2 && pq_capable;
+  let surface_hdr = selected && preference.active(chain_hdr10, hdr_content);
+  let published_state = selected.then(|| {
+    if surface_hdr {
+      crate::embedded::HdrState::Active
+    } else if preference.active(true, hdr_content) {
+      // Both manual and content-driven requests report an unsupported chain.
+      crate::embedded::HdrState::Unavailable
+    } else {
+      crate::embedded::HdrState::Sdr
     }
-    native
-      .get_capabilities(self.context.adapter())
-      .format_capabilities
-      .iter()
-      .any(|capability| {
-        capability.format == self.context.surface_format()
-          && capability
-            .color_spaces
-            .contains(wgpu::SurfaceColorSpaces::BT2100_PQ)
-      })
+  });
+  HdrDecision {
+    surface_hdr,
+    published_state,
+    reconfigure: surface_hdr != current_surface_hdr,
   }
+}
 
-  /// Resolve the preference against decoded content and actual PQ capability.
-  fn hdr_target(&self, native: &wgpu::Surface) -> bool {
-    // ABI v1 libmpv cannot describe a dynamic target: HDR stays off.
-    crate::embedded::hdr_output().active(
-      self.host.abi_version() >= 2 && self.hdr_capable(native),
-      crate::embedded::hdr_content(),
-    )
-  }
-
-  /// Syncs HDR presentation with the setting and surface capabilities.
-  /// Updates the observed status even when no surface transition is needed.
-  fn sync_hdr(&mut self, surface: &mut Surface, selected: bool) {
-    if surface.size.0 == 0 || surface.size.1 == 0 {
+impl Compositor {
+  fn apply_surface_configuration(
+    &mut self,
+    surface: &mut Surface,
+    width: u32,
+    height: u32,
+    hdr: bool,
+  ) {
+    let Some(native) = &surface.native else {
+      return;
+    };
+    if width == 0 || height == 0 {
       return;
     }
-    let desired = selected
-      && surface
-        .native
-        .as_ref()
-        .is_some_and(|native| self.hdr_target(native));
-    if selected {
-      crate::embedded::set_hdr_state(if desired {
-        crate::embedded::HdrState::Active
-      } else if crate::embedded::hdr_output().active(true, crate::embedded::hdr_content()) {
-        // Both manual and content-driven requests report an unsupported chain.
-        crate::embedded::HdrState::Unavailable
-      } else {
-        crate::embedded::HdrState::Sdr
-      });
+    surface.size = (width, height);
+    (self.integration.configure_surface)(
+      &self.context,
+      native,
+      &wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format: self.context.surface_format(),
+        color_space: if hdr {
+          wgpu::SurfaceColorSpace::Bt2100Pq
+        } else {
+          wgpu::SurfaceColorSpace::Auto
+        },
+        width,
+        height,
+        present_mode: wgpu::PresentMode::AutoVsync,
+        alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+        view_formats: Vec::new(),
+        desired_maximum_frame_latency: 1,
+      },
+    );
+    surface.hdr = hdr;
+  }
+
+  /// Syncs HDR presentation with the setting and cached surface PQ capability.
+  /// Updates the observed status for the selected surface even when no swapchain
+  /// transition is needed, without reconfiguring unchanged surfaces.
+  fn sync_hdr(&mut self, surface: &mut Surface, selected: bool) {
+    if surface.size.0 == 0 || surface.size.1 == 0 || surface.native.is_none() {
+      return;
     }
-    if desired != surface.hdr {
-      graphics::Compositor::configure_surface(self, surface, surface.size.0, surface.size.1);
+    let decision = resolve_hdr(
+      selected,
+      self.host.abi_version(),
+      surface.pq_capable,
+      crate::embedded::hdr_output(),
+      crate::embedded::hdr_content(),
+      surface.hdr,
+    );
+    if let Some(state) = decision.published_state {
+      crate::embedded::set_hdr_state(state);
+    }
+    if decision.reconfigure {
+      crate::embedded::record_hdr_reconfiguration();
+      self.apply_surface_configuration(
+        surface,
+        surface.size.0,
+        surface.size.1,
+        decision.surface_hdr,
+      );
     }
   }
 }
@@ -200,7 +288,7 @@ impl graphics::Compositor for Compositor {
     if surface_format != wgpu::TextureFormat::Rgb10a2Unorm {
       tracing::warn!(
         ?surface_format,
-        available_formats = ?surface.get_capabilities(context.adapter()).formats,
+        available_formats = ?context.available_formats(),
         "Embedded MPV uses 8-bit SDR presentation; internal video textures remain 10-bit"
       );
     }
@@ -280,29 +368,29 @@ impl graphics::Compositor for Compositor {
     width: u32,
     height: u32,
   ) -> Surface {
-    let native = match self
+    let is_wayland = is_wayland_window(&window);
+    let (native, pq_capable) = match self
       .instance
       .create_surface(wgpu::SurfaceTarget::Window(Box::new(window.clone())))
     {
-      Ok(surface)
-        if surface
-          .get_capabilities(self.context.adapter())
-          .formats
-          .contains(&self.context.surface_format()) =>
-      {
-        Some(surface)
-      }
       Ok(surface) => {
-        tracing::error!(
-          required_format = ?self.context.surface_format(),
-          available_formats = ?surface.get_capabilities(self.context.adapter()).formats,
-          "Embedded MPV window does not support the renderer's selected presentation format"
-        );
-        None
+        let capabilities = self.context.surface_capabilities(&surface);
+        let support =
+          evaluate_surface_support(is_wayland, self.context.surface_format(), &capabilities);
+        if support.format_supported {
+          (Some(surface), support.pq_capable)
+        } else {
+          tracing::error!(
+            required_format = ?self.context.surface_format(),
+            available_formats = ?capabilities.formats,
+            "Embedded MPV window does not support the renderer's selected presentation format"
+          );
+          (None, false)
+        }
       }
       Err(error) => {
         tracing::error!(%error, "Embedded MPV surface unavailable");
-        None
+        (None, false)
       }
     };
     let idle_token = crate::embedded::idle::register_surface(window.clone());
@@ -312,12 +400,13 @@ impl graphics::Compositor for Compositor {
       synchronization: self.context.queue_lock(),
       regression: crate::regression::active(),
       idle_token,
+      pq_capable,
       hdr: false,
       size: (width, height),
       ui_target: None,
     };
     if surface.regression {
-      crate::regression::surface_created();
+      crate::regression::surface_created(is_wayland);
     }
     if width > 0 && height > 0 {
       self.configure_surface(&mut surface, width, height);
@@ -326,34 +415,19 @@ impl graphics::Compositor for Compositor {
   }
 
   fn configure_surface(&mut self, surface: &mut Surface, width: u32, height: u32) {
-    let Some(native) = &surface.native else {
-      return;
-    };
-    if width == 0 || height == 0 {
+    if surface.native.is_none() || width == 0 || height == 0 {
       return;
     }
-    surface.size = (width, height);
-    let hdr = presentation::selection(surface.idle_token).0 && self.hdr_target(native);
-    (self.integration.configure_surface)(
-      &self.context,
-      native,
-      &wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format: self.context.surface_format(),
-        color_space: if hdr {
-          wgpu::SurfaceColorSpace::Bt2100Pq
-        } else {
-          wgpu::SurfaceColorSpace::Auto
-        },
-        width,
-        height,
-        present_mode: wgpu::PresentMode::AutoVsync,
-        alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-        view_formats: Vec::new(),
-        desired_maximum_frame_latency: 1,
-      },
+    let selected = presentation::selection(surface.idle_token).0;
+    let decision = resolve_hdr(
+      selected,
+      self.host.abi_version(),
+      surface.pq_capable,
+      crate::embedded::hdr_output(),
+      crate::embedded::hdr_content(),
+      surface.hdr,
     );
-    surface.hdr = hdr;
+    self.apply_surface_configuration(surface, width, height, decision.surface_hdr);
   }
 
   fn information(&self) -> compositor::Information {
@@ -585,5 +659,145 @@ impl Drop for Compositor {
     if crate::regression::active() {
       crate::regression::compositor_dropped();
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{evaluate_surface_support, resolve_hdr, HdrDecision, SurfaceSupport};
+  use crate::embedded::HdrState;
+  use iced_wgpu::wgpu::{
+    CompositeAlphaMode, PresentMode, SurfaceCapabilities, SurfaceColorSpaces,
+    SurfaceFormatCapabilities, TextureFormat, TextureUsages,
+  };
+  use jellypilot_core::config::HdrOutput;
+
+  fn capabilities(
+    formats: &[TextureFormat],
+    pq_format: Option<TextureFormat>,
+  ) -> SurfaceCapabilities {
+    SurfaceCapabilities {
+      formats: formats.to_vec(),
+      present_modes: vec![PresentMode::Fifo],
+      alpha_modes: vec![CompositeAlphaMode::Opaque],
+      usages: TextureUsages::RENDER_ATTACHMENT,
+      format_capabilities: formats
+        .iter()
+        .copied()
+        .map(|format| SurfaceFormatCapabilities {
+          format,
+          color_spaces: if pq_format == Some(format) {
+            SurfaceColorSpaces::SRGB | SurfaceColorSpaces::BT2100_PQ
+          } else {
+            SurfaceColorSpaces::SRGB
+          },
+        })
+        .collect(),
+    }
+  }
+
+  #[test]
+  fn surface_support_requires_wayland_ten_bit_and_pq_color_space() {
+    let pq_caps = capabilities(
+      &[TextureFormat::Rgb10a2Unorm, TextureFormat::Bgra8Unorm],
+      Some(TextureFormat::Rgb10a2Unorm),
+    );
+    assert_eq!(
+      evaluate_surface_support(true, TextureFormat::Rgb10a2Unorm, &pq_caps),
+      SurfaceSupport {
+        format_supported: true,
+        pq_capable: cfg!(target_os = "linux"),
+      }
+    );
+    assert_eq!(
+      evaluate_surface_support(false, TextureFormat::Rgb10a2Unorm, &pq_caps),
+      SurfaceSupport {
+        format_supported: true,
+        pq_capable: false,
+      }
+    );
+    assert_eq!(
+      evaluate_surface_support(true, TextureFormat::Bgra8Unorm, &pq_caps),
+      SurfaceSupport {
+        format_supported: true,
+        pq_capable: false,
+      }
+    );
+
+    let sdr_only = capabilities(&[TextureFormat::Bgra8Unorm], None);
+    assert_eq!(
+      evaluate_surface_support(true, TextureFormat::Rgb10a2Unorm, &sdr_only),
+      SurfaceSupport {
+        format_supported: false,
+        pq_capable: false,
+      }
+    );
+  }
+
+  #[test]
+  fn steady_redraws_do_not_reconfigure_unchanged_sdr_or_hdr_surfaces() {
+    assert_eq!(
+      resolve_hdr(true, 2, true, HdrOutput::Auto, false, false),
+      HdrDecision {
+        surface_hdr: false,
+        published_state: Some(HdrState::Sdr),
+        reconfigure: false,
+      }
+    );
+    assert_eq!(
+      resolve_hdr(true, 2, true, HdrOutput::Auto, true, true),
+      HdrDecision {
+        surface_hdr: true,
+        published_state: Some(HdrState::Active),
+        reconfigure: false,
+      }
+    );
+    assert_eq!(
+      resolve_hdr(true, 2, false, HdrOutput::On, false, false),
+      HdrDecision {
+        surface_hdr: false,
+        published_state: Some(HdrState::Unavailable),
+        reconfigure: false,
+      }
+    );
+  }
+
+  #[test]
+  fn content_setting_abi_and_selection_transitions_reconfigure_once_and_protect_pip_status() {
+    // Auto enters HDR when PQ/HLG content starts and returns to SDR when content stops.
+    assert_eq!(
+      resolve_hdr(true, 2, true, HdrOutput::Auto, true, false),
+      HdrDecision {
+        surface_hdr: true,
+        published_state: Some(HdrState::Active),
+        reconfigure: true,
+      }
+    );
+    assert_eq!(
+      resolve_hdr(true, 2, true, HdrOutput::Auto, false, true),
+      HdrDecision {
+        surface_hdr: false,
+        published_state: Some(HdrState::Sdr),
+        reconfigure: true,
+      }
+    );
+    // ABI v1 cannot signal dynamic target color even on a PQ-capable surface.
+    assert_eq!(
+      resolve_hdr(true, 1, true, HdrOutput::On, true, false),
+      HdrDecision {
+        surface_hdr: false,
+        published_state: Some(HdrState::Unavailable),
+        reconfigure: false,
+      }
+    );
+    // Unselected browse window drops back to SDR on PiP handoff without overwriting HDR_STATE.
+    assert_eq!(
+      resolve_hdr(false, 2, true, HdrOutput::On, true, true),
+      HdrDecision {
+        surface_hdr: false,
+        published_state: None,
+        reconfigure: true,
+      }
+    );
   }
 }

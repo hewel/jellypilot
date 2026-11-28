@@ -195,6 +195,145 @@ fn integer(value: &Value, maximum: u64) -> Option<u64> {
     .map(|value| value as u64)
 }
 
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+fn optional_counter(value: &Value, key: &str, invalid: &'static str) -> Result<Option<u64>> {
+  match value.get(key) {
+    None | Some(Value::Null) => Ok(None),
+    Some(entry) => integer(entry, MAX_SAFE_INTEGER).map(Some).context(invalid),
+  }
+}
+
+#[derive(Clone, Copy)]
+struct ReportCounters {
+  surfaces_created: Option<u64>,
+  capability_queries: Option<u64>,
+  surface_configurations: Option<u64>,
+  hdr_reconfigurations: Option<u64>,
+  wayland_registry_inits: Option<u64>,
+  wayland_display: Option<bool>,
+}
+
+fn validate_pass_counters(
+  value: &Value,
+  scenario: Scenario,
+  expected_cycles: u64,
+  counters: ReportCounters,
+) -> Option<String> {
+  let (
+    Some(surfaces_created),
+    Some(capability_queries),
+    Some(surface_configurations),
+    Some(hdr_reconfigurations),
+    Some(wayland_registry_inits),
+    Some(wayland_display),
+  ) = (
+    counters.surfaces_created,
+    counters.capability_queries,
+    counters.surface_configurations,
+    counters.hdr_reconfigurations,
+    counters.wayland_registry_inits,
+    counters.wayland_display,
+  )
+  else {
+    return Some("Native report claimed pass without surface/WSI/Wayland counter evidence.".into());
+  };
+
+  let min_surfaces = if scenario == Scenario::Gpu {
+    1_u64.saturating_add(2_u64.saturating_mul(expected_cycles))
+  } else {
+    1
+  };
+  if surfaces_created < min_surfaces {
+    return Some(format!(
+      "Native report claimed pass with {surfaces_created} created surfaces, expected at least {min_surfaces}."
+    ));
+  }
+  let max_queries = 1_u64.saturating_add(surfaces_created);
+  if capability_queries < 2 || capability_queries > max_queries {
+    return Some(format!(
+      "Native report claimed pass with capabilityQueries={capability_queries}, expected 2..={max_queries} for surfacesCreated={surfaces_created}."
+    ));
+  }
+  if surface_configurations < surfaces_created.saturating_add(hdr_reconfigurations) {
+    return Some(format!(
+      "Native report claimed pass with surfaceConfigurations={surface_configurations} fewer than surfacesCreated + hdrReconfigurations ({surfaces_created} + {hdr_reconfigurations})."
+    ));
+  }
+  let expected_registry_inits = u64::from(scenario == Scenario::Gpu && wayland_display);
+  if wayland_registry_inits != expected_registry_inits {
+    return Some(format!(
+      "Native report claimed pass with waylandRegistryInits={wayland_registry_inits}, expected {expected_registry_inits}."
+    ));
+  }
+  if scenario == Scenario::Gpu {
+    let Some(history) = value.get("phaseHistory").and_then(Value::as_array) else {
+      return Some("Native GPU report claimed pass without phaseHistory counter snapshots.".into());
+    };
+    let mut max_cycle = 0_u64;
+    for entry in history {
+      let Some(cycle) = integer(&entry["cycle"], MAX_SAFE_INTEGER).filter(|cycle| *cycle >= 1)
+      else {
+        return Some("Native GPU report phaseHistory entry is missing a valid cycle.".into());
+      };
+      max_cycle = max_cycle.max(cycle);
+    }
+    if max_cycle != expected_cycles {
+      return Some(format!(
+        "Native GPU report phaseHistory covered {max_cycle} cycles, expected {expected_cycles}."
+      ));
+    }
+    for cycle in 1..=expected_cycles {
+      for (start_phase, end_phase) in [(1_u64, 10_u64), (6_u64, 7_u64)] {
+        let find_phase = |phase: u64| {
+          history.iter().find(|entry| {
+            integer(&entry["cycle"], MAX_SAFE_INTEGER) == Some(cycle)
+              && integer(&entry["phase"], MAX_SAFE_INTEGER) == Some(phase)
+          })
+        };
+        let (Some(start), Some(end)) = (find_phase(start_phase), find_phase(end_phase)) else {
+          return Some(format!(
+            "Native GPU report claimed pass without phaseHistory span {start_phase}->{end_phase} in cycle {cycle}."
+          ));
+        };
+        let (
+          Some(start_caps),
+          Some(end_caps),
+          Some(start_configs),
+          Some(end_configs),
+          Some(start_hdr),
+          Some(end_hdr),
+        ) = (
+          integer(&start["capabilityQueries"], MAX_SAFE_INTEGER),
+          integer(&end["capabilityQueries"], MAX_SAFE_INTEGER),
+          integer(&start["surfaceConfigurations"], MAX_SAFE_INTEGER),
+          integer(&end["surfaceConfigurations"], MAX_SAFE_INTEGER),
+          integer(&start["hdrReconfigurations"], MAX_SAFE_INTEGER),
+          integer(&end["hdrReconfigurations"], MAX_SAFE_INTEGER),
+        )
+        else {
+          return Some(format!(
+            "Native GPU report phaseHistory span {start_phase}->{end_phase} in cycle {cycle} lacks valid WSI counters."
+          ));
+        };
+        let config_delta = end_configs.saturating_sub(start_configs);
+        let hdr_delta = end_hdr.saturating_sub(start_hdr);
+        if start_caps != end_caps
+          || end_configs < start_configs
+          || end_hdr < start_hdr
+          || hdr_delta > 2
+          || config_delta != hdr_delta
+        {
+          return Some(format!(
+            "Native GPU report recorded unexpected steady-state WSI growth in cycle {cycle} ({start_phase}->{end_phase}): capabilityQueries {start_caps}->{end_caps}, surfaceConfigurations {start_configs}->{end_configs}, hdrReconfigurations {start_hdr}->{end_hdr}."
+          ));
+        }
+      }
+    }
+  }
+  None
+}
+
 fn native_report(
   value: Value,
   scenario: Scenario,
@@ -260,7 +399,22 @@ fn native_report(
   } else {
     None
   };
+  let counters = ReportCounters {
+    surfaces_created: optional_counter(&value, "surfacesCreated", invalid)?,
+    capability_queries: optional_counter(&value, "capabilityQueries", invalid)?,
+    surface_configurations: optional_counter(&value, "surfaceConfigurations", invalid)?,
+    hdr_reconfigurations: optional_counter(&value, "hdrReconfigurations", invalid)?,
+    wayland_registry_inits: optional_counter(&value, "waylandRegistryInits", invalid)?,
+    wayland_display: match value.get("waylandDisplay") {
+      None | Some(Value::Null) => None,
+      Some(entry) => Some(entry.as_bool().context(invalid)?),
+    },
+  };
   let sustained = value.get("sustained").filter(|value| !value.is_null());
+  let expected_cycles = sustained
+    .and_then(|entry| integer(&entry["completedCycles"], MAX_SAFE_INTEGER))
+    .filter(|cycles| *cycles >= 1)
+    .unwrap_or(1);
   let sustained_error = if status != Status::Pass {
     None
   } else if let Some(duration) = duration {
@@ -271,14 +425,17 @@ fn native_report(
           && sustained["elapsedSeconds"]
             .as_f64()
             .is_some_and(|elapsed| elapsed.is_finite() && elapsed >= f64::from(duration))
-          && integer(&sustained["completedCycles"], 9_007_199_254_740_991)
+          && integer(&sustained["completedCycles"], MAX_SAFE_INTEGER)
             .is_some_and(|cycles| cycles >= 1)
       });
     (!valid).then(|| format!("Native report claimed pass without completing a GPU cycle after at least {duration} seconds."))
   } else {
     sustained.map(|_| "Native report claimed sustained success for a default short run.".to_owned())
   };
-  let report_error = abi_error.or(sustained_error);
+  let counter_error = (status == Status::Pass)
+    .then(|| validate_pass_counters(&value, scenario, expected_cycles, counters))
+    .flatten();
+  let report_error = abi_error.or(sustained_error).or(counter_error);
   Ok(ScenarioResult {
     schema_version: 1,
     run_id: run_id.to_owned(),
@@ -848,6 +1005,14 @@ mod tests {
     json!({
       "schemaVersion": 1, "runId": RUN_ID, "scenario": "gpu", "status": "pass",
       "requestedHostAbi": "3", "actualHostAbi": 3,
+      "surfacesCreated": 3, "capabilityQueries": 4, "surfaceConfigurations": 3,
+      "hdrReconfigurations": 0, "waylandRegistryInits": 1, "waylandDisplay": true,
+      "phaseHistory": [
+        { "cycle": 1, "phase": 1, "capabilityQueries": 2, "surfaceConfigurations": 1, "hdrReconfigurations": 0 },
+        { "cycle": 1, "phase": 10, "capabilityQueries": 2, "surfaceConfigurations": 1, "hdrReconfigurations": 0 },
+        { "cycle": 1, "phase": 6, "capabilityQueries": 4, "surfaceConfigurations": 3, "hdrReconfigurations": 0 },
+        { "cycle": 1, "phase": 7, "capabilityQueries": 4, "surfaceConfigurations": 3, "hdrReconfigurations": 0 }
+      ],
       "checks": ["stop acknowledged", "retained compositor cleanup completed"],
       "decoderSamples": [{ "hwdec-current": "vaapi", "current-ao": "pipewire" }],
     })
@@ -991,6 +1156,75 @@ mod tests {
     assert_eq!(decode(value.clone(), None).status, Status::Fail);
     value["sustained"] = Value::Null;
     assert_eq!(decode(value, None).status, Status::Pass);
+  }
+
+  #[test]
+  fn pass_requires_non_vacuous_bounded_wsi_and_wayland_registry_counters() {
+    for (key, bad) in [
+      ("surfacesCreated", json!(0)),
+      ("surfacesCreated", json!(2)),
+      ("capabilityQueries", json!(0)),
+      ("capabilityQueries", json!(5)),
+      ("surfaceConfigurations", json!(2)),
+      ("waylandRegistryInits", json!(0)),
+      ("waylandRegistryInits", json!(2)),
+    ] {
+      let mut value = timeline_report();
+      value[key] = bad;
+      assert_eq!(decode(value, None).status, Status::Fail, "accepted {key}");
+    }
+
+    // X11 GPU and Wayland tray runs legitimately perform zero Wayland registry inits.
+    let mut x11_gpu = timeline_report();
+    x11_gpu["waylandDisplay"] = json!(false);
+    x11_gpu["waylandRegistryInits"] = json!(0);
+    assert_eq!(decode(x11_gpu, None).status, Status::Pass);
+
+    let tray = json!({
+      "schemaVersion": 1, "runId": RUN_ID, "scenario": "tray", "status": "pass",
+      "requestedHostAbi": "legacy", "actualHostAbi": 2,
+      "surfacesCreated": 1, "capabilityQueries": 2, "surfaceConfigurations": 1,
+      "hdrReconfigurations": 0, "waylandRegistryInits": 0, "waylandDisplay": true,
+      "checks": ["tray presented"]
+    });
+    assert_eq!(
+      native_report(tray, Scenario::Tray, RUN_ID, HostAbi::Legacy, None)
+        .unwrap()
+        .status,
+      Status::Pass
+    );
+  }
+
+  #[test]
+  fn gpu_pass_rejects_unexplained_steady_state_growth_and_missing_sustained_cycles() {
+    let mut cap_growth = timeline_report();
+    cap_growth["phaseHistory"][1]["capabilityQueries"] = json!(3);
+    assert_eq!(decode(cap_growth, None).status, Status::Fail);
+
+    let mut config_growth = timeline_report();
+    config_growth["phaseHistory"][3]["surfaceConfigurations"] = json!(4);
+    assert_eq!(decode(config_growth, None).status, Status::Fail);
+
+    // A genuine HDR content transition reconfigures the swapchain once without capability queries.
+    let mut hdr_transition = timeline_report();
+    hdr_transition["surfaceConfigurations"] = json!(4);
+    hdr_transition["hdrReconfigurations"] = json!(1);
+    hdr_transition["phaseHistory"][1]["surfaceConfigurations"] = json!(2);
+    hdr_transition["phaseHistory"][1]["hdrReconfigurations"] = json!(1);
+    hdr_transition["phaseHistory"][2]["surfaceConfigurations"] = json!(4);
+    hdr_transition["phaseHistory"][2]["hdrReconfigurations"] = json!(1);
+    hdr_transition["phaseHistory"][3]["surfaceConfigurations"] = json!(4);
+    hdr_transition["phaseHistory"][3]["hdrReconfigurations"] = json!(1);
+    assert_eq!(decode(hdr_transition, None).status, Status::Pass);
+
+    // Claiming 2 sustained cycles while phaseHistory only recorded cycle 1 must fail.
+    let mut missing_cycle = timeline_report();
+    missing_cycle["surfacesCreated"] = json!(5);
+    missing_cycle["capabilityQueries"] = json!(6);
+    missing_cycle["surfaceConfigurations"] = json!(5);
+    missing_cycle["sustained"] =
+      json!({"requestedSeconds": 60, "elapsedSeconds": 62.0, "completedCycles": 2});
+    assert_eq!(decode(missing_cycle, Some(60)).status, Status::Fail);
   }
 
   #[derive(Debug, Parser)]

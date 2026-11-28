@@ -47,6 +47,10 @@ _Avoid_: External player window, zero-copy playback, hardware-decoding guarantee
 **Playback Backend**:
 The persisted desktop choice between Embedded MPV Playback (the Linux default) and External MPV Playback (the default on other desktop platforms, and an explicit Linux option). A changed choice takes effect on application restart; it is independent of App Mode.
 
+**HDR Output**:
+The persisted desktop preference (`Auto`, `On`, or `Off`) controlling whether Embedded MPV Playback on Linux Wayland presents its window in HDR10 PQ when the presentation chain accepts PQ signaling. `Auto` enters HDR only for HDR video sources, `On` keeps the window in HDR whenever PQ signaling is accepted, and `Off` stays in SDR; PQ signaling acceptance describes the presentation chain rather than a physical display's active HDR mode.
+_Avoid_: Display HDR mode, video-region-only HDR, External MPV HDR
+
 **Interface Rendering Backend**:
 The graphics implementation that draws JellyPilot's own interface, distinct from the Playback Backend that presents media. Its saved preference applies on restart; the current backend is the implementation actually initialized for this run.
 _Avoid_: Player renderer, playback decoder

@@ -64,7 +64,7 @@ pub(crate) fn view<'a, Message: 'a>() -> iced::Element<'a, Message> {
 
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 use jellypilot_core::config::{HdrOutput, PlaybackBackend, SettingsStore};
@@ -74,7 +74,7 @@ static OPTIONS: OnceLock<Options> = OnceLock::new();
 
 /// Mirrors the persisted HDR output preference for the compositor, which runs
 /// outside application state. Written at startup and on settings edits; read
-/// on surface (re)configuration. Defaults to Auto until initialize runs.
+/// when evaluating HDR presentation state against cached surface capabilities.
 static HDR_OUTPUT: AtomicU8 = AtomicU8::new(0);
 
 pub(crate) fn set_hdr_output(mode: HdrOutput) {
@@ -97,6 +97,16 @@ pub(crate) fn set_hdr_content(hdr: bool) {
 
 pub(crate) fn hdr_content() -> bool {
   HDR_CONTENT.load(Ordering::Relaxed)
+}
+
+static HDR_RECONFIGURATIONS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn record_hdr_reconfiguration() {
+  HDR_RECONFIGURATIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn hdr_reconfigurations() -> u64 {
+  HDR_RECONFIGURATIONS.load(Ordering::Relaxed)
 }
 
 /// Decoder transfer notifications are independent of controls visibility,
@@ -385,7 +395,7 @@ pub(crate) fn initialize(
       r"\\.\pipe\jellypilot-embedded-{}",
       std::process::id()
     ));
-    // The compositor reads this mirror on every surface (re)configuration;
+    // The compositor reads this mirror against cached per-surface capabilities;
     // settings edits update it without restarting embedded playback.
     set_hdr_output(
       settings

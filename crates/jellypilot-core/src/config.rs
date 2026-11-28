@@ -282,14 +282,14 @@ impl Default for PlaybackBackend {
 }
 
 /// HDR presentation mode for the embedded Linux/Wayland Vulkan host. SDR
-/// presentation is unaffected; changes apply on the next output configuration.
+/// presentation is unaffected; changes apply on the next presentation update.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HdrOutput {
-    /// Enter HDR only while HDR content plays and the display signals HDR10 support.
+    /// Enter HDR only while HDR content plays and the presentation chain accepts PQ signaling.
     #[default]
     Auto,
-    /// Keep the window in HDR whenever the display signals support; SDR content
+    /// Keep the window in HDR whenever the presentation chain accepts PQ signaling; SDR content
     /// is mapped into the PQ container at the 203 nit reference white.
     On,
     /// Never present HDR.
@@ -298,10 +298,10 @@ pub enum HdrOutput {
 
 impl HdrOutput {
     /// Resolves whether HDR presentation is active. Every mode requires the
-    /// display chain to advertise HDR10; Auto additionally requires HDR
-    /// content. Detection of both belongs to the presentation layer.
-    pub const fn active(self, display_hdr10: bool, content_hdr: bool) -> bool {
-        display_hdr10
+    /// presentation chain to accept HDR10 PQ signaling; Auto additionally
+    /// requires HDR content. Detection of both belongs to the presentation layer.
+    pub const fn active(self, chain_hdr10: bool, content_hdr: bool) -> bool {
+        chain_hdr10
             && match self {
                 Self::Auto => content_hdr,
                 Self::On => true,

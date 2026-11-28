@@ -150,9 +150,16 @@ finalized at cycle completion and `completedCycles`. A sustained `pass` addition
 requires matching requested seconds, finite elapsed seconds at least the minimum and
 at least one completed cycle; a default/short or stale report cannot satisfy it.
 Native reports also retain `processId`, `hostsCreated`, `hostsDropped`, `hostIdentity`,
-`phase`, `cycle`, timestamped `phaseHistory`, and cumulative probe `presentations`/`copiedFrames`
-for same-host assertions and progress diagnosis. These counters do not include presentations
-after the probe completes.
+`surfacesCreated`, `capabilityQueries`, `surfaceConfigurations`, `hdrReconfigurations`,
+`waylandRegistryInits`, `waylandDisplay`, `phase`, `cycle`, timestamped `phaseHistory`,
+and cumulative probe `presentations`/`copiedFrames` for same-host, cold-path WSI/Wayland
+capability caching, and progress diagnosis. Passing embedded scenarios require non-vacuous
+surface/configuration counts, `capabilityQueries <= 1 + surfacesCreated`,
+`waylandRegistryInits <= 1` (`0` for `tray` and X11, `1` for Wayland `gpu`), and across
+every completed cycle's unchanged-surface GPU playback phases (`1 -> 10` and `6 -> 7`),
+zero `capabilityQueries` growth and zero unexplained `surfaceConfigurations` growth beyond
+bounded `hdrReconfigurations` (`<= 2` per span).
+These counters do not include presentations after the probe completes.
 `lastPresentElapsedSeconds` records the last presentation accepted by the probe relative
 to run startup, or null before one is observed; it remains available in failure/exit reports.
 Phase codes are 0 load, 8 settle paused frame, 1 paused hold, 2 paused seek, 3 paused resize,
