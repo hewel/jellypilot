@@ -4,8 +4,12 @@ All notable changes to JellyPilot are documented in this file.
 
 ## [Unreleased]
 
+## [2.2.7] - 2026-11-29
+
 ### Fixed
-- On Linux, if Vulkan is unavailable at Embedded startup, keep sign-in and browsing available using software rendering. Using External MPV for playback is an explicit choice for one launch; saved preferences do not change.
+- On Linux, if Vulkan is unavailable at Embedded startup, keep sign-in and browsing available using software rendering. Using External MPV for playback is an explicit choice for one launch; saved preferences do not change. Release packaging now verifies the finished AppImage offline both with and without a Vulkan driver.
+- Eliminated Linux Wayland `wl_registry` accumulation during Embedded MPV playback by caching static Vulkan surface capabilities per surface and reusing a single Wayland idle-inhibitor registry connection across playback sessions.
+- Fixed Embedded MPV video frame drops when hovering or sweeping across the playback timeline by moving Vulkan swapchain acquisition and composite command encoding outside the shared queue lock, updating `wgpu-hal` to 30.0.1, coalescing rapid uncached seek-preview requests, deduplicating redundant timeline hover motion, and avoiding repeated text fallback and truncation reshaping.
 
 ## [2.2.6] - 2026-11-22
 
@@ -267,7 +271,8 @@ All notable changes to JellyPilot are documented in this file.
 - Configured local release note reader workflow to replace git-cliff.
 - Updated default episode switching keyboard shortcuts to `Shift+>` and `Shift+<` and moved shortcuts display to the right panel.
 
-[Unreleased]: https://github.com/hewel/jellypilot/compare/v2.2.6...HEAD
+[Unreleased]: https://github.com/hewel/jellypilot/compare/v2.2.7...HEAD
+[2.2.7]: https://github.com/hewel/jellypilot/compare/v2.2.6...v2.2.7
 [2.2.6]: https://github.com/hewel/jellypilot/compare/v2.2.5...v2.2.6
 [2.2.5]: https://github.com/hewel/jellypilot/compare/v2.2.3...v2.2.5
 [2.2.3]: https://github.com/hewel/jellypilot/compare/v2.2.2...v2.2.3

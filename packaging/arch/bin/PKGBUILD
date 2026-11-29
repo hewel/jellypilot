@@ -1,7 +1,7 @@
 # Maintainer: Hewel <13846369+hewel@users.noreply.github.com>
 
 pkgname=jellypilot-bin
-pkgver=2.2.6
+pkgver=2.2.7
 pkgrel=1
 pkgdesc='Jellyfin and Emby companion app with embedded MPV from the pinned mpv fork (prebuilt binary)'
 arch=('x86_64')
@@ -28,8 +28,8 @@ source=(
   "$pkgname-$pkgver.pkg.tar.zst::$url/releases/download/v$pkgver/jellypilot-$pkgver-$_pkgrel-x86_64.pkg.tar.zst"
 )
 noextract=("$pkgname-$pkgver.pkg.tar.zst")
-# SHA-256 of the verified v2.2.6 release artifact.
-sha256sums=('b5e71b990757d20ad4533ab16e59434d396099143913a75c17c056857c867e1d')
+# Fill from the verified release artifact before publishing to the AUR.
+sha256sums=()
 
 package() {
   bsdtar -x \

@@ -1,6 +1,6 @@
 name = "jellypilot"
 product-name = "JellyPilot"
-version = "2.2.6"
+version = "2.2.7"
 identifier = "top.pigfun.jellypilot"
 publisher = "hewel"
 authors = ["hewel"]
