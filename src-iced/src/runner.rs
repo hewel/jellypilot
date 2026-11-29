@@ -58,5 +58,16 @@ pub(super) fn run(
     factory,
   );
   crate::embedded::cleanup();
+  #[cfg(target_os = "linux")]
+  if result.is_ok() {
+    crate::recovery::finish()?;
+  }
+  #[cfg(target_os = "linux")]
+  if let Err(error) = &result {
+    crate::recovery::recover(
+      error,
+      arguments.iter().any(|argument| argument == "--smoke-test"),
+    )?;
+  }
   crate::regression::finish(result)
 }

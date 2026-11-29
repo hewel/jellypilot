@@ -81,7 +81,8 @@ pub fn boot(
     emit_startup_stage("tray-unavailable");
   }
 
-  let start_hidden = !state.tv_mode()
+  let start_hidden = !crate::embedded::playback_unavailable()
+    && !state.tv_mode()
     && crate::should_start_hidden(
       state.kernel.settings.snapshot().start_minimized(),
       state.kernel.tray.is_some(),
@@ -231,6 +232,8 @@ pub fn view(state: &State, window_id: iced::window::Id) -> iced::Element<'_, Mes
     enabled,
     jellypilot_ui::tokens::TOKENS.durations.ms300,
   );
+  #[cfg(target_os = "linux")]
+  let content = crate::recovery::view(state, content);
   let content = if state.shell.pending_close.is_some() {
     jellypilot_ui::widgets::inert::inert(content)
   } else {

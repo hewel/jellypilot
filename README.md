@@ -206,6 +206,12 @@ Embedded MPV requires Vulkan: only Automatic and Vulkan are compatible while emb
 playback is active or selected for the next start. Select External playback and restart
 before selecting another interface renderer.
 
+On Linux, if the first Embedded window cannot initialize Vulkan, JellyPilot opens
+the regular interface with software rendering. Sign-in and browsing remain
+available, even with a saved Control-Only preference. Playback stays unavailable
+unless you explicitly choose External MPV for this launch. Recovery does not change
+your saved settings. Playback in External mode requires a separate `mpv` executable.
+
 If a saved choice prevents startup, quit any existing tray instance and override it:
 
 ```powershell
@@ -511,8 +517,10 @@ The Linux release workflow and source Arch PKGBUILD stage this private runtime f
 packaging; they do not assume a distribution already provides libplacebo 7.387.0.
 The `.deb` targets Ubuntu 26.04. The x86-64 AppImage is built separately on Ubuntu
 22.04, including its native media dependencies. Before upload, the release job checks
-that the finished AppImage opens a window offline as a regular user on Ubuntu 22.04.
-This checks startup, not hardware playback. Windows keeps the MSYS2 runtime
+the same AppImage offline as a regular user both with and without a Vulkan driver.
+Both cases require the normal main window within 30 seconds, without forcing a
+renderer or passing launch flags. The driver-free case must use the software
+recovery path. This checks startup, not hardware playback. Windows keeps the MSYS2 runtime
 dependency closure and the shared minimum-version check; macOS remains
 External-only. A Linux staging or playback pass is not Windows/macOS/Android device
 acceptance or verification of a generated installer.

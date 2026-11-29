@@ -5,6 +5,8 @@ mod embedded;
 mod i18n;
 mod instance;
 mod preview;
+#[cfg(target_os = "linux")]
+mod recovery;
 mod regression;
 mod rendering;
 mod runner;

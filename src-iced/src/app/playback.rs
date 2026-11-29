@@ -187,12 +187,15 @@ pub struct Surface {
   pub(crate) adjustments: Adjustments,
   pub audio_menu_open: bool,
   pub subtitle_menu_open: bool,
+  /// This launch has a usable browsing shell but no selected playback engine.
+  pub(crate) playback_unavailable: bool,
 }
 
 impl Surface {
   pub fn new(request_gate: &mut RequestGate) -> Self {
     let session = PlaybackSession::default();
     Self {
+      playback_unavailable: crate::embedded::playback_unavailable(),
       notice: None,
       artwork: ImageCollection::default(),
       artwork_enabled: true,
@@ -406,6 +409,10 @@ pub(crate) fn apply_playback_configuration(
   kernel: &mut Kernel,
   quit_requested: bool,
 ) -> Task<Message> {
+  if surface.playback_unavailable {
+    surface.notice = Some(UiText::new("recovery-playback-disabled"));
+    return Task::none();
+  }
   let config = playback_controller_config(kernel.settings.snapshot());
   let revision = surface
     .controller_configuration
@@ -503,6 +510,9 @@ pub(crate) fn refinalize_playback_target(
 /// Starts the remote Playback Target runtime for the connected account.
 /// Called by the router when the login surface connects.
 pub(crate) fn start_remote_session(surface: &mut Surface, kernel: &mut Kernel) -> Task<Message> {
+  if surface.playback_unavailable {
+    return Task::none();
+  }
   let Some(client) = kernel.client.as_ref().map(Arc::clone) else {
     return Task::none();
   };
@@ -705,6 +715,10 @@ fn handle_remote_command(
   command: JellyfinCommand,
   player_visible: bool,
 ) -> Task<Message> {
+  if surface.playback_unavailable {
+    surface.notice = Some(UiText::new("recovery-playback-disabled"));
+    return Task::none();
+  }
   sync_account_admission(surface, kernel);
   if kernel.sdk.content_mutations_blocked() {
     return Task::none();
@@ -993,6 +1007,13 @@ pub(crate) fn initialize_playback(
     .controller_configuration
     .publish(kernel.settings.snapshot().remember_season_volume());
 
+  if surface.playback_unavailable {
+    surface.controller = None;
+    surface.presentation_client = None;
+    surface.notice = Some(UiText::new("recovery-playback-disabled"));
+    sync_tray(surface, kernel, quit_requested);
+    return;
+  }
   let Some(client) = kernel.client.as_ref().map(Arc::clone) else {
     surface.controller = None;
     surface.presentation_client = None;
@@ -1850,6 +1871,18 @@ pub(crate) fn apply_playback_input(
   quit_requested: bool,
   input: PlaybackInput,
 ) -> PlaybackUpdate {
+  // Local, remote, queue and media-key starts share this boundary. Even stale
+  // engine-availability events cannot admit playback in the recovery shell.
+  if surface.playback_unavailable
+    && !matches!(
+      &input,
+      PlaybackInput::Intent(intent)
+        if matches!(intent.as_ref(), PlaybackIntent::Quit | PlaybackIntent::Stop)
+    )
+  {
+    surface.notice = Some(UiText::new("recovery-playback-disabled"));
+    return PlaybackUpdate::without_transition(Task::none());
+  }
   sync_account_admission(surface, kernel);
   // Every start resolves its effective intro mode here — after the per-series
   // preferences are bound — so library, remote, queue, and adjacent starts all
@@ -2826,6 +2859,46 @@ mod tests {
       profile_avatars: Default::default(),
     };
     (surface, kernel)
+  }
+
+  #[test]
+  fn graphics_recovery_blocks_the_real_shared_playback_start_boundary() {
+    let (mut surface, mut kernel) = test_fixture();
+    surface.playback_unavailable = true;
+    connected_jellyfin_kernel(&mut kernel);
+    initialize_playback(&mut surface, &mut kernel, false);
+    drop(apply_playback_configuration(
+      &mut surface,
+      &mut kernel,
+      false,
+    ));
+    // A stale engine event must not override this launch's unavailable engine.
+    drop(apply_playback_input(
+      &mut surface,
+      &mut kernel,
+      false,
+      PlaybackInput::Event(Box::new(PlaybackEvent::EngineAvailability(true))),
+    ));
+    let item = episode("unavailable-start", 1);
+    let intro = start_intro_availability(&kernel, &Playable::Library(item.clone()));
+    let start = queue_item_start_intent(item, intro);
+    let update = apply_playback_input(
+      &mut surface,
+      &mut kernel,
+      false,
+      PlaybackInput::Intent(Box::new(start)),
+    );
+    assert!(!update.transition.replacement_accepted);
+    assert!(surface.controller.is_none());
+    assert!(surface.view.now_playing.is_none());
+    assert!(!surface.view.engine_available);
+    assert!(!surface.view.lifecycle.playback_active);
+    assert_eq!(
+      surface.notice.as_ref().map(UiText::id),
+      Some("recovery-playback-disabled")
+    );
+    drop(start_remote_session(&mut surface, &mut kernel));
+    assert!(surface.remote.events().is_none());
   }
 
   #[tokio::test]

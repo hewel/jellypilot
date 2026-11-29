@@ -214,6 +214,16 @@ pub(crate) fn enabled() -> bool {
   options().is_some()
 }
 
+/// Recovery may browse/login, but it has no playback engine until explicit consent.
+pub(crate) fn playback_unavailable() -> bool {
+  #[cfg(target_os = "linux")]
+  {
+    crate::recovery::active()
+  }
+  #[cfg(not(target_os = "linux"))]
+  false
+}
+
 /// Called only after the daemon has dropped its compositor and terminated libmpv.
 pub(crate) fn cleanup() {
   // Windows named pipes are kernel objects owned by mpv; they vanish with the
@@ -314,6 +324,10 @@ pub(crate) fn initialize(
   smoke: bool,
   _engine_factory: crate::EmbeddedEngineFactory,
 ) -> Result<(), String> {
+  if playback_unavailable() {
+    emit_startup_stage("backend-recovery");
+    return Ok(());
+  }
   let arguments: Vec<_> = std::env::args().collect();
   let explicit_embedded = arguments.iter().any(|arg| arg == "--embedded");
   let explicit_external = arguments.iter().any(|arg| arg == "--external");

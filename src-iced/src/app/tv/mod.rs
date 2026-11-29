@@ -7,6 +7,8 @@ mod input;
 pub(crate) mod lists;
 mod navigation;
 pub(crate) mod player;
+#[cfg(target_os = "linux")]
+pub(crate) mod recovery;
 pub(crate) mod saved_browse;
 pub(crate) mod search;
 pub(crate) mod settings;
@@ -61,6 +63,8 @@ pub enum Message {
   Search(search::Message),
   Filters(filters::Message),
   SavedBrowse(saved_browse::Message),
+  #[cfg(target_os = "linux")]
+  RecoveryActivate(recovery::Action),
   ConfirmPressed,
   ConfirmReleased,
   ConfirmHeld(u64),
@@ -99,6 +103,8 @@ pub struct Surface {
   pub search: search::Surface,
   pub filters: filters::Surface,
   pub saved_browse: saved_browse::Surface,
+  #[cfg(target_os = "linux")]
+  pub recovery: recovery::Surface,
   pub focus: Focus,
   content_focus: Focus,
   pub offset: f32,
@@ -235,6 +241,11 @@ fn remember_horizontal(state: &mut State, id: iced::widget::Id, offset: f32) {
 }
 
 pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
+  #[cfg(target_os = "linux")]
+  if let Some(task) = recovery::update(state, &message) {
+    state.tv.press = None;
+    return task;
+  }
   if let Message::Account(message) = message {
     return account::update(state, message);
   }
@@ -265,6 +276,8 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
   }
   match message {
     Message::Player(_) | Message::Account(_) => Task::none(),
+    #[cfg(target_os = "linux")]
+    Message::RecoveryActivate(_) => Task::none(),
     Message::ClockTick => Task::none(),
     Message::Lists(message) => lists::update(state, message),
     Message::Settings(message) => settings::update(state, message),
@@ -542,6 +555,10 @@ pub fn subscription(state: &State) -> Subscription<AppMessage> {
 /// Removes presentation geometry before desktop browse resumes.
 pub fn leave(state: &mut State) -> Task<AppMessage> {
   state.tv.press = None;
+  #[cfg(target_os = "linux")]
+  {
+    state.tv.recovery = recovery::Surface::default();
+  }
   lists::leave(state);
   settings::close(state);
   filters::close(state);

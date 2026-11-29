@@ -4,6 +4,9 @@ All notable changes to JellyPilot are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- On Linux, if Vulkan is unavailable at Embedded startup, keep sign-in and browsing available using software rendering. Using External MPV for playback is an explicit choice for one launch; saved preferences do not change.
+
 ## [2.2.6] - 2026-11-22
 
 ### Fixed

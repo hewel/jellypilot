@@ -670,9 +670,6 @@ impl State {
     login.auto_login_attempted = smoke;
     let settings_view = SettingsState::from_settings(settings.snapshot());
     let ui_mode = settings.snapshot().ui_mode();
-    let full_ui = (settings.snapshot().app_mode() == AppMode::Full
-      || ui_mode == jellypilot_core::config::UiMode::Tv)
-      .then(FullUi::default);
     let mut diagnostics = Diagnostics::default();
     if let Some(error) = &settings_error {
       diagnostics.record(DiagnosticLevel::Error, DiagnosticCategory::Config, error);
@@ -739,17 +736,16 @@ impl State {
         view: settings_view,
       },
       instance: None,
-      full: full_ui,
+      full: None,
       playback,
       shell: crate::app::shell::Surface::new(smoke),
       watchlist,
       accounts: crate::app::accounts::Surface::new(),
     };
     state.shell.ui_mode = ui_mode;
-    // Control-Only boots straight into the full-window Now Playing root; the
-    // Library Browser destinations stay unreachable (router guard).
-    if state.app_mode() == AppMode::ControlOnly {
-      state.shell.destination = Destination::NowPlaying;
+    match state.app_mode() {
+      AppMode::Full => state.full = Some(FullUi::default()),
+      AppMode::ControlOnly => state.shell.destination = Destination::NowPlaying,
     }
     state
   }
@@ -821,14 +817,12 @@ impl State {
   pub fn native_theme(&self) -> iced::Theme {
     jellypilot_ui::theme::theme_at(self.motion.theme_progress(self.theme_mode()))
   }
-  /// Persisted app mode: Full (Library Browser shell) or Control-Only
-  /// (compact Now Playing controller).
+  /// Effective shell mode. TV and graphics recovery expose the Library Browser
+  /// without overwriting the saved desktop mode.
   pub fn app_mode(&self) -> AppMode {
-    if self.tv_mode() {
-      AppMode::Full
-    } else {
-      self.kernel.settings.snapshot().app_mode()
-    }
+    self
+      .shell
+      .effective_mode(self.kernel.settings.snapshot().app_mode())
   }
 
   pub(crate) fn tv_mode(&self) -> bool {

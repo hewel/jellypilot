@@ -221,6 +221,14 @@ pub struct Surface {
   page_state: Option<PageState>,
 }
 impl Surface {
+  pub(super) fn effective_mode(&self, saved: AppMode) -> AppMode {
+    if self.ui_mode == UiMode::Tv || crate::embedded::playback_unavailable() {
+      AppMode::Full
+    } else {
+      saved
+    }
+  }
+
   pub fn new(smoke: bool) -> Self {
     Self {
       ui_mode: UiMode::Desktop,
@@ -729,11 +737,7 @@ pub fn update(
             // while `full_window_size` is only stashed across an App Mode
             // switch and would reset a resized Full window to the default.
             let geometry = WindowGeometry::for_mode(
-              if surface.ui_mode == UiMode::Tv {
-                AppMode::Full
-              } else {
-                kernel.settings.snapshot().app_mode()
-              },
+              surface.effective_mode(kernel.settings.snapshot().app_mode()),
               Some((surface.window_size.width, surface.window_size.height)),
             );
             let (id, open) = crate::app::open_window(geometry);

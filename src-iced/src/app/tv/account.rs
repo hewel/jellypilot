@@ -282,6 +282,14 @@ fn apply_entry(
   Task::batch([task.map(|entry| message(Message::Entry(entry))), effect])
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn recovery_entry(state: &State, input: Input) -> bool {
+  input == Input::Back
+    && context(state) == Some(Context::Login)
+    && state.tv.account.editing.is_none()
+    && !quick_connect_live(state)
+}
+
 pub fn input(state: &mut State, input: Input) -> Task<AppMessage> {
   drop(reconcile(state));
   if let Some(field) = state.tv.account.editing {

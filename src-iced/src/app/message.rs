@@ -54,6 +54,8 @@ impl std::fmt::Debug for Message {
       Self::Remote(_) => formatter.write_str("Remote"),
       Self::Tray(action) => formatter.debug_tuple("Tray").field(action).finish(),
       #[cfg(target_os = "linux")]
+      Self::GraphicsRecoveryOpenExternal => formatter.write_str("GraphicsRecoveryOpenExternal"),
+      #[cfg(target_os = "linux")]
       Self::SystemMedia(_) => formatter.write_str("SystemMedia"),
       Self::UiLanguageSelected(preference) => formatter
         .debug_tuple("UiLanguageSelected")
@@ -102,6 +104,8 @@ pub enum Message {
   Settings(SettingsMessage),
   Remote(RemoteMessage),
   Tray(crate::tray::TrayAction),
+  #[cfg(target_os = "linux")]
+  GraphicsRecoveryOpenExternal,
   #[cfg(target_os = "linux")]
   SystemMedia(super::system_media::Message),
   UiLanguageSelected(LanguagePreference),

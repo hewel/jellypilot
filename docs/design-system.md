@@ -4,6 +4,10 @@ JellyPilot uses a desktop-first design system: a Neon Indigo accent over Charcoa
 
 The design system lives in `crates/jellypilot-ui`: tokens in `tokens.rs` (`TOKENS`), variant enums in `variants.rs`, and the widget catalog in `widgets/`. Views under `src-iced/src/app/view/` compose those pieces; they never invent new token values.
 
+Linux graphics recovery uses the ordinary application shell, not a standalone
+error dialog. Keep sign-in and browsing available. Explain why Embedded playback
+is unavailable and make switching to External MPV an explicit, one-launch choice.
+
 The scoped [TV presentation](tv-design-spec.md) uses the same native renderer and shared
 resources with its own `jellypilot-ui` TV geometry and Catalog styles. The updated TV
 focus treatment uses a light `#E8E9ED` fill, `#17181C` foreground and `#494B54` secondary

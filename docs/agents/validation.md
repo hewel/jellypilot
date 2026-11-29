@@ -44,6 +44,12 @@ they are evidence, not current execution instructions.
 
    A successful software probe does not pass the default smoke, Embedded MPV, or GPU gates.
 
+   For Linux AppImage releases, exercise the **same finished artifact** in both
+   Ubuntu 22.04 runtime images from `packaging/linux/appimage-smoke.Containerfile`.
+   Start normally on X11 as a non-root user with no network. A visible error dialog,
+   an explicit `--external` override, or a pass on the Vulkan-equipped image alone
+   does not establish that the application opens on the catalog's driver-free desktop.
+
 ## Opt-in native regressions
 
 The sole maintained joint entry is

@@ -10,3 +10,11 @@ shell-library-refresh-failed = 无法刷新媒体库：{ $details }
 shell-library-unavailable = 所选媒体库已更改或不再可访问，已返回首页。
 shell-account-change-lists = 正在切换账户，请稍候再修改个人列表。
 shell-account-change-item = 正在切换账户，请稍候再修改此项目。
+
+recovery-heading = 内嵌图形不可用，仍可浏览媒体
+recovery-explanation = JellyPilot 正在使用软件渲染。您仍可正常登录和浏览；本地及远程播放已禁用，直到您明确选择仅本次使用外部 MPV。已保存的播放及渲染偏好不会改变。播放需要另行安装 MPV。
+recovery-open-external = 使用外部 MPV 打开 JellyPilot
+recovery-quit = 退出
+recovery-playback-disabled = 播放已禁用，请明确选择使用外部 MPV 打开 JellyPilot 后再播放。
+recovery-continue = 继续浏览
+recovery-tv-navigation = 在登录页或导航栏按返回键可选择恢复选项。使用左右键选择，确认键执行，向下或返回键回到原页面。

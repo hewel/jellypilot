@@ -339,17 +339,28 @@ jobs:
               test "$(stat -c %a squashfs-root/AppRun)" = 755
             '
           install -m 0755 "$work"/target/release/bundle/*.AppImage target/release/bundle/
-      - name: Verify normal offline startup on Ubuntu 22.04
+      - name: Verify offline Vulkan startup and driver-free recovery on Ubuntu 22.04
         run: |
-          podman build -t localhost/jellypilot-appimage-smoke:jammy \
-            -f packaging/linux/appimage-smoke.Containerfile .
           images=(target/release/bundle/*.AppImage)
           test "${#images[@]}" -eq 1
-          podman run --rm --init --timeout 90 --network none --read-only \
-            --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-            --security-opt label=disable --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g,mode=1777 \
-            -v "$(realpath "${images[0]}"):/input/JellyPilot.AppImage:ro" \
-            localhost/jellypilot-appimage-smoke:jammy
+          image=$(realpath "${images[0]}")
+          expected=$(sha256sum "$image")
+          # Launch the exact release artifact twice, each with a fresh home,
+          # private 800x600 display/D-Bus, no network and no host GPU/session mounts.
+          # Both lanes require the real main shell within the catalog's 30 seconds;
+          # an error dialog is not acceptance. Only distro Vulkan drivers differ.
+          for scenario in embedded recovery; do
+            podman build --target "$scenario" \
+              -t "localhost/jellypilot-appimage-smoke:jammy-$scenario" \
+              -f packaging/linux/appimage-smoke.Containerfile .
+            test "$(sha256sum "$image")" = "$expected"
+            podman run --rm --init --timeout 90 --network none --read-only \
+              --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
+              --security-opt label=disable --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g,mode=1777 \
+              -v "$image:/input/JellyPilot.AppImage:ro" \
+              "localhost/jellypilot-appimage-smoke:jammy-$scenario" "$scenario"
+          done
+          test "$(sha256sum "$image")" = "$expected"
       - name: Upload deb package
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v4

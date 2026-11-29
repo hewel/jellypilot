@@ -10,3 +10,11 @@ shell-library-refresh-failed = Could not refresh libraries: { $details }
 shell-library-unavailable = The selected library changed or is no longer accessible. Returned to home.
 shell-account-change-lists = Wait for the account change to finish before changing personal lists.
 shell-account-change-item = Wait for the account change to finish before updating this item.
+
+recovery-heading = Embedded graphics unavailable — browsing is still available
+recovery-explanation = JellyPilot is using software rendering. Sign in and browse normally; local and remote playback are disabled until you explicitly open external MPV for this launch. Saved playback and renderer preferences will not change. Playback requires a separately installed MPV.
+recovery-open-external = Open JellyPilot with external MPV
+recovery-quit = Quit
+recovery-playback-disabled = Playback is disabled until you explicitly open JellyPilot with external MPV.
+recovery-continue = Continue browsing
+recovery-tv-navigation = Press Back from sign-in or the navigation rail for recovery options. Use Left/Right to choose, OK to confirm, and Down or Back to return.

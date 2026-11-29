@@ -41,7 +41,6 @@ struct SettingsPlaybackSnapshot {
   auto_next_episode: bool,
   progress_sync_seconds: u64,
   playback_target_name: Option<String>,
-  app_mode: AppMode,
 }
 
 impl SettingsPlaybackSnapshot {
@@ -56,7 +55,6 @@ impl SettingsPlaybackSnapshot {
       auto_next_episode: settings.auto_next_episode(),
       progress_sync_seconds: settings.progress_sync_seconds(),
       playback_target_name: settings.playback_target_name().map(str::to_owned),
-      app_mode: settings.app_mode(),
     }
   }
 }
@@ -305,6 +303,14 @@ pub(super) fn route_message(state: &mut State, message: Message) -> Task<Message
     message => (message, None),
   };
   match message {
+    #[cfg(target_os = "linux")]
+    Message::GraphicsRecoveryOpenExternal => {
+      if !crate::recovery::active() {
+        return Task::none();
+      }
+      crate::recovery::request_external();
+      Task::done(Message::Tray(TrayAction::Quit))
+    }
     Message::Tv(message) => super::tv::update(state, message),
     Message::Pip(message) => super::pip::update(state, message),
     Message::NativeProbe(_) => Task::none(),
@@ -753,6 +759,7 @@ pub(super) fn route_message(state: &mut State, message: Message) -> Task<Message
       // Cross-surface writes hoisted out of the settings surface (ADR 0029):
       // mutations that change playback-relevant settings reconfigure playback,
       // re-feed the intro mode, or refinalize the remote target here.
+      let previous_mode = state.app_mode();
       let settings_before = SettingsPlaybackSnapshot::capture(state.kernel.settings.snapshot());
       let settings_task = settings::update(&mut state.settings, &mut state.kernel, message);
       let settings_after = SettingsPlaybackSnapshot::capture(state.kernel.settings.snapshot());
@@ -789,8 +796,8 @@ pub(super) fn route_message(state: &mut State, message: Message) -> Task<Message
           &mut state.kernel,
         ));
       }
-      if !state.tv_mode() && settings_after.app_mode != settings_before.app_mode {
-        tasks.push(shell::apply_app_mode(state, settings_after.app_mode));
+      if state.app_mode() != previous_mode {
+        tasks.push(shell::apply_app_mode(state, state.app_mode()));
       }
 
       Task::batch(tasks)
