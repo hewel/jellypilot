@@ -31,13 +31,8 @@ impl graphics::Compositor for RetainedCompositor {
     self.0.borrow().create_renderer(settings)
   }
 
-  fn create_surface(
-    &mut self,
-    window: impl compositor::Window + Clone,
-    width: u32,
-    height: u32,
-  ) -> Surface {
-    self.0.borrow_mut().create_surface(window, width, height)
+  fn create_surface(&mut self, window: impl compositor::Window + Clone) -> Surface {
+    self.0.borrow_mut().create_surface(window)
   }
 
   fn configure_surface(&mut self, surface: &mut Surface, width: u32, height: u32) {

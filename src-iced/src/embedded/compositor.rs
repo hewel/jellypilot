@@ -47,8 +47,10 @@ impl Drop for Surface {
   fn drop(&mut self) {
     presentation::dropped(self.idle_token);
     crate::embedded::idle::surface_dropped(self.idle_token);
-    let _guard = QueueGuard::acquire(self.synchronization.as_ref());
-    drop(self.native.take());
+    if let Some(native) = self.native.take() {
+      let _guard = QueueGuard::acquire(self.synchronization.as_ref());
+      drop(native);
+    }
     if self.regression {
       crate::regression::surface_dropped();
     }
@@ -97,12 +99,16 @@ struct AcquiredFrame {
 
 impl Drop for AcquiredFrame {
   fn drop(&mut self) {
-    let _guard = QueueGuard::acquire(self.synchronization.as_ref());
-    drop(self.frame.take());
+    if let Some(frame) = self.frame.take() {
+      let _guard = QueueGuard::acquire(self.synchronization.as_ref());
+      drop(frame);
+    }
   }
 }
 
-fn unavailable(reason: impl std::fmt::Display) -> iced::advanced::graphics::core::backend::Error {
+fn graphics_unavailable(
+  reason: impl std::fmt::Display,
+) -> iced::advanced::graphics::core::backend::Error {
   let reason =
     format!("Embedded MPV unavailable: {reason}. Start with --external to use external MPV.");
   if crate::regression::active() {
@@ -112,6 +118,18 @@ fn unavailable(reason: impl std::fmt::Display) -> iced::advanced::graphics::core
     backend: "JellyPilot embedded MPV",
     reason: iced::advanced::graphics::core::backend::Reason::RequestFailed(reason),
   }
+}
+
+fn unavailable(reason: impl std::fmt::Display) -> iced::advanced::graphics::core::backend::Error {
+  let mut error = graphics_unavailable(reason);
+  // Host/IPC/configuration errors are not a graphics-capability recovery route.
+  if let iced::advanced::graphics::core::backend::Error::GraphicsAdapterNotFound {
+    backend, ..
+  } = &mut error
+  {
+    *backend = "JellyPilot MPV host";
+  }
+  error
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -274,13 +292,13 @@ impl graphics::Compositor for Compositor {
     });
     let surface = instance
       .create_surface(wgpu::SurfaceTarget::Window(Box::new(compatible_window)))
-      .map_err(unavailable)?;
+      .map_err(graphics_unavailable)?;
     emit_startup_stage("gpu-instance-exit");
     emit_startup_stage("gpu-device-enter");
     let context = Arc::new(
       DeviceContext::new(&instance, &surface)
         .await
-        .map_err(unavailable)?,
+        .map_err(graphics_unavailable)?,
     );
     emit_startup_stage("gpu-device-exit");
     let surface_format = context.surface_format();
@@ -362,12 +380,7 @@ impl graphics::Compositor for Compositor {
     Renderer::Primary(iced_wgpu::Renderer::new(self.engine.clone(), settings))
   }
 
-  fn create_surface(
-    &mut self,
-    window: impl compositor::Window + Clone,
-    width: u32,
-    height: u32,
-  ) -> Surface {
+  fn create_surface(&mut self, window: impl compositor::Window + Clone) -> Surface {
     let is_wayland = is_wayland_window(&window);
     let (native, pq_capable) = match self
       .instance
@@ -395,21 +408,18 @@ impl graphics::Compositor for Compositor {
     };
     let idle_token = crate::embedded::idle::register_surface(window.clone());
     presentation::register(&window, idle_token, native.is_some());
-    let mut surface = Surface {
+    let surface = Surface {
       native,
       synchronization: self.context.queue_lock(),
       regression: crate::regression::active(),
       idle_token,
       pq_capable,
       hdr: false,
-      size: (width, height),
+      size: (0, 0),
       ui_target: None,
     };
     if surface.regression {
       crate::regression::surface_created(is_wayland);
-    }
-    if width > 0 && height > 0 {
-      self.configure_surface(&mut surface, width, height);
     }
     surface
   }
@@ -528,8 +538,10 @@ impl graphics::Compositor for Compositor {
       }
     }
     let lock = self.context.queue_lock();
+    // Native Vulkan swapchain acquisition synchronizes on this exclusively-owned
+    // surface's swapchain, semaphore, and fence without touching VkQueue. Keep it
+    // outside QueueLock so blocking WSI waits never starve mpv queue submissions.
     let mut acquired = {
-      let _guard = QueueGuard::acquire(lock.as_ref());
       let Some(native) = surface.native.as_mut() else {
         return Err(compositor::SurfaceError::Other);
       };
@@ -585,18 +597,20 @@ impl graphics::Compositor for Compositor {
         );
       }
     }
-    on_pre_present();
-    {
-      let _guard = QueueGuard::acquire(lock.as_ref());
-      if let (Some(frame), Some(binding)) = (&acquired.frame, &scene_binding) {
+    let composite_commands = match (&acquired.frame, &scene_binding) {
+      (Some(frame), Some(binding)) => {
         let view = frame.texture.create_view(&Default::default());
-        self
-          .composite
-          .submit(&self.context, &view, binding, surface.hdr);
+        Some(
+          self
+            .composite
+            .encode(&self.context, &view, binding, surface.hdr),
+        )
       }
-      if let Some(frame) = acquired.frame.take() {
-        self.context.present_frame(frame);
-      }
+      _ => None,
+    };
+    on_pre_present();
+    if let Some(frame) = acquired.frame.take() {
+      self.context.submit_and_present(composite_commands, frame);
     }
     if selected {
       presentation::status(

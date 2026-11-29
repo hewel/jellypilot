@@ -287,14 +287,15 @@ impl Composite {
     })
   }
 
-  /// Called under the shared device queue gate, after iced's scene submission.
-  pub(crate) fn submit(
+  /// Records the presentation pass outside the shared device queue gate so only
+  /// final submission holds queue synchronization.
+  pub(crate) fn encode(
     &self,
     context: &jellypilot_mpv_host::DeviceContext,
     target: &wgpu::TextureView,
     binding: &wgpu::BindGroup,
     hdr: bool,
-  ) {
+  ) -> wgpu::CommandBuffer {
     let mut encoder = context
       .device()
       .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -321,7 +322,7 @@ impl Composite {
       pass.set_bind_group(0, binding, &[]);
       pass.draw(0..3, 0..1);
     }
-    context.queue().submit([encoder.finish()]);
+    encoder.finish()
   }
 }
 

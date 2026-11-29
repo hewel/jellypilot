@@ -145,7 +145,7 @@ fn run_application(
   emit_startup_stage("preview-init-exit");
   let preview = preview_owner.clone();
   let instance = RefCell::new(instance);
-  let mut daemon = iced::daemon(
+  let daemon = iced::daemon(
     move || {
       let (mut state, task) = app::boot(smoke, tv, instance.borrow_mut().take());
       state.preview = preview.clone();
@@ -169,11 +169,8 @@ fn run_application(
   })
   .subscription(app::subscription)
   .theme(app::theme)
-  .default_font(jellypilot_ui::fonts::BODY_FONT);
-
-  for font in jellypilot_ui::fonts::fonts() {
-    daemon = daemon.font(font);
-  }
+  .default_font(jellypilot_ui::fonts::BODY_FONT)
+  .fonts(jellypilot_ui::fonts::fonts());
 
   emit_startup_stage("event-loop-enter");
   #[cfg(any(target_os = "linux", target_os = "windows"))]

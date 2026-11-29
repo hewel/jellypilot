@@ -109,9 +109,14 @@ impl DeviceContext {
     /// # Safety
     /// Every custom primitive/pipeline used by resulting renderers must treat its
     /// device and queue as borrowed integration handles: no unsynchronized native
-    /// queue operations or escaping clones. All submit/surface operations must
-    /// use this context's queue gate, including background work. The host must be
-    /// torn down before the last context and all GPU work must be completed.
+    /// queue operations or escaping clones. All queue submissions and queue-touching
+    /// surface operations (configure, dropping a configured surface, present, and
+    /// unpresented frame discard) must use this context's queue gate, including
+    /// background work. Native Vulkan `Surface::get_current_texture` synchronizes
+    /// on its exclusively-owned swapchain, semaphore, and fence without touching
+    /// `VkQueue`, and stays outside the queue gate so blocking WSI waits cannot
+    /// stall concurrent queue submissions. The host must be torn down before the
+    /// last context and all GPU work must be completed.
     pub unsafe fn engine(
         &self,
         antialiasing: Option<iced_wgpu::graphics::Antialiasing>,
@@ -138,8 +143,10 @@ impl DeviceContext {
     /// Configures the surface under the native queue gate.
     ///
     /// # Safety
-    /// Every subsequent acquire, present and discarded frame of this surface
-    /// must use this context's queue gate, including any retained surface owner.
+    /// Every subsequent configure, configured-surface drop, present, and discarded
+    /// frame of this surface must use this context's queue gate, including any
+    /// retained surface owner. Keep a single owner for each surface so
+    /// `get_current_texture` has exclusive host access to its swapchain.
     pub unsafe fn configure_surface(
         &self,
         surface: &wgpu::Surface<'_>,
@@ -150,22 +157,25 @@ impl DeviceContext {
         surface.configure(&self.device, configuration);
     }
 
-    /// Presents an acquired surface texture on this context's queue (wgpu 30
-    /// moved presentation off the texture). Call under the queue gate.
-    pub fn present_frame(&self, frame: wgpu::SurfaceTexture) {
+    /// Submits any final compositor commands and presents the acquired surface
+    /// texture under a single acquisition of this context's queue gate.
+    pub fn submit_and_present(
+        &self,
+        commands: Option<wgpu::CommandBuffer>,
+        frame: wgpu::SurfaceTexture,
+    ) {
+        let _guard = self.queue_lock.lock();
+        if let Some(commands) = commands {
+            self.queue.submit([commands]);
+        }
         self.queue.present(frame);
     }
 
-    /// The shared device for compositor-owned auxiliary passes. Every
-    /// submission must run under `queue_lock`; nothing escapes the integration.
+    /// The shared device for compositor-owned auxiliary passes. Every queue
+    /// submission must run through a gated `DeviceContext` operation or
+    /// `Engine::new_with_queue_synchronization`; nothing escapes the integration.
     pub fn device(&self) -> &wgpu::Device {
         &self.device
-    }
-
-    /// The shared queue for compositor-owned auxiliary passes. Every call must
-    /// run under `queue_lock`.
-    pub fn queue(&self) -> &wgpu::Queue {
-        &self.queue
     }
 
     /// Serializes compositor queue operations with all mpv hosts on this device.

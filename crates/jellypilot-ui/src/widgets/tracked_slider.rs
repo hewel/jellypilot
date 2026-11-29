@@ -334,8 +334,8 @@ mod tests {
                         |event| event,
                     ),
                     iced::widget::text("0:00"),
-                    iced::widget::tooltip::Position::FollowCursor,
                 )
+                .position(iced::widget::tooltip::Position::FollowCursor)
                 .delay(std::time::Duration::ZERO)
             })
             ._boxed()

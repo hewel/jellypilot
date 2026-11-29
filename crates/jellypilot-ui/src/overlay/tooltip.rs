@@ -64,13 +64,13 @@ pub fn tooltip_element<'a, Message: 'a>(
         trigger,
         container(content)
             .width(Length::Fit.max(options.max_width))
-            .padding(TOKENS.spacing.s2),
-        iced_position(options.placement),
+            .padding(TOKENS.spacing.s2)
+            .style(style::tooltip_surface),
     )
+    .position(iced_position(options.placement))
     .delay(options.delay)
     .gap(TOKENS.spacing.s1_5)
     .snap_within_viewport(true)
-    .style(style::tooltip_surface)
     ._boxed()
 }
 

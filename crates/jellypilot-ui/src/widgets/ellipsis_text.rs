@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 
-use iced::advanced::text::{self, paragraph};
+use iced::advanced::text::{self, paragraph, Paragraph as _};
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{layout, renderer, Layout, Widget};
 use iced::mouse;
@@ -158,17 +158,26 @@ where
 
 impl<Theme: Catalog> iced::advanced::widget::Meta for EllipsisText<'_, Theme> {}
 
+#[derive(Default)]
+struct State<P: text::Paragraph> {
+    paragraph: paragraph::Plain<P>,
+    source: String,
+    initialized: bool,
+    #[cfg(test)]
+    recalculations: usize,
+}
+
 impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer> for EllipsisText<'_, Theme>
 where
     Theme: Catalog,
     Renderer: text::Renderer,
 {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<paragraph::Plain<Renderer::Paragraph>>()
+        tree::Tag::of::<State<Renderer::Paragraph>>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(paragraph::Plain::<Renderer::Paragraph>::default())
+        tree::State::new(State::<Renderer::Paragraph>::default())
     }
 
     fn size(&self) -> Size<Length> {
@@ -179,12 +188,22 @@ where
     }
 
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) {
-        let state = tree
-            .state
-            .downcast_mut::<paragraph::Plain<Renderer::Paragraph>>();
+        let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
 
         tree.size = layout::sized(limits, self.format.width, self.format.height, |limits| {
-            let bounds = limits.max;
+            let raw_bounds = limits.max;
+            let bounds = Size::new(
+                if raw_bounds.width.is_nan() {
+                    0.0
+                } else {
+                    raw_bounds.width
+                },
+                if raw_bounds.height.is_nan() {
+                    0.0
+                } else {
+                    raw_bounds.height
+                },
+            );
             let size = self.format.size.unwrap_or_else(|| renderer.text_size());
             let font = self.format.font.unwrap_or_else(|| renderer.font());
             let line_height = self
@@ -192,28 +211,8 @@ where
                 .line_height
                 .unwrap_or_else(|| renderer.line_height());
             let hint_factor = renderer.hint_factor();
-
-            let truncated = truncate_to_fit(&self.fragment, bounds.width, |content| {
-                let _ = state.update(text::Text {
-                    content,
-                    bounds,
-                    size,
-                    line_height,
-                    font,
-                    align_x: self.format.align_x,
-                    align_y: self.format.align_y,
-                    shaping: self.format.shaping,
-                    wrapping: Wrapping::None,
-                    ellipsis: text::Ellipsis::None,
-                    hint_factor,
-                });
-                state.min_bounds().width
-            });
-
-            // The last measured candidate is not necessarily the chosen one;
-            // leave the paragraph holding exactly what draw() will paint.
-            let _ = state.update(text::Text {
-                content: &truncated,
+            let spec = text::Text {
+                content: (),
                 bounds,
                 size,
                 line_height,
@@ -224,9 +223,31 @@ where
                 wrapping: Wrapping::None,
                 ellipsis: text::Ellipsis::None,
                 hint_factor,
+            };
+            if state.initialized
+                && state.source == self.fragment.as_ref()
+                && state.paragraph.raw().compare(spec) == text::Difference::None
+            {
+                return state.paragraph.min_bounds();
+            }
+
+            let truncated = truncate_to_fit(&self.fragment, bounds.width, |content| {
+                let _ = state.paragraph.update(spec.with_content(content));
+                state.paragraph.min_bounds().width
             });
 
-            state.min_bounds()
+            // The last measured candidate is not necessarily the chosen one;
+            // leave the paragraph holding exactly what draw() will paint.
+            let _ = state.paragraph.update(spec.with_content(&truncated));
+            state.source.clear();
+            state.source.push_str(&self.fragment);
+            state.initialized = true;
+            #[cfg(test)]
+            {
+                state.recalculations += 1;
+            }
+
+            state.paragraph.min_bounds()
         });
     }
 
@@ -240,16 +261,14 @@ where
         _cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let state = tree
-            .state
-            .downcast_ref::<paragraph::Plain<Renderer::Paragraph>>();
+        let state = tree.state.downcast_ref::<State<Renderer::Paragraph>>();
         let style = theme.style(&self.class);
 
         iced::widget::text::draw(
             renderer,
             defaults,
             layout.bounds(),
-            state.raw(),
+            state.paragraph.raw(),
             style,
             iced::Color::TRANSPARENT,
             viewport,
@@ -361,5 +380,123 @@ mod tests {
     fn empty_content_and_unbounded_layout_remain_unchanged() {
         assert_eq!(truncate_to_fit("", 100.0, measure), "");
         assert_eq!(truncate_to_fit("abc", f32::INFINITY, measure), "abc");
+    }
+
+    #[test]
+    fn layout_memoizes_repeated_passes_and_invalidates_on_changes() {
+        use iced::advanced::renderer::Headless;
+
+        crate::fonts::initialize().expect("fonts");
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        ))
+        .expect("software renderer");
+
+        let mut widget = EllipsisText::<iced::Theme>::new(
+            "Legend of Zang Hai - S01E19 - Mastermind - 2160p HEVC",
+        )
+        .size(14);
+        let mut tree = Tree::new::<(), iced::Theme, iced::Renderer>(&widget);
+        let narrow = layout::Limits::new(Size::ZERO, Size::new(120.0, 24.0));
+
+        Widget::<(), iced::Theme, iced::Renderer>::layout(
+            &mut widget,
+            &mut tree,
+            &renderer,
+            &narrow,
+        );
+        let first_size = tree.size;
+        let first_content = {
+            let state = tree
+                .state
+                .downcast_ref::<State<<iced::Renderer as text::Renderer>::Paragraph>>();
+            assert_eq!(state.recalculations, 1);
+            assert!(state.paragraph.content().ends_with(ELLIPSIS));
+            state.paragraph.content().to_owned()
+        };
+
+        // Repeated identical layout passes (e.g. Timeline overlay / 24fps redraw) skip reshaping.
+        Widget::<(), iced::Theme, iced::Renderer>::layout(
+            &mut widget,
+            &mut tree,
+            &renderer,
+            &narrow,
+        );
+        {
+            let state = tree
+                .state
+                .downcast_ref::<State<<iced::Renderer as text::Renderer>::Paragraph>>();
+            assert_eq!(state.recalculations, 1);
+            assert_eq!(state.paragraph.content(), first_content);
+        }
+        assert_eq!(tree.size, first_size);
+
+        // Changing available width invalidates the memoized layout.
+        let wide = layout::Limits::new(Size::ZERO, Size::new(1000.0, 24.0));
+        Widget::<(), iced::Theme, iced::Renderer>::layout(&mut widget, &mut tree, &renderer, &wide);
+        {
+            let state = tree
+                .state
+                .downcast_ref::<State<<iced::Renderer as text::Renderer>::Paragraph>>();
+            assert_eq!(state.recalculations, 2);
+            assert!(!state.paragraph.content().ends_with(ELLIPSIS));
+        }
+
+        // Changing source text with the same bounds also invalidates the memoized layout.
+        let mut updated = EllipsisText::<iced::Theme>::new("Chapter 05").size(14);
+        Widget::<(), iced::Theme, iced::Renderer>::layout(
+            &mut updated,
+            &mut tree,
+            &renderer,
+            &wide,
+        );
+        {
+            let state = tree
+                .state
+                .downcast_ref::<State<<iced::Renderer as text::Renderer>::Paragraph>>();
+            assert_eq!(state.recalculations, 3);
+            assert_eq!(state.paragraph.content(), "Chapter 05");
+        }
+
+        // Advancing the font-system version (as when daemon fonts finish loading) invalidates.
+        iced::advanced::graphics::text::font_system()
+            .write()
+            .expect("font system")
+            .load_font(Cow::Owned(Vec::new()));
+        Widget::<(), iced::Theme, iced::Renderer>::layout(
+            &mut updated,
+            &mut tree,
+            &renderer,
+            &wide,
+        );
+        {
+            let state = tree
+                .state
+                .downcast_ref::<State<<iced::Renderer as text::Renderer>::Paragraph>>();
+            assert_eq!(state.recalculations, 4);
+        }
+
+        // NaN bounds sanitize cleanly and memoize across repeated passes.
+        let nan_limits = layout::Limits::new(Size::ZERO, Size::new(f32::NAN, f32::NAN));
+        Widget::<(), iced::Theme, iced::Renderer>::layout(
+            &mut updated,
+            &mut tree,
+            &renderer,
+            &nan_limits,
+        );
+        Widget::<(), iced::Theme, iced::Renderer>::layout(
+            &mut updated,
+            &mut tree,
+            &renderer,
+            &nan_limits,
+        );
+        {
+            let state = tree
+                .state
+                .downcast_ref::<State<<iced::Renderer as text::Renderer>::Paragraph>>();
+            assert_eq!(state.recalculations, 5);
+            assert_eq!(state.paragraph.content(), "");
+        }
     }
 }

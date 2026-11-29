@@ -37,9 +37,130 @@ pub const HEADING_FONT: Font = Font {
 };
 
 /// Monospace stack for path and parameter values, diagnostics, and other
-/// technical content. The CSS stack in [`TOKENS.fonts.mono`] is not directly
-/// expressible in iced, so the helper resolves to the platform monospace family.
+/// technical content. Prefer [`resolved_mono_font`] or [`resolved_bold_mono_font`]
+/// at runtime so mixed CJK/symbol text uses a concrete named primary family.
 pub const MONO_FONT: Font = Font::MONOSPACE;
+
+/// Resolves the primary system monospace family once for normal-weight copy.
+///
+/// Using a concrete family name avoids generic `Family::Monospace` fallback
+/// ranking across non-ASCII symbols, CJK text, and localization isolation marks.
+/// Call after [`initialize`].
+#[must_use]
+pub fn resolved_mono_font() -> Font {
+    static RESOLVED: LazyLock<Option<(String, Weight)>> = LazyLock::new(|| {
+        let mut system = text::font_system().write().ok()?;
+        resolve_mono_in(system.raw(), Weight::Normal)
+    });
+    match RESOLVED.as_ref() {
+        Some((family, weight)) => Font {
+            weight: *weight,
+            ..Font::new(family.as_str())
+        },
+        None => MONO_FONT,
+    }
+}
+
+/// Resolves a concrete monospace font eligible at bold weight (`700`).
+///
+/// Verifies against `cosmic-text` that the selected monospace family actually
+/// matches at weight 700 (via a static bold face or covering `wght` axis);
+/// falls back to another bold-capable monospace family or the normal-weight
+/// primary monospace family rather than losing monospace metrics to a CJK fallback.
+/// Call after [`initialize`].
+#[must_use]
+pub fn resolved_bold_mono_font() -> Font {
+    static RESOLVED: LazyLock<Option<(String, Weight)>> = LazyLock::new(|| {
+        let mut system = text::font_system().write().ok()?;
+        resolve_mono_in(system.raw(), Weight::Bold)
+    });
+    match RESOLVED.as_ref() {
+        Some((family, weight)) => Font {
+            weight: *weight,
+            ..Font::new(family.as_str())
+        },
+        None => Font {
+            weight: Weight::Bold,
+            ..MONO_FONT
+        },
+    }
+}
+
+fn resolve_mono_in(system: &mut FontSystem, weight: Weight) -> Option<(String, Weight)> {
+    let target_weight = text::to_attributes(Font {
+        weight,
+        ..MONO_FONT
+    })
+    .weight;
+    let mut candidates = Vec::new();
+    let mut push_family = |family: &str| {
+        if !candidates.iter().any(|existing| existing == family) {
+            candidates.push(family.to_owned());
+        }
+    };
+    {
+        let db = system.db();
+        for query_weight in [target_weight, fontdb::Weight::NORMAL] {
+            if let Some(id) = db.query(&fontdb::Query {
+                families: &[fontdb::Family::Monospace],
+                weight: query_weight,
+                ..fontdb::Query::default()
+            }) {
+                if let Some((family, _)) = db.face(id).and_then(|face| face.families.first()) {
+                    push_family(family);
+                }
+            }
+        }
+        for face in db.faces().filter(|face| face.monospaced) {
+            if let Some((family, _)) = face.families.first() {
+                push_family(family);
+            }
+        }
+    }
+    let primary = candidates.first()?.clone();
+    for candidate in &candidates {
+        if family_supports_weight(system, candidate, target_weight) {
+            return Some((candidate.clone(), weight));
+        }
+    }
+    (weight != Weight::Normal && family_supports_weight(system, &primary, fontdb::Weight::NORMAL))
+        .then_some((primary, Weight::Normal))
+}
+
+fn family_supports_weight(system: &mut FontSystem, family: &str, weight: fontdb::Weight) -> bool {
+    let attrs = cosmic_text::Attrs::new()
+        .family(cosmic_text::Family::Name(family))
+        .weight(weight);
+    let mut buffer = cosmic_text::Buffer::new(system, cosmic_text::Metrics::new(14.0, 20.0));
+    buffer.set_text("0", &attrs, cosmic_text::Shaping::Advanced, None);
+    buffer.shape_until_scroll(system, false);
+    buffer
+        .layout_runs()
+        .flat_map(|run| run.glyphs.iter())
+        .next()
+        .and_then(|glyph| system.db().face(glyph.font_id))
+        .is_some_and(|face| {
+            face.monospaced
+                && face.families.iter().any(|(name, _)| name == family)
+                && face_matches_weight(system.db(), face, weight)
+        })
+}
+
+fn face_matches_weight(
+    db: &fontdb::Database,
+    face: &fontdb::FaceInfo,
+    weight: fontdb::Weight,
+) -> bool {
+    use cosmic_text::skrifa::{self, MetadataProvider as _};
+
+    face.weight == weight
+        || db.with_face_data(face.id, |font_data, face_index| {
+            let font_ref = skrifa::FontRef::from_index(font_data, face_index).ok()?;
+            let axis = font_ref.axes().get_by_tag(skrifa::Tag::new(b"wght"))?;
+            let target = f32::from(weight.0);
+            Some(target >= axis.min_value() && target <= axis.max_value())
+        }) == Some(Some(true))
+}
 
 /// Attribution retained in the application's font notices.
 pub const FONT_ATTRIBUTIONS: &str = "\
@@ -232,5 +353,68 @@ mod tests {
                 "ASCII layout and glyph rendering must use the same variable-font coordinates"
             );
         }
+    }
+
+    #[test]
+    fn mono_resolver_returns_none_without_monospaced_faces_and_verifies_bold_eligibility() {
+        let mut empty =
+            FontSystem::new_with_locale_and_db("en-US".to_owned(), fontdb::Database::new());
+        assert_eq!(resolve_mono_in(&mut empty, Weight::Normal), None);
+        assert_eq!(resolve_mono_in(&mut empty, Weight::Bold), None);
+
+        let mut db = fontdb::Database::new();
+        db.load_font_source(fontdb::Source::Binary(Arc::new(MANROPE)));
+        let mut variable_face = db.faces().next().expect("loaded face").clone();
+        variable_face.id = fontdb::ID::dummy();
+        variable_face.families = vec![(
+            "SyntheticVariableMono".to_owned(),
+            fontdb::Language::English_UnitedStates,
+        )];
+        variable_face.monospaced = true;
+        variable_face.weight = fontdb::Weight::NORMAL;
+        let mut variable_db = fontdb::Database::new();
+        variable_db.push_face_info(variable_face);
+        let mut variable_system =
+            FontSystem::new_with_locale_and_db("en-US".to_owned(), variable_db);
+        assert_eq!(
+            resolve_mono_in(&mut variable_system, Weight::Normal),
+            Some(("SyntheticVariableMono".to_owned(), Weight::Normal))
+        );
+        // Manrope V5's wght axis covers 700, so cosmic-text 0.19 accepts Bold directly.
+        assert_eq!(
+            resolve_mono_in(&mut variable_system, Weight::Bold),
+            Some(("SyntheticVariableMono".to_owned(), Weight::Bold))
+        );
+
+        // Strip the SFNT `fvar` table tag to synthesize a genuinely static weight-400 face
+        // containing ASCII digits; Bold must degrade to Normal rather than falling back to a
+        // proportional font or falsely accepting a last-resort weight mismatch.
+        let mut static_bytes = MANROPE.to_vec();
+        let num_tables = u16::from_be_bytes([static_bytes[4], static_bytes[5]]) as usize;
+        for record in static_bytes[12..12 + num_tables * 16]
+            .as_chunks_mut::<16>()
+            .0
+        {
+            if &record[..4] == b"fvar" {
+                record[..4].copy_from_slice(b"xxxx");
+            }
+        }
+        let mut static_raw = fontdb::Database::new();
+        static_raw.load_font_source(fontdb::Source::Binary(Arc::new(static_bytes)));
+        let mut static_face = static_raw.faces().next().expect("static face").clone();
+        static_face.id = fontdb::ID::dummy();
+        static_face.families = vec![(
+            "SyntheticStaticMono".to_owned(),
+            fontdb::Language::English_UnitedStates,
+        )];
+        static_face.monospaced = true;
+        static_face.weight = fontdb::Weight::NORMAL;
+        let mut static_db = fontdb::Database::new();
+        static_db.push_face_info(static_face);
+        let mut static_system = FontSystem::new_with_locale_and_db("en-US".to_owned(), static_db);
+        assert_eq!(
+            resolve_mono_in(&mut static_system, Weight::Bold),
+            Some(("SyntheticStaticMono".to_owned(), Weight::Normal))
+        );
     }
 }

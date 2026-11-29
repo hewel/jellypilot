@@ -25,7 +25,9 @@ use jellypilot_mpv::playback_session::{
   TracksView,
 };
 use jellypilot_mpv::player::format_duration;
-use jellypilot_ui::fonts::{DISPLAY_FONT, HEADING_FONT, MONO_FONT};
+use jellypilot_ui::fonts::{
+  resolved_bold_mono_font, resolved_mono_font, DISPLAY_FONT, HEADING_FONT,
+};
 use jellypilot_ui::icons::{icon_with_color, Icon, IconSize};
 use jellypilot_ui::overlay::{
   focus_tooltip, popover, tooltip, Placement, PopoverAppearance, PopoverOptions, TooltipOptions,
@@ -1600,10 +1602,7 @@ fn embedded_seek_preview<'a>(
 ) -> Element<'a, Message> {
   let label = container(
     ellipsis_text(tooltip_text)
-      .font(iced::Font {
-        weight: iced::font::Weight::Bold,
-        ..MONO_FONT
-      })
+      .font(resolved_bold_mono_font())
       .size(14)
       .line_height(iced::Pixels(20.0))
       .color(DARK_PALETTE.text.heading),
@@ -1648,12 +1647,13 @@ fn embedded_timeline<'a>(state: &'a State, now_playing: &NowPlayingView) -> Elem
     .view()
     .seek_preview
     .unwrap_or(now_playing.position_seconds);
+  let mono_font = resolved_mono_font();
   let Some(duration) = now_playing
     .duration_seconds
     .filter(|v| v.is_finite() && *v > 0.0)
   else {
     return text(format_duration(position))
-      .font(MONO_FONT)
+      .font(mono_font)
       .size(12)
       .line_height(iced::Pixels(12.0))
       .color(DARK_PALETTE.text.heading)
@@ -1707,19 +1707,19 @@ fn embedded_timeline<'a>(state: &'a State, now_playing: &NowPlayingView) -> Elem
   let remaining = (duration - position).max(0.0);
   row![
     text(format_duration(position))
-      .font(MONO_FONT)
+      .font(mono_font)
       .size(12)
       .line_height(iced::Pixels(12.0))
       .color(DARK_PALETTE.text.heading),
     timeline,
     row![
       text(format!("-{}", format_duration(remaining)))
-        .font(MONO_FONT)
+        .font(mono_font)
         .size(12)
         .line_height(iced::Pixels(12.0))
         .color(DARK_PALETTE.text.heading),
       text(format!("/ {}", format_duration(duration)))
-        .font(MONO_FONT)
+        .font(mono_font)
         .size(10)
         .line_height(iced::Pixels(12.0))
         .color(DARK_PALETTE.text.muted),

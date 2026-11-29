@@ -39,7 +39,9 @@ fn application_engine(
     // copies a BindGroup and requests layout redraw; draw only records sampling
     // into iced's pass. It never submits, retains or exports device/queue handles.
     // All iced submits (including image workers) use the installed shared gate;
-    // the app compositor guards surface acquire/configure/present separately.
+    // the app compositor guards surface configure, configured-surface drop,
+    // present, and unpresented frame discard separately while keeping
+    // exclusively-owned Vulkan swapchain acquisition outside the queue gate.
     // Host owns the independent three-buffer copy transaction and retains context
     // through terminate and completion. No queue guard surrounds mpv or polling.
     // Adding another GPU primitive or exposing renderer callbacks requires a fresh
@@ -54,7 +56,8 @@ fn configure_surface(
     configuration: &iced_wgpu::wgpu::SurfaceConfiguration,
 ) {
     // SAFETY: Only the fixed app compositor receives this private callback. It
-    // retains the surface privately and gates every acquire/present/discard.
+    // retains exclusive surface ownership and gates every configure, configured
+    // surface drop, present, and unpresented frame discard.
     unsafe { context.configure_surface(surface, configuration) }
 }
 

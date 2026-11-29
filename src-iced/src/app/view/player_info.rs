@@ -1,12 +1,10 @@
 //! Native, demand-owned playback information; independent of MPV's stats OSD.
 
 use iced::widget::Widget as _;
-use std::sync::LazyLock;
-
-use iced::advanced::graphics::text::{cosmic_text::fontdb, font_system};
 use iced::widget::{column, container, row, scrollable, text, Column};
 use iced::{Alignment, Element, Fill, Length};
 use jellypilot_mpv::statistics::PlaybackStatistics;
+use jellypilot_ui::fonts::resolved_mono_font;
 use jellypilot_ui::icons::{icon_with_color, Icon, IconSize};
 use jellypilot_ui::overlay::{
   focus_tooltip, popover, PopoverAppearance, PopoverOptions, TooltipOptions,
@@ -19,7 +17,6 @@ use jellypilot_ui::widgets::embedded_player as cinema;
 use crate::app::embedded_player;
 use crate::app::message::Message;
 use crate::app::state::State;
-use jellypilot_ui::fonts::MONO_FONT;
 
 pub(super) fn layer(state: &State) -> Element<'_, Message> {
   let open = embedded_player::information_open(state);
@@ -47,28 +44,7 @@ pub(super) fn layer(state: &State) -> Element<'_, Message> {
 }
 
 fn information_font() -> iced::Font {
-  // A generic monospace family makes cosmic-text search every installed
-  // monospace face for words containing CJK or localization isolation marks.
-  // Resolve the primary face once; named families use the normal Unicode fallback.
-  static FAMILY: LazyLock<Option<String>> = LazyLock::new(|| {
-    let mut system = font_system().write().ok()?;
-    let db = system.raw().db();
-    let id = db
-      .query(&fontdb::Query {
-        families: &[fontdb::Family::Monospace],
-        ..fontdb::Query::default()
-      })
-      .or_else(|| {
-        db.faces()
-          .find(|face| face.monospaced && face.weight == fontdb::Weight::NORMAL)
-          .map(|face| face.id)
-      })?;
-    db.face(id)?
-      .families
-      .first()
-      .map(|(family, _)| family.clone())
-  });
-  FAMILY.as_deref().map_or(MONO_FONT, iced::Font::new)
+  resolved_mono_font()
 }
 
 fn panel(state: &State) -> Element<'_, Message> {
