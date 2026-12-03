@@ -9,18 +9,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.hewel.jellypilot.bridge.KeystoreCredentialStore
 import io.github.hewel.jellypilot.ffi.JellypilotSdk
 import io.github.hewel.jellypilot.ffi.PlaybackSelection
-import io.github.hewel.jellypilot.ffi.Provider
 import io.github.hewel.jellypilot.ffi.SdkConfig
 import io.github.hewel.jellypilot.ui.PlaybackUi
-import java.io.BufferedInputStream
 import java.io.File
-import java.net.ServerSocket
-import java.net.Socket
-import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -49,9 +43,7 @@ class MediaServerPlaybackTest {
     val directory = File(context.cacheDir, "server-playback-${UUID.randomUUID()}").apply { mkdirs() }
     val credentials = File(directory, "credentials").apply { mkdirs() }
     val storage = File(directory, "sdk").apply { mkdirs() }
-    val credentialContext = object : ContextWrapper(context) {
-      override fun getNoBackupFilesDir(): File = credentials
-    }
+    val credentialContext = object : ContextWrapper(context) { override fun getNoBackupFilesDir(): File = credentials }
     val media = TestMedia.stage(instrumentation.context, TestMedia.SAMPLE_ASSET, directory)
     val sdk = JellypilotSdk(SdkConfig(storage.path, "JellyPilot fixture"), KeystoreCredentialStore(credentialContext), null)
     val player = NativePlayback(context)
@@ -70,10 +62,7 @@ class MediaServerPlaybackTest {
       scenario.onActivity { activity ->
         activity.setContentView(SurfaceView(activity).apply {
           holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-              player.attach(holder.surface)
-              surfaceReady.countDown()
-            }
+            override fun surfaceCreated(holder: SurfaceHolder) { player.attach(holder.surface); surfaceReady.countDown() }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
             override fun surfaceDestroyed(holder: SurfaceHolder) { player.detach() }
           })
@@ -83,11 +72,7 @@ class MediaServerPlaybackTest {
       withTimeout(25_000) { player.ready.first { it } }
       PlaybackFixture(media).use { server ->
         sdk.setPreferOriginalAudio(false)
-        val candidate = withTimeout(30_000) {
-          sdk.passwordLogin(Provider.JELLYFIN, server.baseUrl, "fixture-user", "fixture-password")
-        }
-        try { withTimeout(30_000) { sdk.activateCandidate(candidate, true) } }
-        finally { candidate.destroy() }
+        sdk.loginAndActivate(server.baseUrl, "fixture-user", "fixture-password", remember = true)
         assertEquals(1, sdk.savedProfiles().profiles.size)
         val token = sdk.newOperationToken()
         try {
@@ -97,9 +82,7 @@ class MediaServerPlaybackTest {
           assertTrue(detail.canPlay)
           assertEquals(PlaybackFixture.ITEM, detail.id)
 
-          withContext(Dispatchers.Main) {
-            coordinator.play(PlaybackFixture.ITEM, true, PlaybackSelection(PlaybackFixture.SOURCE, 2, -1))
-          }
+          withContext(Dispatchers.Main) { coordinator.play(PlaybackFixture.ITEM, true, PlaybackSelection(PlaybackFixture.SOURCE, 2, -1)) }
           val first = withTimeout(30_000) { player.snapshot.first { it.isPlaying && it.positionSeconds > 0.2 } }
           val started = server.awaitReport("/Sessions/Playing")
           assertReportIdentity(started, "fixture-session-1")
@@ -113,9 +96,7 @@ class MediaServerPlaybackTest {
           withTimeout(10_000) { player.snapshot.first { it.generation == first.generation && abs(it.positionSeconds - 7.0) < 0.4 && it.paused } }
           // An explicit paused observation exercises immediate reporting, independent of SDK cadence.
           withContext(Dispatchers.Main) { coordinator.pausePlayback() }
-          val progress = server.awaitReport("/Sessions/Playing/Progress") {
-            it.optBoolean("IsPaused") && it.optLong("PositionTicks") >= 65_000_000
-          }
+          val progress = server.awaitReport("/Sessions/Playing/Progress") { it.optBoolean("IsPaused") && it.optLong("PositionTicks") >= 65_000_000 }
           assertReportIdentity(progress, "fixture-session-1")
           assertEquals(2, progress.getInt("AudioStreamIndex"))
           assertEquals(-1, progress.getInt("SubtitleStreamIndex"))
@@ -195,26 +176,43 @@ class MediaServerPlaybackTest {
 /** Deliberately records synthetic payloads only; request headers and authenticated URLs are discarded. */
 private class PlaybackFixture(private val media: File) : AutoCloseable {
   private class Report(val path: String, val body: JSONObject)
-  private val socket = ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
-  private val workers = Executors.newCachedThreadPool()
   private val monitor = Object()
   private val reports = mutableListOf<Report>()
   private val playbackInfo = mutableListOf<JSONObject>()
   private val resumeTicks = AtomicLong()
   private val sessions = AtomicInteger()
   val originalSourceRequests = AtomicInteger()
-  val unexpectedPaths = ConcurrentLinkedQueue<String>()
-  val baseUrl = "http://127.0.0.1:${socket.localPort}"
 
-  init {
-    workers.execute {
-      while (!socket.isClosed) {
-        val client = try { socket.accept() } catch (_: java.io.IOException) { break }
-        workers.execute { client.use { runCatching { serve(it) } } }
+  private val server = TestMediaServer(ignoreConnectionErrors = true) { exchange ->
+    when (val path = exchange.request.path) {
+      "/Users/AuthenticateByName" -> exchange.respondJson(authResponseJson())
+      "/System/Info/Public" -> exchange.respondJson(publicInfoJson())
+      "/UserItems/Resume" -> exchange.respondJson(pageJson(JSONArray().put(item()), 1))
+      "/Shows/NextUp" -> exchange.respondJson(pageJson())
+      "/Items/$ITEM" -> exchange.respondJson(item())
+      "/Items/$ITEM/PlaybackInfo" -> {
+        val body = exchange.request.bodyJson()
+        synchronized(monitor) { playbackInfo += body }
+        exchange.respondJson(JSONObject().put("PlaySessionId", "fixture-session-${sessions.incrementAndGet()}")
+          .put("MediaSources", JSONArray().put(source())))
       }
+      "/Videos/$ITEM/stream.mkv" -> {
+        val query = exchange.request.rawQuery.split('&')
+        if ("Static=true" in query && "MediaSourceId=$SOURCE" in query) originalSourceRequests.incrementAndGet()
+        exchange.respondRange(media.readBytes(), "video/x-matroska")
+      }
+      "/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped" -> {
+        val body = exchange.request.bodyJson()
+        if (body.has("PositionTicks")) resumeTicks.set(body.getLong("PositionTicks"))
+        synchronized(monitor) { reports += Report(path, body); monitor.notifyAll() }
+        exchange.respondJson("{}")
+      }
+      else -> { unexpectedPaths += path; exchange.respondJson("{}", 404, "Not Found") }
     }
   }
 
+  val baseUrl: String get() = server.baseUrl
+  val unexpectedPaths get() = server.unexpectedPaths
   fun preparations(): List<JSONObject> = synchronized(monitor) { playbackInfo.toList() }
 
   fun awaitReport(path: String, ordinal: Int = 1, predicate: (JSONObject) -> Boolean = { true }): JSONObject {
@@ -226,70 +224,6 @@ private class PlaybackFixture(private val media: File) : AutoCloseable {
         check(remaining > 0) { "Timed out waiting for synthetic playback report $path" }
         monitor.wait((remaining / 1_000_000).coerceAtLeast(1))
       }
-    }
-  }
-
-  private fun serve(client: Socket) {
-    client.soTimeout = 15_000
-    val input = BufferedInputStream(client.getInputStream())
-    val request = readLine(input).split(' ')
-    if (request.size < 2) return
-    val uri = URI(request[1])
-    val headers = mutableMapOf<String, String>()
-    while (true) {
-      val line = readLine(input)
-      if (line.isEmpty()) break
-      val separator = line.indexOf(':')
-      if (separator > 0) headers[line.substring(0, separator).lowercase()] = line.substring(separator + 1).trim()
-    }
-    val bytes = ByteArray(headers["content-length"]?.toInt() ?: 0)
-    var offset = 0
-    while (offset < bytes.size) {
-      val count = input.read(bytes, offset, bytes.size - offset)
-      check(count > 0)
-      offset += count
-    }
-    val path = uri.path
-    when {
-      path == "/Users/AuthenticateByName" -> json(client, JSONObject()
-        .put("User", JSONObject().put("Id", USER).put("Name", "Fixture user"))
-        .put("AccessToken", "synthetic-token").put("ServerId", "fixture-server"))
-      path == "/System/Info/Public" -> json(client, JSONObject().put("ServerName", "Fixture").put("Version", "10.10.0").put("Id", "fixture-server"))
-      path == "/UserItems/Resume" -> json(client, JSONObject().put("Items", JSONArray().put(item())).put("TotalRecordCount", 1))
-      path == "/Shows/NextUp" -> json(client, JSONObject().put("Items", JSONArray()).put("TotalRecordCount", 0))
-      path == "/Items/$ITEM" -> json(client, item())
-      path == "/Items/$ITEM/PlaybackInfo" -> {
-        val body = JSONObject(String(bytes, Charsets.UTF_8))
-        synchronized(monitor) { playbackInfo += body }
-        json(client, JSONObject().put("PlaySessionId", "fixture-session-${sessions.incrementAndGet()}").put("MediaSources", JSONArray().put(source())))
-      }
-      path == "/Videos/$ITEM/stream.mkv" -> {
-        val query = uri.rawQuery.orEmpty().split('&')
-        if ("Static=true" in query && "MediaSourceId=$SOURCE" in query) originalSourceRequests.incrementAndGet()
-        val start = headers["range"]?.substringAfter("bytes=")?.substringBefore('-')?.toLongOrNull() ?: 0
-        val content = media.readBytes()
-        check(start in 0 until content.size.toLong())
-        val partial = headers.containsKey("range")
-        val header = buildString {
-          append("HTTP/1.1 ${if (partial) "206 Partial Content" else "200 OK"}\r\n")
-          append("Content-Type: video/x-matroska\r\nAccept-Ranges: bytes\r\n")
-          append("Content-Length: ${content.size - start}\r\nConnection: close\r\n")
-          if (partial) append("Content-Range: bytes $start-${content.lastIndex}/${content.size}\r\n")
-          append("\r\n")
-        }
-        client.getOutputStream().apply {
-          write(header.toByteArray(Charsets.US_ASCII))
-          if (request[0] != "HEAD") write(content, start.toInt(), content.size - start.toInt())
-          flush()
-        }
-      }
-      path in listOf("/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped") -> {
-        val body = JSONObject(String(bytes, Charsets.UTF_8))
-        if (body.has("PositionTicks")) resumeTicks.set(body.getLong("PositionTicks"))
-        synchronized(monitor) { reports += Report(path, body); monitor.notifyAll() }
-        json(client, JSONObject())
-      }
-      else -> { unexpectedPaths += path; json(client, JSONObject(), "404 Not Found") }
     }
   }
 
@@ -308,29 +242,9 @@ private class PlaybackFixture(private val media: File) : AutoCloseable {
     .put("MediaStreams", streams()).put("UserData", JSONObject().put("Key", "fixture-item")
       .put("PlaybackPositionTicks", resumeTicks.get()).put("Played", false).put("IsFavorite", false))
 
-  private fun json(client: Socket, body: JSONObject, status: String = "200 OK") {
-    val bytes = body.toString().toByteArray(Charsets.UTF_8)
-    client.getOutputStream().apply {
-      write("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
-      write(bytes)
-      flush()
-    }
-  }
-
-  private fun readLine(input: BufferedInputStream): String {
-    val line = StringBuilder()
-    while (true) {
-      val value = input.read()
-      if (value < 0 || value == 10) return line.toString().trimEnd('\r')
-      check(line.length < 16_384)
-      line.append(value.toChar())
-    }
-  }
-
-  override fun close() { socket.close(); workers.shutdownNow() }
+  override fun close() = server.close()
 
   companion object {
-    const val USER = "00000000000000000000000000000001"
     const val ITEM = "00000000000000000000000000000010"
     const val SOURCE = "fixture-source"
   }
