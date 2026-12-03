@@ -838,29 +838,30 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
         loadLibraries(token)
         refreshWatchlist(token)
         val home = sdk.videoHome(token)
-        val presenter = CatalogPresentation(scope, watchlistIds)
-        val rows = mutableListOf<HomeRowUi>()
-        if (home.continueWatching.isNotEmpty()) rows += HomeRowUi("continue", app.localizedString(R.string.continue_watching), home.continueWatching.map { presented(presenter.library(it), base) }, true)
-        if (home.nextUp.isNotEmpty()) rows += HomeRowUi("next", app.localizedString(R.string.next_up), home.nextUp.map { presented(presenter.library(it), base) }, true)
-        val latest = mutableListOf<List<VideoLibraryItem>>()
-        for (library in libraries) {
-          val items = sdk.libraryLatest(token, library.id)
-          latest.add(items)
-          rows += HomeRowUi(library.id, library.name, items.map { presented(presenter.library(it), base) }, libraryId = library.id)
-        }
-        val candidates = sdk.homeFeaturedItems(home, latest).take(5)
+        val latest = libraries.map { library -> library to sdk.libraryLatest(token, library.id) }
+        val candidates = sdk.homeFeaturedItems(home, latest.map { it.second }).take(5)
         val parentIds = candidates.filter { it.itemType == "Episode" }.mapNotNull { it.seriesId }.distinct()
         val parents = if (parentIds.isEmpty()) emptyMap() else sdk.videoItemsByIds(token, parentIds).associateBy { it.id }
+        currentCoroutineContext().ensureActive()
+        // Project only after the last suspend point so writes confirmed mid-refresh survive publication.
+        val presenter = CatalogPresentation(scope, watchlistIds)
+        val rows = buildList {
+          if (home.continueWatching.isNotEmpty()) add(HomeRowUi("continue", app.localizedString(R.string.continue_watching), home.continueWatching.map { presented(presenter.library(it), base) }, true))
+          if (home.nextUp.isNotEmpty()) add(HomeRowUi("next", app.localizedString(R.string.next_up), home.nextUp.map { presented(presenter.library(it), base) }, true))
+          for ((library, items) in latest) {
+            add(HomeRowUi(library.id, library.name, items.map { presented(presenter.library(it), base) }, libraryId = library.id))
+          }
+        }
         val featured = candidates.map { item ->
-          val child = presented(presenter.library(item), base)
-          parents[item.seriesId]?.let { parent ->
-            presented(presenter.library(parent), base).copy(
+          val child = presenter.library(item)
+          val card = parents[item.seriesId]?.let { parent ->
+            presenter.library(parent).copy(
               playTargetId = item.id, resumeSeconds = child.resumeSeconds,
               durationSeconds = child.durationSeconds, episodeCode = child.episodeCode,
             )
           } ?: child
+          presented(card, base)
         }
-        currentCoroutineContext().ensureActive()
         mutableState.update { it.copy(items = rows.flatMap { row -> row.items }.distinctBy { item -> item.id }, homeRows = rows, featured = featured) }
       }
     }
@@ -943,7 +944,6 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
 
   fun showDetail(id: String) {
     val suspendEpoch = suspendBrowser()
-    val previous = state.value.detail?.takeIf { it.id != id }?.let { DetailPage(it, state.value.detailItems, state.value.selectedSeasonId, state.value.episodesHaveMore, state.value.detailTracks?.takeUnless { tracks -> tracks.busy }) }
     query { token, scope, base ->
       var detailShown = false
       try {
@@ -951,29 +951,37 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
           .firstOrNull { it.id == id }?.itemType
           ?: state.value.detail?.takeIf { it.id == id }?.itemType
         refreshWatchlist(token)
-        val presenter = CatalogPresentation(scope, watchlistIds)
-        var episodes = emptyList<MediaUi>()
+        var show: VideoShowDetail? = null
+        var item: VideoItemDetail? = null
+        var rawEpisodes = emptyList<VideoLibraryItem>()
         var selectedSeason: String? = null
         var more = false
-        val detail = if (type == "Series") {
-          val show = sdk.showDetail(token, id)
-          selectedSeason = show.seasons.firstOrNull { it.seasonNumber == show.nextEpisode?.seasonNumber }?.id ?: show.seasons.firstOrNull()?.id
+        if (type == "Series") {
+          val loaded = sdk.showDetail(token, id)
+          selectedSeason = loaded.seasons.firstOrNull { it.seasonNumber == loaded.nextEpisode?.seasonNumber }?.id ?: loaded.seasons.firstOrNull()?.id
           val page = sdk.seasonEpisodesPage(token, VideoSeasonEpisodesPageRequest(id, selectedSeason, null, 0, 50))
-          episodes = page.episodes.map { presented(presenter.library(it), base) }
+          rawEpisodes = page.episodes
           more = page.hasMore
-          presenter.show(show)
+          show = loaded
         } else {
-          val item = sdk.itemDetail(token, id)
-          presenter.item(item)
+          item = sdk.itemDetail(token, id)
         }
         currentCoroutineContext().ensureActive()
-        previous?.takeIf { it.item.id != id }?.let(details::addLast)
+        val presenter = CatalogPresentation(scope, watchlistIds)
+        val detail = show?.let(presenter::show) ?: presenter.item(requireNotNull(item))
+        val episodes = rawEpisodes.map { presented(presenter.library(it), base) }
+        // Snapshot the departing detail after awaiting the replacement so mid-load writes stay on the back stack.
+        val current = state.value
+        current.detail?.takeIf { it.id != id }?.let {
+          details.addLast(DetailPage(it, current.detailItems, current.selectedSeasonId, current.episodesHaveMore, current.detailTracks?.takeUnless { tracks -> tracks.busy }))
+        }
         ++detailNavigationEpoch
         mutableState.update { it.copy(detail = presented(detail, base), detailPreview = null, detailTracks = null, detailItems = episodes, selectedSeasonId = selectedSeason, episodesHaveMore = more) }
         detailShown = true
         val related = sdk.similarVideo(token, id)
         currentCoroutineContext().ensureActive()
-        mutableState.update { it.copy(detail = it.detail?.copy(related = related.map { item -> presented(presenter.library(item), base) })) }
+        val relatedPresenter = CatalogPresentation(scope, watchlistIds)
+        mutableState.update { it.copy(detail = it.detail?.copy(related = related.map { relatedItem -> presented(relatedPresenter.library(relatedItem), base) })) }
       } catch (error: Exception) {
         // The retained browser stays suspended only while a detail is actually
         // shown; a failed or fenced load must hand it back to the grid, but
@@ -1310,7 +1318,8 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
         loadListPage(reset = true)
         return@query
       }
-      val items = (existing + loaded.map { presented(it, base) }).distinctBy { it.id }
+      // Reconcile retained prefix items alongside newly loaded pages so concurrent writes survive merge.
+      val items = (existing.map { presented(it, base) } + loaded.map { presented(it, base) }).distinctBy { it.id }
       retainedPersonalLists[kind] = RetainedPersonalList(scope, items, more)
       mutableState.update {
         it.copy(listItems = items, listHasMore = more, favoriteCount = favoriteCount ?: it.favoriteCount)
