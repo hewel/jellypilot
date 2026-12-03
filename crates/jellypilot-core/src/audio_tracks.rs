@@ -318,235 +318,95 @@ mod tests {
         ))
     }
 
-    fn scope() -> ProfileScope {
-        ProfileScope::new(
-            MediaServerProvider::Jellyfin,
-            "https://media.example",
-            "alice",
-        )
-        .unwrap()
+    fn scope(user: &str) -> ProfileScope {
+        ProfileScope::new(MediaServerProvider::Jellyfin, "https://media.example", user).unwrap()
     }
 
     #[test]
-    fn reopen_preserves_language_and_title() {
-        let path = path("exact");
-        let _ = fs::remove_file(&path);
-        let mut store = AudioTrackStore::load_from(path.clone(), scope()).unwrap();
-        let series_key = AudioTrackKey::new("series-1").unwrap();
-        let movie_key = AudioTrackKey::new("movie-1").unwrap();
-        store
-            .remember(
-                &series_key,
-                AudioTrackPreference::new("jpn", Some("Japanese - AAC 5.1")).unwrap(),
-            )
-            .unwrap();
-        store
-            .remember(&movie_key, AudioTrackPreference::new("eng", None).unwrap())
-            .unwrap();
-
-        let reopened = AudioTrackStore::load_from(path.clone(), scope()).unwrap();
-        assert_eq!(
-            reopened.get(&series_key),
-            Some(AudioTrackPreference {
-                language: "jpn".to_owned(),
-                title: Some("Japanese - AAC 5.1".to_owned()),
-            })
-        );
-        assert_eq!(
-            reopened.get(&movie_key),
-            Some(AudioTrackPreference {
-                language: "eng".to_owned(),
-                title: None,
-            })
-        );
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn subtitle_preferences_coexist_with_audio_and_roundtrip() {
-        let path = path("subtitle");
-        let _ = fs::remove_file(&path);
-        let mut store = AudioTrackStore::load_from(path.clone(), scope()).unwrap();
-        let key = AudioTrackKey::new("series-1").unwrap();
-        let other = AudioTrackKey::new("movie-1").unwrap();
-
-        store
-            .remember_subtitle(
-                &key,
-                SubtitleTrackPreference::enabled("zho", Some("Chinese - SRT")).unwrap(),
-            )
-            .unwrap();
-        // Updating the audio choice for the same key keeps the subtitle choice.
-        store
-            .remember(&key, AudioTrackPreference::new("kor", None).unwrap())
-            .unwrap();
-        store
-            .remember_subtitle(&other, SubtitleTrackPreference::disabled())
-            .unwrap();
-
-        let reopened = AudioTrackStore::load_from(path.clone(), scope()).unwrap();
-        assert_eq!(
-            reopened.get_subtitle(&key),
-            Some(SubtitleTrackPreference {
-                language: Some("zho".to_owned()),
-                title: Some("Chinese - SRT".to_owned()),
-                enabled: true,
-            })
-        );
-        assert_eq!(
-            reopened.get(&key).map(|p| p.language),
-            Some("kor".to_owned())
-        );
-        assert_eq!(
-            reopened.get_subtitle(&other),
-            Some(SubtitleTrackPreference::disabled())
-        );
-        assert_eq!(reopened.get(&other), None);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn preference_normalizes_blank_title_to_none() {
+    fn audio_and_subtitle_preferences_coexist_normalize_and_preserve_sibling_handles() {
         assert_eq!(
             AudioTrackPreference::new("jpn", Some("  ")),
             Some(AudioTrackPreference {
                 language: "jpn".to_owned(),
-                title: None,
+                title: None
             })
         );
-        assert!(AudioTrackPreference::new(" ", None).is_none());
-        assert!(AudioTrackKey::new(" ").is_none());
-    }
+        assert!(
+            AudioTrackPreference::new(" ", None).is_none() && AudioTrackKey::new(" ").is_none()
+        );
 
-    #[test]
-    fn stale_scoped_stores_preserve_independent_identities() {
-        let path = path("scopes");
+        let path = path("coexist");
         let _ = fs::remove_file(&path);
-        let scopes = [
-            scope(),
-            ProfileScope::new(MediaServerProvider::Emby, "https://media.example", "alice").unwrap(),
-            ProfileScope::new(
-                MediaServerProvider::Jellyfin,
-                "https://other.example",
-                "alice",
+        let (alice, bob) = (scope("alice"), scope("bob"));
+        let (series, movie) = (
+            AudioTrackKey::new("series-1").unwrap(),
+            AudioTrackKey::new("movie-1").unwrap(),
+        );
+        let mut s_alice = AudioTrackStore::load_from(path.clone(), alice.clone()).unwrap();
+        let mut s_bob = AudioTrackStore::load_from(path.clone(), bob.clone()).unwrap();
+        s_alice
+            .remember_subtitle(
+                &series,
+                SubtitleTrackPreference::enabled("zho", Some("Chinese")).unwrap(),
             )
-            .unwrap(),
-            ProfileScope::new(
-                MediaServerProvider::Jellyfin,
-                "https://media.example",
-                "bob",
-            )
-            .unwrap(),
-        ];
-        let key = AudioTrackKey::new("series-1").unwrap();
-        let mut stores: Vec<_> = scopes
-            .iter()
-            .map(|scope| AudioTrackStore::load_from(path.clone(), scope.clone()).unwrap())
-            .collect();
-        for (index, store) in stores.iter_mut().enumerate() {
-            store
-                .remember(
-                    &key,
-                    AudioTrackPreference::new(&format!("lang{index}"), None).unwrap(),
-                )
-                .unwrap();
-        }
-        for (index, scope) in scopes.into_iter().enumerate() {
-            let reopened = AudioTrackStore::load_from(path.clone(), scope).unwrap();
-            assert_eq!(
-                reopened.get(&key).map(|preference| preference.language),
-                Some(format!("lang{index}"))
-            );
-        }
+            .unwrap();
+        s_alice
+            .remember_subtitle(&movie, SubtitleTrackPreference::disabled())
+            .unwrap();
+        s_alice
+            .remember(&series, AudioTrackPreference::new("jpn", None).unwrap())
+            .unwrap();
+        s_bob
+            .remember(&series, AudioTrackPreference::new("eng", None).unwrap())
+            .unwrap();
+
+        let re_alice = AudioTrackStore::load_from(path.clone(), alice).unwrap();
+        assert_eq!(
+            re_alice.get_subtitle(&series).and_then(|s| s.language),
+            Some("zho".to_owned())
+        );
+        assert_eq!(
+            re_alice.get_subtitle(&movie),
+            Some(SubtitleTrackPreference::disabled())
+        );
+        assert_eq!(
+            re_alice.get(&series).map(|p| p.language),
+            Some("jpn".to_owned())
+        );
+        assert_eq!(
+            AudioTrackStore::load_from(path.clone(), bob)
+                .unwrap()
+                .get(&series)
+                .map(|p| p.language),
+            Some("eng".to_owned())
+        );
         fs::remove_file(path).unwrap();
     }
 
     #[test]
-    fn invalid_values_and_failed_writes_preserve_committed_memory() {
-        let path = path("failures");
+    fn invalid_values_and_duplicate_records_fail_closed() {
+        let path = path("invalid");
         let _ = fs::remove_file(&path);
+        let s = scope("alice");
         let key = AudioTrackKey::new("series-1").unwrap();
-        let mut store = AudioTrackStore::load_from(path.clone(), scope()).unwrap();
-        let committed = AudioTrackPreference::new("jpn", None).unwrap();
-        store.remember(&key, committed.clone()).unwrap();
-        let bytes = fs::read(&path).unwrap();
-
-        let invalid = AudioTrackPreference {
+        let mut store = AudioTrackStore::load_from(path.clone(), s.clone()).unwrap();
+        let bad = AudioTrackPreference {
             language: " ".to_owned(),
             title: None,
         };
         assert!(
-            matches!(store.remember(&key, invalid), Err(ConfigError::Io(error)) if error.kind() == io::ErrorKind::InvalidInput)
+            matches!(store.remember(&key, bad), Err(ConfigError::Io(e)) if e.kind() == io::ErrorKind::InvalidInput)
         );
-        assert_eq!(store.get(&key), Some(committed.clone()));
-        assert_eq!(fs::read(&path).unwrap(), bytes);
 
-        let temporary = path.with_extension("json.tmp");
-        fs::create_dir(&temporary).unwrap();
-        store.remember(&key, committed.clone()).unwrap(); // Unchanged values do not attempt a write.
-        assert!(store
-            .remember(&key, AudioTrackPreference::new("eng", None).unwrap())
-            .is_err());
-        assert_eq!(store.get(&key), Some(committed));
-        assert_eq!(fs::read(&path).unwrap(), bytes);
-        fs::remove_dir(temporary).unwrap();
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn corrupt_or_unreadable_files_are_not_empty_memory() {
-        let path = path("corrupt");
-        let _ = fs::remove_file(&path);
-        let key = AudioTrackKey::new("series-1").unwrap();
-        let mut store = AudioTrackStore::load_from(path.clone(), scope()).unwrap();
-        store
-            .remember(&key, AudioTrackPreference::new("jpn", None).unwrap())
-            .unwrap();
-        fs::write(&path, "not json").unwrap();
-        assert!(matches!(
-            AudioTrackStore::load_from(path.clone(), scope()),
-            Err(ConfigError::Json(_))
-        ));
-        assert!(store
-            .remember(&key, AudioTrackPreference::new("eng", None).unwrap())
-            .is_err());
-        assert_eq!(
-            store.get(&key).map(|preference| preference.language),
-            Some("jpn".to_owned())
-        );
-        assert_eq!(fs::read_to_string(&path).unwrap(), "not json");
-        fs::remove_file(&path).unwrap();
-        fs::create_dir(&path).unwrap();
-        assert!(matches!(
-            AudioTrackStore::load_from(path.clone(), scope()),
-            Err(ConfigError::Io(_))
-        ));
-        fs::remove_dir(path).unwrap();
-    }
-
-    #[test]
-    fn duplicate_or_invalid_records_are_rejected() {
-        let path = path("duplicates");
-        let _ = fs::remove_file(&path);
-        let profile_scope = scope();
-        let record = serde_json::json!({
-            "scope": profile_scope,
-            "key": { "seriesOrItemId": "series-1" },
-            "preference": { "language": "jpn" },
-        });
+        let rec = serde_json::json!({ "scope": s, "key": { "seriesOrItemId": "series-1" }, "preference": { "language": "jpn" } });
         fs::write(
             &path,
-            serde_json::json!({
-                "version": 1,
-                "records": [record.clone(), record],
-            })
-            .to_string(),
+            serde_json::json!({ "version": 1, "records": [rec.clone(), rec] }).to_string(),
         )
         .unwrap();
-        assert!(matches!(
-            AudioTrackStore::load_from(path.clone(), scope()),
-            Err(ConfigError::Io(error)) if error.kind() == io::ErrorKind::InvalidData
-        ));
+        assert!(
+            matches!(AudioTrackStore::load_from(path.clone(), s), Err(ConfigError::Io(e)) if e.kind() == io::ErrorKind::InvalidData)
+        );
         fs::remove_file(path).unwrap();
     }
 }

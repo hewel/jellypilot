@@ -923,7 +923,7 @@ mod tests {
   }
 
   #[test]
-  fn notice_collection_deduplicates_and_rejects_missing_or_outside_sources() {
+  fn notice_collection_deduplicates_and_rejects_missing_outside_or_broken_links() {
     let root = tempfile::tempdir().unwrap();
     let prefix = root.path().join("doc");
     let destination = root.path().join("notices");
@@ -949,6 +949,17 @@ mod tests {
     let outside = root.path().join("outside");
     fs::write(&outside, "outside").unwrap();
     assert!(copy_package_notice_files(&origin, &[outside], &prefix, &destination).is_err());
+
+    #[cfg(unix)]
+    {
+      let broken = tempfile::tempdir().unwrap();
+      let bp = broken.path().join("doc");
+      fs::create_dir_all(bp.join("unrelated")).unwrap();
+      fs::write(bp.join("unrelated/copyright"), "wrong package").unwrap();
+      std::os::unix::fs::symlink("missing", bp.join("package")).unwrap();
+      let dest = broken.path().join("notices");
+      assert!(copy_package_notice_files(&origin, &[], &bp, &dest).is_err() && !dest.exists());
+    }
   }
 
   #[test]
@@ -971,39 +982,34 @@ mod tests {
       )
       .is_err());
     }
-    let directory = Path::new("/staged/lib");
+    let dir = Path::new("/staged/lib");
     assert!(validate_loader(
       "libplacebo.so.387 => /usr/lib/libplacebo.so.387",
       "",
       "libplacebo.so.387",
-      directory
+      dir
     )
     .is_err());
     assert!(validate_loader(
       "libplacebo.so.387 => /staged/lib/libplacebo.so.387\nlibcodec.so => not found",
       "",
       "libplacebo.so.387",
-      directory
+      dir
     )
     .is_err());
     assert!(validate_loader(
       "libplacebo.so.387 => /staged/lib/libplacebo.so.387",
       "",
       "libplacebo.so.387",
-      directory
+      dir
     )
     .is_ok());
   }
-}
-
-#[cfg(test)]
-mod manifest_tests {
-  use super::*;
 
   #[test]
   fn manifest_rehashes_patched_payload_and_removes_stale_closure_records() {
-    let temporary = tempfile::tempdir().unwrap();
-    let root = temporary.path();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
     fs::create_dir_all(root.join(LIBRARY_RELATIVE)).unwrap();
     fs::create_dir_all(root.join(NOTICE_RELATIVE).join("libplacebo")).unwrap();
     fs::write(root.join(LIBRARY_RELATIVE).join("libmpv.so"), "patched mpv").unwrap();
@@ -1032,7 +1038,7 @@ mod manifest_tests {
     )
     .unwrap();
     let pin = json!({"soname": "libplacebo.so.387", "revision": "placebo-pinned"});
-    let libraries = [RuntimeLibrary {
+    let libs = [RuntimeLibrary {
       name: "libplacebo.so.387".into(),
       origin: None,
       notices: vec!["libplacebo/LICENSE".into()],
@@ -1040,7 +1046,7 @@ mod manifest_tests {
     update_manifest(
       root,
       &pin,
-      &libraries,
+      &libs,
       &BTreeMap::from([("libvulkan.so.1".into(), "vulkan-loader")]),
       &BTreeMap::new(),
       &[],
@@ -1069,27 +1075,5 @@ mod manifest_tests {
       manifest["linuxRuntime"]["libraries"][0]["notices"][0],
       format!("{NOTICE_RELATIVE}/libplacebo/LICENSE")
     );
-  }
-}
-
-#[cfg(all(test, unix))]
-mod broken_notice_tests {
-  use super::*;
-
-  #[test]
-  fn broken_package_documentation_link_does_not_collect_unrelated_licenses() {
-    let temporary = tempfile::tempdir().unwrap();
-    let prefix = temporary.path().join("doc");
-    fs::create_dir_all(prefix.join("unrelated")).unwrap();
-    fs::write(prefix.join("unrelated/copyright"), "wrong package").unwrap();
-    std::os::unix::fs::symlink("missing", prefix.join("package")).unwrap();
-    let destination = temporary.path().join("notices");
-    let origin = PackageOrigin {
-      manager: PackageManager::Dpkg,
-      package_name: "package".into(),
-      version: "1".into(),
-    };
-    assert!(copy_package_notice_files(&origin, &[], &prefix, &destination).is_err());
-    assert!(!destination.exists());
   }
 }

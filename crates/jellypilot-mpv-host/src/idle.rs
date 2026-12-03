@@ -860,33 +860,39 @@ mod tests {
         )
     }
 
-    #[test]
-    fn reuses_one_display_session_across_pause_reopen_and_pip_handoffs() {
+    fn started() -> (IdleInhibit, Arc<Mutex<RecordingState>>, u64) {
         let state = state();
         let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
         inhibit.display_changed(FakeDisplay(1));
         let main = inhibit.register_surface(FakeWindow(1));
         inhibit.select_surface(Some(main));
+        inhibit.set_desired(true);
+        taken(&state);
+        (inhibit, state, main)
+    }
 
-        // Lazily opens session 1 on the rising edge and ignores duplicate true.
+    #[test]
+    fn reuses_one_display_session_across_late_surface_pause_pip_reopen_and_shutdown() {
+        let state = state();
+        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
+        inhibit.display_changed(FakeDisplay(1));
+
         inhibit.set_desired(true);
+        assert!(!inhibit.inhibited() && taken(&state).is_empty());
+
+        let main = inhibit.register_surface(FakeWindow(1));
+        inhibit.select_surface(Some(main));
         inhibit.set_desired(true);
-        assert!(inhibit.inhibited());
         assert_eq!(
             taken(&state),
             [Event::SessionOpened(1), Event::Acquired(1, main)]
         );
 
-        // Pause releases the surface inhibitor while keeping session 1 cached.
         inhibit.set_desired(false);
-        assert!(!inhibit.inhibited());
         assert_eq!(taken(&state), [Event::Released(1, main)]);
-
-        // Unpause re-acquires on session 1 without another registry roundtrip.
         inhibit.set_desired(true);
         assert_eq!(taken(&state), [Event::Acquired(1, main)]);
 
-        // PiP transfer and return reuse session 1.
         let pip = inhibit.register_surface(FakeWindow(2));
         inhibit.select_surface(Some(pip));
         inhibit.select_surface(Some(main));
@@ -897,11 +903,9 @@ mod tests {
                 Event::Released(1, main),
                 Event::Acquired(1, pip),
                 Event::Released(1, pip),
-                Event::Acquired(1, main),
+                Event::Acquired(1, main)
             ]
         );
-
-        // Last-window close into Background Residency and reopen still reuse session 1.
         inhibit.surface_dropped(main);
         let reopened = inhibit.register_surface(FakeWindow(3));
         inhibit.select_surface(Some(reopened));
@@ -909,86 +913,60 @@ mod tests {
             taken(&state),
             [Event::Released(1, main), Event::Acquired(1, reopened)]
         );
+
+        inhibit.shutdown();
+        assert_eq!(
+            taken(&state),
+            [Event::Released(1, reopened), Event::SessionClosed(1)]
+        );
+        inhibit.set_desired(true);
+        assert!(!inhibit.inhibited() && taken(&state).is_empty());
     }
 
     #[test]
-    fn binds_when_surface_arrives_after_desired() {
-        let state = state();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
-        inhibit.display_changed(FakeDisplay(1));
-        inhibit.set_desired(true);
-        assert!(!inhibit.inhibited());
-        assert_eq!(taken(&state), []);
-
-        let token = inhibit.register_surface(FakeWindow(1));
-        inhibit.select_surface(Some(token));
-        assert!(inhibit.inhibited());
+    fn surface_drop_keeps_newer_binding_and_never_falls_back_implicitly() {
+        let (mut inhibit, state, main) = started();
+        let pip = inhibit.register_surface(FakeWindow(2));
+        inhibit.select_surface(Some(pip));
         assert_eq!(
             taken(&state),
-            [Event::SessionOpened(1), Event::Acquired(1, token)]
+            [Event::Released(1, main), Event::Acquired(1, pip)]
         );
-    }
+        let spare = inhibit.register_surface(FakeWindow(3));
+        inhibit.surface_dropped(main);
+        assert!(inhibit.inhibited() && taken(&state).is_empty());
 
-    #[test]
-    fn stale_surface_drop_keeps_the_newer_binding() {
-        let state = state();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
-        inhibit.display_changed(FakeDisplay(1));
-        let old = inhibit.register_surface(FakeWindow(1));
-        inhibit.select_surface(Some(old));
+        inhibit.surface_dropped(pip);
         inhibit.set_desired(true);
-        taken(&state);
+        assert!(!inhibit.inhibited() && taken(&state) == [Event::Released(1, pip)]);
 
-        let new = inhibit.register_surface(FakeWindow(2));
-        inhibit.select_surface(Some(new));
-        assert_eq!(
-            taken(&state),
-            [Event::Released(1, old), Event::Acquired(1, new)]
-        );
-        inhibit.surface_dropped(old);
-        assert!(inhibit.inhibited());
-        assert_eq!(taken(&state), []);
-
-        inhibit.surface_dropped(new);
-        assert!(!inhibit.inhibited());
-        assert_eq!(taken(&state), [Event::Released(1, new)]);
+        inhibit.select_surface(Some(spare));
+        assert!(inhibit.inhibited() && taken(&state) == [Event::Acquired(1, spare)]);
     }
 
     #[test]
     fn display_replacement_releases_inhibitor_before_session_and_rejects_old_surfaces() {
-        let state = state();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
-        inhibit.display_changed(FakeDisplay(1));
-        let surface_a = inhibit.register_surface(FakeWindow(1));
-        inhibit.select_surface(Some(surface_a));
-        inhibit.set_desired(true);
-        taken(&state);
-
-        // Replacing the display tears down surface_a's inhibitor BEFORE closing
-        // session 1, and never pairs session 2 with surface_a.
+        let (mut inhibit, state, a) = started();
         inhibit.display_changed(FakeDisplay(2));
         assert!(!inhibit.inhibited());
         assert_eq!(
             taken(&state),
-            [Event::Released(1, surface_a), Event::SessionClosed(1)]
+            [Event::Released(1, a), Event::SessionClosed(1)]
         );
 
-        let surface_b = inhibit.register_surface(FakeWindow(2));
-        inhibit.select_surface(Some(surface_b));
-        assert!(inhibit.inhibited());
+        let b = inhibit.register_surface(FakeWindow(2));
+        inhibit.select_surface(Some(b));
         assert_eq!(
             taken(&state),
-            [Event::SessionOpened(2), Event::Acquired(2, surface_b)]
+            [Event::SessionOpened(2), Event::Acquired(2, b)]
         );
 
-        // A late drop of display 1's surface cannot disturb display 2's binding.
-        inhibit.surface_dropped(surface_a);
-        assert!(inhibit.inhibited());
-        assert_eq!(taken(&state), []);
+        inhibit.surface_dropped(a);
+        assert!(inhibit.inhibited() && taken(&state).is_empty());
     }
 
     #[test]
-    fn transient_flush_error_retains_session_for_retry_without_new_registry() {
+    fn transient_flush_error_retries_on_cached_session_while_manager_removal_stops_retrying() {
         let state = state();
         state.lock().unwrap().fail_next_acquire_transient = true;
         let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
@@ -997,81 +975,27 @@ mod tests {
         inhibit.select_surface(Some(token));
 
         inhibit.set_desired(true);
-        assert!(!inhibit.inhibited());
-        assert_eq!(inhibit.last_error(), Some("would block"));
+        assert_eq!(
+            (inhibit.inhibited(), inhibit.last_error()),
+            (false, Some("would block"))
+        );
         assert_eq!(taken(&state), [Event::SessionOpened(1)]);
 
-        // Next projection retries on the same cached session 1.
         inhibit.set_desired(true);
-        assert!(inhibit.inhibited());
-        assert_eq!(inhibit.last_error(), None);
+        assert_eq!((inhibit.inhibited(), inhibit.last_error()), (true, None));
         assert_eq!(taken(&state), [Event::Acquired(1, token)]);
-    }
-
-    #[test]
-    fn manager_removal_releases_active_inhibitor_and_stops_retrying_until_display_changes() {
-        let state = state();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
-        inhibit.display_changed(FakeDisplay(1));
-        let token = inhibit.register_surface(FakeWindow(1));
-        inhibit.select_surface(Some(token));
-        inhibit.set_desired(true);
-        taken(&state);
 
         state.lock().unwrap().remove_manager = true;
         inhibit.set_desired(true);
-        assert!(!inhibit.inhibited());
-        assert_eq!(inhibit.last_error(), Some("manager global removed"));
+        assert_eq!(
+            (inhibit.inhibited(), inhibit.last_error()),
+            (false, Some("manager global removed"))
+        );
         assert_eq!(
             taken(&state),
             [Event::Released(1, token), Event::SessionClosed(1)]
         );
-
-        // Further projections on the same display do not allocate new sessions.
         inhibit.set_desired(true);
         assert_eq!(taken(&state), []);
-    }
-
-    #[test]
-    fn shutdown_releases_inhibitor_before_closing_session() {
-        let state = state();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
-        inhibit.display_changed(FakeDisplay(1));
-        let token = inhibit.register_surface(FakeWindow(1));
-        inhibit.select_surface(Some(token));
-        inhibit.set_desired(true);
-        taken(&state);
-
-        inhibit.shutdown();
-        assert!(!inhibit.inhibited());
-        assert_eq!(
-            taken(&state),
-            [Event::Released(1, token), Event::SessionClosed(1)]
-        );
-
-        inhibit.set_desired(true);
-        assert!(!inhibit.inhibited());
-        assert_eq!(taken(&state), []);
-    }
-
-    #[test]
-    fn selected_surface_loss_does_not_fall_back_to_another_live_surface() {
-        let state = state();
-        let mut inhibit = IdleInhibit::recording(Arc::clone(&state));
-        inhibit.display_changed(FakeDisplay(1));
-        let main = inhibit.register_surface(FakeWindow(1));
-        let pip = inhibit.register_surface(FakeWindow(2));
-        inhibit.select_surface(Some(pip));
-        inhibit.set_desired(true);
-        taken(&state);
-
-        inhibit.surface_dropped(pip);
-        inhibit.set_desired(true);
-        assert!(!inhibit.inhibited());
-        assert_eq!(taken(&state), [Event::Released(1, pip)]);
-
-        inhibit.select_surface(Some(main));
-        assert!(inhibit.inhibited());
-        assert_eq!(taken(&state), [Event::Acquired(1, main)]);
     }
 }

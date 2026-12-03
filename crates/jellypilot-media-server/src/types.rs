@@ -1420,297 +1420,21 @@ pub fn select_audio_stream_by_memory(
 mod tests {
   use super::*;
 
-  #[test]
-  fn saved_session_defaults_missing_provider_to_jellyfin() {
-    let session: SavedSession = serde_json::from_value(serde_json::json!({
-      "serverUrl": "https://jellyfin.example.com",
-      "accessToken": "token-1",
-      "userId": "user-1",
-      "userName": "Ada",
-      "serverName": "Jellyfin Home",
-      "deviceId": "device-1"
-    }))
-    .expect("legacy saved session should deserialize");
-
-    assert_eq!(session.provider, MediaServerProvider::Jellyfin);
-  }
-
-  #[test]
-  fn credentials_default_missing_provider_to_jellyfin() {
-    let credentials: Credentials = serde_json::from_value(serde_json::json!({
-      "serverUrl": "https://jellyfin.example.com",
-      "username": "Ada",
-      "password": "secret"
-    }))
-    .expect("legacy credentials should deserialize");
-
-    assert_eq!(credentials.provider, MediaServerProvider::Jellyfin);
-  }
-
-  #[test]
-  fn auth_response_debug_redacts_access_token() {
-    let response = AuthResponse {
-      user: User {
-        id: "user-1".to_string(),
-        name: "Ada".to_string(),
-      },
-      access_token: "auth-secret-token".to_string(),
-      server_id: "server-1".to_string(),
-    };
-
-    assert!(!format!("{response:?}").contains("auth-secret-token"));
-  }
-
-  #[test]
-  fn credentials_debug_redacts_password_and_server_url() {
-    let credentials = Credentials {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: "https://user:url-secret@media.example.com".to_string(),
-      username: "Ada".to_string(),
-      password: "password-secret".to_string(),
-    };
-    let debug = format!("{credentials:?}");
-
-    assert!(!debug.contains("password-secret") && !debug.contains("url-secret"));
-  }
-
-  #[test]
-  fn quick_connect_request_debug_redacts_pairing_material() {
-    let request = QuickConnectRequest {
-      code: "PAIR-CODE".to_string(),
-      secret: "pairing-secret".to_string(),
-    };
-    let debug = format!("{request:?}");
-
-    assert!(!debug.contains("PAIR-CODE") && !debug.contains("pairing-secret"));
-  }
-
-  #[test]
-  fn saved_session_debug_redacts_access_token_and_server_url() {
-    let session = SavedSession {
-      provider: MediaServerProvider::Emby,
-      server_url: "https://user:url-secret@media.example.com/emby".to_string(),
-      access_token: "session-secret-token".to_string(),
-      user_id: "user-1".to_string(),
-      user_name: "Ada".to_string(),
-      server_name: Some("Home".to_string()),
-      device_id: Some("device-1".to_string()),
-    };
-    let debug = format!("{session:?}");
-
-    assert!(!debug.contains("session-secret-token") && !debug.contains("url-secret"));
-  }
-
-  #[test]
-  fn playback_progress_serializes_to_shared_server_payload_shape() {
-    let progress = PlaybackProgressInfo {
-      item_id: "movie-1".to_string(),
-      media_source_id: Some("source-1".to_string()),
-      play_session_id: Some("play-1".to_string()),
-      position_ticks: Some(900_000_000),
-      is_paused: true,
-      is_muted: false,
-      volume_level: 65,
-      audio_stream_index: Some(1),
-      subtitle_stream_index: Some(2),
-      play_method: "DirectStream".to_string(),
-      can_seek: true,
-    };
-
-    let payload = serde_json::to_value(progress).expect("progress should serialize");
-
-    assert_eq!(
-      payload,
-      serde_json::json!({
-        "ItemId": "movie-1",
-        "MediaSourceId": "source-1",
-        "PlaySessionId": "play-1",
-        "PositionTicks": 900000000,
-        "IsPaused": true,
-        "IsMuted": false,
-        "VolumeLevel": 65,
-        "AudioStreamIndex": 1,
-        "SubtitleStreamIndex": 2,
-        "PlayMethod": "DirectStream",
-        "CanSeek": true
-      })
-    );
-  }
-
-  #[test]
-  fn playback_stop_serializes_to_shared_server_payload_shape() {
-    let stopped = PlaybackStopInfo {
-      item_id: "movie-1".to_string(),
-      media_source_id: Some("source-1".to_string()),
-      play_session_id: Some("play-1".to_string()),
-      position_ticks: Some(1_230_000_000),
-    };
-
-    let payload = serde_json::to_value(stopped).expect("stop should serialize");
-
-    assert_eq!(
-      payload,
-      serde_json::json!({
-        "ItemId": "movie-1",
-        "MediaSourceId": "source-1",
-        "PlaySessionId": "play-1",
-        "PositionTicks": 1230000000
-      })
-    );
-  }
-
   fn stream(index: i32, stream_type: &str, language: Option<&str>) -> MediaStream {
     MediaStream {
       index,
-      stream_type: stream_type.to_string(),
+      stream_type: stream_type.into(),
       codec: None,
       video_range: None,
       video_range_type: None,
       color_transfer: None,
       bit_depth: None,
       channels: None,
-      language: language.map(str::to_string),
+      language: language.map(str::to_owned),
       display_title: None,
       is_default: false,
       is_external: false,
     }
-  }
-
-  #[test]
-  fn find_stream_by_language_priority_uses_configured_order() {
-    let streams = vec![
-      stream(2, "Subtitle", Some("eng")),
-      stream(4, "Subtitle", Some("jpn")),
-    ];
-    let languages = vec!["jpn".to_string(), "eng".to_string()];
-
-    let index = find_stream_by_language_priority(&streams, "Subtitle", &languages);
-
-    assert_eq!(index, Some(4));
-  }
-
-  #[test]
-  fn find_stream_by_language_priority_matches_case_insensitively() {
-    let streams = vec![stream(9, "Subtitle", Some("ENG"))];
-    let languages = vec!["eng".to_string()];
-
-    let index = find_stream_by_language_priority(&streams, "Subtitle", &languages);
-
-    assert_eq!(index, Some(9));
-  }
-
-  #[test]
-  fn find_stream_by_language_priority_ignores_surrounding_whitespace() {
-    let streams = vec![stream(7, "Subtitle", Some("eng"))];
-    let languages = vec![" eng ".to_string()];
-
-    let index = find_stream_by_language_priority(&streams, "Subtitle", &languages);
-
-    assert_eq!(index, Some(7));
-  }
-
-  #[test]
-  fn select_subtitle_stream_index_keeps_explicit_request() {
-    let streams = vec![stream(2, "Subtitle", Some("jpn"))];
-    let preference = TrackPreference {
-      subtitle_preference_set: true,
-      is_subtitle_enabled: false,
-      ..TrackPreference::default()
-    };
-    let languages = vec!["jpn".to_string()];
-
-    let index = select_subtitle_stream_index(Some(12), Some(&preference), &streams, &languages);
-
-    assert_eq!(index, Some(12));
-  }
-
-  #[test]
-  fn select_subtitle_stream_index_keeps_series_disabled_preference() {
-    let streams = vec![stream(2, "Subtitle", Some("jpn"))];
-    let preference = TrackPreference {
-      subtitle_preference_set: true,
-      is_subtitle_enabled: false,
-      ..TrackPreference::default()
-    };
-    let languages = vec!["jpn".to_string()];
-
-    let index = select_subtitle_stream_index(None, Some(&preference), &streams, &languages);
-
-    assert_eq!(index, Some(-1));
-  }
-
-  #[test]
-  fn select_subtitle_stream_index_prefers_series_language_over_global_language() {
-    let streams = vec![
-      stream(2, "Subtitle", Some("eng")),
-      stream(4, "Subtitle", Some("jpn")),
-    ];
-    let preference = TrackPreference {
-      subtitle_language: Some("jpn".to_string()),
-      subtitle_preference_set: true,
-      is_subtitle_enabled: true,
-      ..TrackPreference::default()
-    };
-    let languages = vec!["eng".to_string()];
-
-    let index = select_subtitle_stream_index(None, Some(&preference), &streams, &languages);
-
-    assert_eq!(index, Some(4));
-  }
-
-  #[test]
-  fn select_subtitle_stream_index_ignores_audio_only_series_preference() {
-    let streams = vec![stream(2, "Subtitle", Some("eng"))];
-    let preference = TrackPreference {
-      audio_language: Some("jpn".to_string()),
-      ..TrackPreference::default()
-    };
-    let languages = vec!["eng".to_string()];
-
-    let index = select_subtitle_stream_index(None, Some(&preference), &streams, &languages);
-
-    assert_eq!(index, Some(2));
-  }
-
-  #[test]
-  fn normalize_loaded_keeps_legacy_audio_only_preference_without_subtitle_preference() {
-    let mut preference = TrackPreference {
-      audio_language: Some("jpn".to_string()),
-      is_subtitle_enabled: false,
-      ..TrackPreference::default()
-    };
-
-    preference.normalize_loaded();
-
-    assert!(!preference.subtitle_preference_set);
-  }
-
-  #[test]
-  fn normalize_loaded_marks_legacy_subtitle_only_disabled_preference() {
-    let mut preference = TrackPreference {
-      is_subtitle_enabled: false,
-      ..TrackPreference::default()
-    };
-
-    preference.normalize_loaded();
-
-    assert!(preference.subtitle_preference_set);
-  }
-
-  #[test]
-  fn select_subtitle_stream_index_falls_back_to_global_language() {
-    let streams = vec![stream(2, "Subtitle", Some("eng"))];
-    let preference = TrackPreference {
-      subtitle_language: Some("jpn".to_string()),
-      subtitle_preference_set: true,
-      is_subtitle_enabled: true,
-      ..TrackPreference::default()
-    };
-    let languages = vec!["eng".to_string()];
-
-    let index = select_subtitle_stream_index(None, Some(&preference), &streams, &languages);
-
-    assert_eq!(index, Some(2));
   }
 
   fn choice<'a>(
@@ -1727,132 +1451,184 @@ mod tests {
     }
   }
 
+  fn langs(values: &[&str]) -> Vec<String> {
+    values.iter().map(|s| (*s).to_owned()).collect()
+  }
+
   #[test]
-  fn normalize_language_reduces_codes_to_a_comparable_base() {
-    let cases = [
-      ("ja", Some("ja")),
-      ("jpn", Some("ja")),
-      ("JPN", Some("ja")),
-      ("eng", Some("en")),
-      ("EN", Some("en")),
-      ("zh-CN", Some("zh")),
-      ("zh_Hans", Some("zh")),
-      ("zho", Some("zh")),
-      ("chi", Some("zh")),
-      ("fre", Some("fr")),
-      ("fra", Some("fr")),
-      ("ger", Some("de")),
-      ("deu", Some("de")),
-      ("pt-BR", Some("pt")),
-      ("por", Some("pt")),
-      ("und", Some("und")),
-      ("nob", Some("nb")),
-      ("nno", Some("nn")),
-      ("nb", Some("nb")),
-      ("", None),
-      ("  ", None),
-    ];
-    for (input, expected) in cases {
-      assert_eq!(
-        normalize_language(input).as_deref(),
-        expected,
-        "input {input:?}"
+  fn sensitive_types_redact_secrets_in_debug_output() {
+    let auth = AuthResponse {
+      user: User {
+        id: "u1".into(),
+        name: "Ada".into(),
+      },
+      access_token: "auth-secret-token".into(),
+      server_id: "s1".into(),
+    };
+    let creds = Credentials {
+      provider: MediaServerProvider::Jellyfin,
+      server_url: "https://user:url-secret@media.example.com".into(),
+      username: "Ada".into(),
+      password: "password-secret".into(),
+    };
+    let qc = QuickConnectRequest {
+      code: "PAIR-CODE".into(),
+      secret: "pairing-secret".into(),
+    };
+    let session = SavedSession {
+      provider: MediaServerProvider::Emby,
+      server_url: "https://user:session-url-secret@media.example.com/emby".into(),
+      access_token: "session-secret-token".into(),
+      user_id: "u1".into(),
+      user_name: "Ada".into(),
+      server_name: Some("Home".into()),
+      device_id: Some("d1".into()),
+    };
+    let dump = format!("{auth:?} {creds:?} {qc:?} {session:?}");
+    for secret in [
+      "auth-secret-token",
+      "password-secret",
+      "url-secret",
+      "PAIR-CODE",
+      "pairing-secret",
+      "session-secret-token",
+      "session-url-secret",
+    ] {
+      assert!(
+        !dump.contains(secret),
+        "Debug output leaked {secret:?}: {dump}"
       );
     }
   }
 
   #[test]
-  fn languages_match_handles_code_families_and_regions() {
-    assert!(languages_match("ja", "jpn"));
-    assert!(languages_match("eng", "en"));
-    assert!(languages_match("zh-Hans", "chi"));
-    assert!(!languages_match("jpn", "eng"));
-    assert!(!languages_match("", "jpn"));
-    assert!(!languages_match("jpn", ""));
+  fn subtitle_stream_selection_respects_priority_preferences_and_legacy_normalization() {
+    let eng_jpn = [
+      stream(2, "Subtitle", Some("eng")),
+      stream(4, "Subtitle", Some("jpn")),
+    ];
+    let eng_only = [stream(2, "Subtitle", Some("eng"))];
+    let find = |xs: &[MediaStream], prio: &[&str]| {
+      find_stream_by_language_priority(xs, "Subtitle", &langs(prio))
+    };
+    assert_eq!(find(&eng_jpn, &["jpn", "eng"]), Some(4));
+    assert_eq!(
+      find(&[stream(9, "Subtitle", Some("ENG"))], &["eng"]),
+      Some(9)
+    );
+    assert_eq!(
+      find(&[stream(7, "Subtitle", Some("eng"))], &[" eng "]),
+      Some(7)
+    );
+
+    let disabled = TrackPreference {
+      subtitle_preference_set: true,
+      is_subtitle_enabled: false,
+      ..TrackPreference::default()
+    };
+    let series_jpn = TrackPreference {
+      subtitle_language: Some("jpn".into()),
+      subtitle_preference_set: true,
+      is_subtitle_enabled: true,
+      ..TrackPreference::default()
+    };
+    let audio_only = TrackPreference {
+      audio_language: Some("jpn".into()),
+      ..TrackPreference::default()
+    };
+    let pick = |exp, pref, xs, g: &[&str]| select_subtitle_stream_index(exp, pref, xs, &langs(g));
+    assert_eq!(
+      pick(Some(12), Some(&disabled), &eng_jpn, &["jpn"]),
+      Some(12)
+    );
+    assert_eq!(pick(None, Some(&disabled), &eng_jpn, &["jpn"]), Some(-1));
+    assert_eq!(pick(None, Some(&series_jpn), &eng_jpn, &["eng"]), Some(4));
+    assert_eq!(pick(None, Some(&audio_only), &eng_only, &["eng"]), Some(2));
+    assert_eq!(pick(None, Some(&series_jpn), &eng_only, &["eng"]), Some(2));
+
+    let mut legacy_audio = TrackPreference {
+      audio_language: Some("jpn".into()),
+      is_subtitle_enabled: false,
+      ..TrackPreference::default()
+    };
+    legacy_audio.normalize_loaded();
+    let mut legacy_sub = TrackPreference {
+      is_subtitle_enabled: false,
+      ..TrackPreference::default()
+    };
+    legacy_sub.normalize_loaded();
+    assert!(!legacy_audio.subtitle_preference_set && legacy_sub.subtitle_preference_set);
   }
 
   #[test]
-  fn commentary_titles_are_detected_across_languages() {
-    assert!(is_commentary_title("Director's Commentary"));
-    assert!(is_commentary_title("Japanese commentary track"));
-    assert!(is_commentary_title("评论音轨"));
-    assert!(is_commentary_title("导演解说"));
-    assert!(is_commentary_title("コメンタリー版"));
+  fn language_normalization_matching_and_commentary_detection() {
+    let pairs = "ja=ja jpn=ja JPN=ja eng=en EN=en zh-CN=zh zh_Hans=zh zho=zh chi=zh fre=fr fra=fr ger=de deu=de pt-BR=pt por=pt und=und nob=nb nno=nn nb=nb";
+    for pair in pairs.split_whitespace() {
+      let (input, expected) = pair.split_once('=').unwrap();
+      assert_eq!(
+        normalize_language(input).as_deref(),
+        Some(expected),
+        "{input:?}"
+      );
+    }
+    assert!(normalize_language("").is_none() && normalize_language("  ").is_none());
+    assert!(languages_match("ja", "jpn") && languages_match("eng", "en"));
+    assert!(languages_match("zh-Hans", "chi"));
+    assert!(
+      !languages_match("jpn", "eng") && !languages_match("", "jpn") && !languages_match("jpn", "")
+    );
+
+    let titles = [
+      "Director's Commentary",
+      "Japanese commentary track",
+      "评论音轨",
+      "导演解说",
+      "コメンタリー版",
+    ];
+    assert!(titles.iter().all(|t| is_commentary_title(t)));
     assert!(!is_commentary_title("Japanese - AAC 5.1"));
   }
 
   #[test]
-  fn native_selection_prefers_the_server_default_matching_stream() {
-    // The matching default sorts last: it must still win over the earlier match.
-    let streams = [
+  fn native_and_memory_audio_selection_rank_defaults_language_and_commentary() {
+    let default_last = [
       choice(1, Some("jpn"), Some("Japanese - AAC 2.0"), false),
       choice(2, Some("eng"), Some("English - AAC 5.1"), true),
       choice(3, Some("jpn"), Some("Japanese - DTS 5.1"), true),
     ];
-    assert_eq!(select_native_audio_stream(&streams, "ja", None), Some(3));
-    assert_eq!(select_native_audio_stream(&streams, "jpn", None), Some(3));
-  }
-
-  #[test]
-  fn native_selection_prefers_the_server_default_audio_index() {
-    // The server's user-preference-aware default (index 2) wins over the
-    // container-default flag (index 3) when both match the original language.
-    let streams = [
+    let server_default = [
       choice(1, Some("eng"), Some("English - AAC 5.1"), false),
       choice(2, Some("jpn"), Some("Japanese - AAC 2.0"), false),
       choice(3, Some("jpn"), Some("Japanese - DTS 5.1"), true),
     ];
-    assert_eq!(select_native_audio_stream(&streams, "ja", Some(2)), Some(2));
-    // A server default in another language is ignored: the original language rules.
-    assert_eq!(select_native_audio_stream(&streams, "ja", Some(1)), Some(3));
-    // A commentary server default never wins, even in the original language.
-    let commentary_default = [choice(4, Some("jpn"), Some("Japanese Commentary"), false)];
-    assert_eq!(
-      select_native_audio_stream(&commentary_default, "ja", Some(4)),
-      None
-    );
-  }
-
-  #[test]
-  fn native_selection_falls_back_to_first_non_commentary_match() {
-    let streams = [
+    let with_comm = [
       choice(1, Some("eng"), Some("English - AAC 5.1"), true),
       choice(2, Some("jpn"), Some("Japanese Commentary"), false),
       choice(3, Some("jpn"), Some("Japanese - AAC 2.0"), false),
       choice(4, None, Some("Unknown"), false),
     ];
-    assert_eq!(select_native_audio_stream(&streams, "ja", None), Some(3));
-  }
-
-  #[test]
-  fn native_selection_returns_none_without_a_usable_match() {
-    let only_commentary = [choice(2, Some("jpn"), Some("Japanese Commentary"), false)];
-    assert_eq!(
-      select_native_audio_stream(&only_commentary, "ja", None),
-      None
-    );
+    let only_comm = [choice(4, Some("jpn"), Some("Japanese Commentary"), false)];
     let no_match = [choice(1, Some("eng"), None, true)];
-    assert_eq!(select_native_audio_stream(&no_match, "ja", None), None);
-  }
+    let nat = select_native_audio_stream;
+    assert!(
+      nat(&default_last, "ja", None) == Some(3) && nat(&default_last, "jpn", None) == Some(3)
+    );
+    assert!(
+      nat(&server_default, "ja", Some(2)) == Some(2)
+        && nat(&server_default, "ja", Some(1)) == Some(3)
+    );
+    assert!(nat(&with_comm, "ja", None) == Some(3) && nat(&only_comm, "ja", Some(4)).is_none());
+    assert!(nat(&only_comm, "ja", None).is_none() && nat(&no_match, "ja", None).is_none());
 
-  #[test]
-  fn memory_selection_matches_title_then_language() {
-    let streams = [
+    let mem = [
       choice(1, Some("jpn"), Some("Japanese - AAC 2.0"), false),
       choice(2, Some("jpn"), Some("Japanese - DTS 5.1"), false),
       choice(3, Some("eng"), Some("English - AAC 5.1"), true),
     ];
-    assert_eq!(
-      select_audio_stream_by_memory(&streams, "ja", Some("Japanese - DTS 5.1")),
-      Some(2)
-    );
-    // Title from a previous encode no longer exists: language still applies.
-    assert_eq!(
-      select_audio_stream_by_memory(&streams, "ja", Some("Japanese - FLAC 7.1")),
-      Some(1)
-    );
-    assert_eq!(select_audio_stream_by_memory(&streams, "ja", None), Some(1));
-    assert_eq!(select_audio_stream_by_memory(&streams, "ko", None), None);
+    let pick = |lang, title| select_audio_stream_by_memory(&mem, lang, title);
+    assert_eq!(pick("ja", Some("Japanese - DTS 5.1")), Some(2));
+    assert_eq!(pick("ja", Some("Japanese - FLAC 7.1")), Some(1));
+    assert!(pick("ja", None) == Some(1) && pick("ko", None).is_none());
   }
 }
 

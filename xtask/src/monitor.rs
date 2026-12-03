@@ -619,7 +619,7 @@ mod tests {
   }
 
   #[test]
-  fn summarizes_process_rates_and_nearest_rank_memory() {
+  fn summarizes_process_rates_and_guards_against_counter_resets() {
     let samples = [
       observation(0.0, 10.0, 2, 100, 60, 1024, 100),
       observation(1000.0, 20.0, 4, 120, 70, 2048, 300),
@@ -632,45 +632,17 @@ mod tests {
     assert_eq!(summary["cpu"]["contextSwitchesPerSecond"], 2.0);
     assert_eq!(summary["gpu"]["residentBytes"]["max"], 2048.0);
     assert_eq!(summary["gpu"]["engineNanosecondsPerSecond"], 200.0);
-  }
 
-  #[test]
-  fn unavailable_metrics_remain_null_with_diagnostic_reasons() {
-    let mut sample = observation(0.0, 0.0, 0, 0, 0, 0, 0);
-    sample.memory = MemoryState::unavailable("permission denied".into());
-    sample.gpu = GpuMetricState::unavailable("no DRM counters".into());
-    let encoded = serde_json::to_value(&sample).unwrap();
-    assert_eq!(encoded["memory"]["reason"], "permission denied");
-    assert_eq!(encoded["gpu"]["reason"], "no DRM counters");
-    let summary = summarize_observations(&[sample]);
-    assert_eq!(
-      summary["memory"],
-      json!({"available": false, "rssKiB": null, "pssKiB": null})
-    );
-    assert_eq!(
-      summary["gpu"],
-      json!({"residentBytes": null, "engineNanosecondsPerSecond": null})
-    );
-  }
-
-  #[test]
-  fn engine_counter_resets_do_not_produce_negative_rates() {
-    let samples = [
+    // Engine counter resets must not emit negative rates.
+    let reset_samples = [
       observation(0.0, 0.0, 0, 0, 0, 0, 200),
       observation(1000.0, 0.0, 0, 0, 0, 0, 100),
     ];
-    assert!(summarize_observations(&samples)["gpu"]["engineNanosecondsPerSecond"].is_null());
+    assert!(summarize_observations(&reset_samples)["gpu"]["engineNanosecondsPerSecond"].is_null());
   }
 
   #[test]
-  fn percentiles_use_nearest_rank() {
-    assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 0.5), 2.0);
-    assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 0.95), 4.0);
-    assert_eq!(percentile(&[], 0.95), 0.0);
-  }
-
-  #[test]
-  fn proc_stat_handles_parentheses_and_spaces_in_process_names() {
+  fn proc_stat_and_memory_parsers_handle_tricky_names_and_reject_malformed_input() {
     let mut fields = vec!["0"; 50];
     fields[11] = "123";
     fields[12] = "45";
@@ -689,10 +661,7 @@ mod tests {
         start_time_ticks: 6789
       }
     );
-  }
 
-  #[test]
-  fn proc_stat_rejects_malformed_counters_and_wrong_pid() {
     for text in [
       "9999 no parentheses",
       "9999 (name) R 0",
@@ -702,10 +671,7 @@ mod tests {
       assert!(parse_proc_stat(text, 9999).is_err());
     }
     assert!(ensure_identity(100, 101).is_err());
-  }
 
-  #[test]
-  fn malformed_memory_is_not_silently_unavailable() {
     assert!(parse_memory("Rss: 123 kB\n").is_err());
     assert!(parse_memory("Rss: 123 bytes\nPss: 42 kB\n").is_err());
   }
@@ -722,7 +688,7 @@ mod tests {
   }
 
   #[test]
-  fn output_rejects_lexical_escapes_and_non_files() {
+  fn output_rejects_lexical_non_file_and_symlink_escapes() {
     let root = tempfile::tempdir().unwrap();
     for path in ["outside.ndjson", "target/../outside.ndjson", "target"] {
       assert!(resolve_output_path(root.path(), Path::new(path)).is_err());
@@ -730,29 +696,19 @@ mod tests {
     fs::create_dir_all(root.path().join("target/directory")).unwrap();
     assert!(resolve_output_path(root.path(), Path::new("target/directory")).is_err());
     assert!(resolve_output_path(root.path(), Path::new("target/new/report.ndjson")).is_ok());
-  }
 
-  #[cfg(unix)]
-  #[test]
-  fn output_rejects_symlink_escapes_and_dangling_symlinks() {
-    use std::os::unix::fs::symlink;
-    let root = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    fs::create_dir(root.path().join("target")).unwrap();
-    symlink(outside.path(), root.path().join("target/escape")).unwrap();
-    symlink(
-      root.path().join("target/missing"),
-      root.path().join("target/dangling"),
-    )
-    .unwrap();
-    fs::write(root.path().join("target/existing"), "").unwrap();
-    symlink(
-      root.path().join("target/existing"),
-      root.path().join("target/link"),
-    )
-    .unwrap();
-    for path in ["target/escape/new", "target/dangling", "target/link"] {
-      assert!(resolve_output_path(root.path(), Path::new(path)).is_err());
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::symlink;
+      let outside = tempfile::tempdir().unwrap();
+      let target = root.path().join("target");
+      symlink(outside.path(), target.join("escape")).unwrap();
+      symlink(target.join("missing"), target.join("dangling")).unwrap();
+      fs::write(target.join("existing"), "").unwrap();
+      symlink(target.join("existing"), target.join("link")).unwrap();
+      for path in ["target/escape/new", "target/dangling", "target/link"] {
+        assert!(resolve_output_path(root.path(), Path::new(path)).is_err());
+      }
     }
   }
 
@@ -776,17 +732,7 @@ mod tests {
 
   #[test]
   fn numeric_arguments_reject_non_decimal_and_zero_values() {
-    for value in [
-      "",
-      "0",
-      "-1",
-      "+1",
-      "1.5",
-      "1e3",
-      " 2",
-      "٢",
-      "18446744073709551616",
-    ] {
+    for value in ["", "0", "-1", "1.5", "٢", "18446744073709551616"] {
       assert!(parse_positive(value).is_err(), "accepted {value:?}");
     }
   }

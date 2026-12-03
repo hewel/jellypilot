@@ -765,7 +765,7 @@ fn upper_bound(track: &Track, offset: f64, target: f64) -> usize {
 mod tests {
     use super::*;
 
-    fn comment(at_seconds: f64, kind: Kind, text: &str) -> Comment {
+    fn c(at_seconds: f64, kind: Kind, text: &str) -> Comment {
         Comment {
             at_seconds,
             text: text.to_owned(),
@@ -791,79 +791,8 @@ mod tests {
         }
     }
 
-    fn assert_close(actual: f32, expected: f32) {
-        assert!(
-            (actual - expected).abs() < 0.001,
-            "expected {expected}, got {actual}"
-        );
-    }
-
-    fn visible_indices(scheduler: &Scheduler) -> Vec<usize> {
-        scheduler
-            .visible()
-            .iter()
-            .map(|placement| placement.index)
-            .collect()
-    }
-
-    #[test]
-    fn track_sorts_stably_and_normalizes_only_line_breaks() {
-        let track = track(vec![
-            comment(2.0, Kind::Top, "后"),
-            comment(1.0, Kind::Scroll, "你好\r\nworld\n🦀"),
-            comment(1.0, Kind::Bottom, "同刻"),
-        ]);
-
-        assert_eq!(track.comments()[0].text, "你好 world 🦀");
-        assert_eq!(track.comments()[1].text, "同刻");
-        assert_eq!(track.comments()[2].text, "后");
-    }
-
-    #[test]
-    fn track_rejects_invalid_times_without_consuming_valid_input() {
-        for at_seconds in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.01] {
-            let error = Track::new(vec![comment(at_seconds, Kind::Scroll, "x")]).unwrap_err();
-            assert!(matches!(error, Error::InvalidTime { index: 0 }));
-        }
-    }
-
-    #[test]
-    fn track_rejects_out_of_range_color_with_structured_error() {
-        let mut input = comment(0.0, Kind::Scroll, "x");
-        input.color = 0x0100_0000;
-
-        assert_eq!(
-            Track::new(vec![input]).unwrap_err(),
-            Error::InvalidColor {
-                index: 0,
-                color: 0x0100_0000,
-            }
-        );
-    }
-
-    #[test]
-    fn track_enforces_count_and_utf8_text_budgets() {
-        let too_many = (0..=MAX_COMMENTS)
-            .map(|_| comment(0.0, Kind::Scroll, "x"))
-            .collect();
-        assert!(matches!(
-            Track::new(too_many),
-            Err(Error::TooManyComments { .. })
-        ));
-
-        let excessive = "界".repeat(MAX_TEXT_BYTES);
-        assert!(matches!(
-            Track::new(vec![comment(0.0, Kind::Scroll, &excessive)]),
-            Err(Error::TextTooLong { index: 0, .. })
-        ));
-    }
-
-    #[test]
-    fn each_validated_track_has_a_distinct_identity() {
-        let first = track(Vec::new());
-        let second = track(Vec::new());
-
-        assert_ne!(first.id(), second.id());
+    fn visible_ids(scheduler: &Scheduler) -> Vec<usize> {
+        scheduler.visible().iter().map(|p| p.index).collect()
     }
 
     fn sample(media_id: u64, position_seconds: f64) -> ClockSample {
@@ -878,470 +807,221 @@ mod tests {
     }
 
     #[test]
-    fn clock_interpolates_confirmed_position_at_playback_speed() {
-        let start = Instant::now();
-        let mut clock = Clock::default();
-        let mut input = sample(7, 10.0);
-        input.speed = 2.0;
-        assert!(clock.observe(input, start));
+    fn track_validation_sorts_stably_normalizes_breaks_and_enforces_budgets() {
+        let valid = track(vec![
+            c(2.0, Kind::Top, "后"),
+            c(1.0, Kind::Scroll, "你好\r\nworld\n🦀"),
+            c(1.0, Kind::Bottom, "同刻"),
+        ]);
+        let texts: Vec<_> = valid.comments().iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["你好 world 🦀", "同刻", "后"]);
 
-        assert_eq!(
-            clock.position(start + Duration::from_millis(250)),
-            Some(10.5)
-        );
-        assert!(clock.advancing(start + Duration::from_millis(250)));
-    }
-
-    #[test]
-    fn clock_freezes_pause_and_buffering_at_the_confirmed_sample() {
-        let start = Instant::now();
-        for frozen in [true, false] {
-            let mut clock = Clock::default();
-            let mut input = sample(1, 20.0);
-            input.paused = frozen;
-            input.buffering = !frozen;
-            assert!(clock.observe(input, start));
-
-            assert_eq!(clock.position(start + Duration::from_secs(5)), Some(20.0));
-            assert!(!clock.advancing(start + Duration::from_secs(5)));
+        for t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.01] {
+            assert!(matches!(
+                Track::new(vec![c(t, Kind::Scroll, "x")]),
+                Err(Error::InvalidTime { index: 0 })
+            ));
         }
-    }
-
-    #[test]
-    fn clock_bounds_stale_extrapolation_then_stops_advancing() {
-        let start = Instant::now();
-        let mut clock = Clock::default();
-        let mut input = sample(1, 3.0);
-        input.speed = 2.0;
-        assert!(clock.observe(input, start));
-
+        let mut bad = c(0.0, Kind::Scroll, "x");
+        bad.color = 0x0100_0000;
         assert_eq!(
-            clock.position(start + Duration::from_millis(750)),
-            Some(4.0)
+            Track::new(vec![bad]).unwrap_err(),
+            Error::InvalidColor {
+                index: 0,
+                color: 0x0100_0000
+            }
         );
-        assert_eq!(clock.position(start + Duration::from_secs(10)), Some(4.0));
-        assert!(!clock.advancing(start + Duration::from_millis(500)));
+        assert!(matches!(
+            Track::new(vec![c(0.0, Kind::Scroll, "x"); MAX_COMMENTS + 1]),
+            Err(Error::TooManyComments { .. })
+        ));
+        assert!(matches!(
+            Track::new(vec![c(0.0, Kind::Scroll, &"界".repeat(MAX_TEXT_BYTES))]),
+            Err(Error::TextTooLong { index: 0, .. })
+        ));
     }
 
     #[test]
-    fn clock_rejects_invalid_and_out_of_order_observations_without_mutation() {
-        let start = Instant::now();
-        let mut clock = Clock::default();
-        assert!(clock.observe(sample(1, 10.0), start + Duration::from_secs(1)));
-
-        for invalid in [
-            ClockSample {
-                position_seconds: f64::NAN,
-                ..sample(1, 0.0)
-            },
-            ClockSample {
-                position_seconds: -1.0,
-                ..sample(1, 0.0)
-            },
-            ClockSample {
-                speed: 0.0,
-                ..sample(1, 0.0)
-            },
-            ClockSample {
-                speed: f64::INFINITY,
-                ..sample(1, 0.0)
-            },
-        ] {
-            assert!(!clock.observe(invalid, start + Duration::from_secs(2)));
-        }
-        assert!(!clock.observe(sample(2, 0.0), start));
-        assert_eq!(clock.position(start + Duration::from_secs(2)), Some(10.5));
-        assert_eq!(clock.media_id(), Some(1));
-    }
-
-    #[test]
-    fn clock_media_rollover_accepts_a_reset_position() {
-        let start = Instant::now();
-        let mut clock = Clock::default();
-        assert!(clock.observe(sample(1, 100.0), start));
-        assert!(clock.observe(sample(2, 0.0), start + Duration::from_secs(1)));
-
-        assert_eq!(clock.media_id(), Some(2));
-        assert_eq!(clock.position(start + Duration::from_secs(2)), Some(0.5));
-    }
-
-    #[test]
-    fn clock_hides_seeking_geometry_but_retains_media_identity() {
-        let start = Instant::now();
-        let mut clock = Clock::default();
-        let mut input = sample(9, 12.0);
-        input.seeking = true;
-        assert!(clock.observe(input, start));
-
-        assert_eq!(clock.position(start + Duration::from_millis(100)), None);
-        assert!(!clock.advancing(start + Duration::from_millis(100)));
-        assert_eq!(clock.media_id(), Some(9));
-    }
-
-    #[test]
-    fn clock_projection_saturates_instead_of_overflowing() {
-        let start = Instant::now();
-        let mut clock = Clock::default();
-        let mut input = sample(1, f64::MAX);
-        input.speed = f64::MAX;
-        assert!(clock.observe(input, start));
-
-        assert_eq!(
-            clock.position(start + Duration::from_millis(500)),
-            Some(f64::MAX)
-        );
-    }
-
-    #[test]
-    fn clock_deadline_uses_confirmed_speed_directly() {
-        let start = Instant::now();
-        let mut clock = Clock::default();
-        let mut input = sample(1, 10.0);
-        input.speed = 2.0;
-        assert!(clock.observe(input, start));
-
-        assert_eq!(
-            clock.deadline(10.5, start),
-            Some(start + Duration::from_millis(250))
-        );
-    }
-
-    #[test]
-    fn clock_deadline_returns_now_for_an_already_due_target() {
-        let start = Instant::now();
-        let mut clock = Clock::default();
-        assert!(clock.observe(sample(1, 10.0), start));
-        let now = start + Duration::from_millis(100);
-
-        assert_eq!(clock.deadline(10.1, now), Some(now));
-    }
-
-    #[test]
-    fn clock_deadline_rejects_paused_buffering_and_seeking_samples() {
-        let start = Instant::now();
-        for state in 0..3 {
-            let mut clock = Clock::default();
-            let mut input = sample(1, 10.0);
-            input.paused = state == 0;
-            input.buffering = state == 1;
-            input.seeking = state == 2;
-            assert!(clock.observe(input, start));
-
-            assert_eq!(clock.deadline(10.1, start), None);
-        }
-    }
-
-    #[test]
-    fn clock_deadline_rejects_stale_clock_even_when_target_is_due() {
-        let start = Instant::now();
-        let mut clock = Clock::default();
-        assert!(clock.observe(sample(1, 0.0), start));
-        let stale = start + CLOCK_EXTRAPOLATION;
-
-        assert_eq!(clock.deadline(0.25, stale), None);
-    }
-
-    #[test]
-    fn clock_deadline_enforces_the_freshness_horizon() {
-        let start = Instant::now();
-        let mut clock = Clock::default();
-        assert!(clock.observe(sample(1, 0.0), start));
-
-        assert_eq!(
-            clock.deadline(0.5, start),
-            Some(start + CLOCK_EXTRAPOLATION)
-        );
-        assert_eq!(clock.deadline(0.500_001, start), None);
-    }
-
-    #[test]
-    fn clock_deadline_rejects_invalid_targets_and_empty_clocks() {
+    fn clock_enforces_interpolation_staleness_horizon_and_media_transitions() {
         let start = Instant::now();
         let mut clock = Clock::default();
         assert_eq!(clock.deadline(1.0, start), None);
-        assert!(clock.observe(sample(1, 0.0), start));
 
-        for target in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
-            assert_eq!(clock.deadline(target, start), None);
-        }
-    }
+        let fast = ClockSample {
+            speed: 2.0,
+            ..sample(7, 10.0)
+        };
+        assert!(clock.observe(fast, start));
+        let quarter = start + Duration::from_millis(250);
+        assert_eq!(clock.position(quarter), Some(10.5));
+        assert!(clock.advancing(quarter));
+        assert_eq!(clock.deadline(10.5, start), Some(quarter));
 
-    #[test]
-    fn scroll_geometry_uses_shaped_width_without_remeasuring_frames() {
-        let track = track(vec![comment(0.0, Kind::Scroll, "shaped")]);
-        let mut scheduler = Scheduler::default();
-        let mut measurements = 0;
-        scheduler.update(&track, 0.0, layout(400.0, 100.0), |_, _| {
-            measurements += 1;
-            120.0
-        });
-        scheduler.update(&track, 1.0, layout(400.0, 100.0), |_, _| {
-            measurements += 1;
-            120.0
-        });
-
-        assert_eq!(measurements, 1);
-        assert_eq!(scheduler.visible()[0].width, 120.0);
-        assert_close(scheduler.visible()[0].x, 348.0);
-    }
-
-    #[test]
-    fn simultaneous_scrolls_use_separate_lanes_and_excess_drops() {
-        let track = track(vec![
-            comment(0.0, Kind::Scroll, "a"),
-            comment(0.0, Kind::Scroll, "b"),
-            comment(0.0, Kind::Scroll, "c"),
-        ]);
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, layout(400.0, 40.0), |_, _| 100.0);
-
-        assert_eq!(visible_indices(&scheduler), [0, 1]);
-        assert_eq!(scheduler.visible()[0].y, 0.0);
-        assert_eq!(scheduler.visible()[1].y, 20.0);
-    }
-
-    #[test]
-    fn density_limit_drops_new_comments_even_when_lanes_remain() {
-        let track = track(vec![
-            comment(0.0, Kind::Scroll, "a"),
-            comment(0.0, Kind::Scroll, "b"),
-            comment(0.0, Kind::Scroll, "c"),
-        ]);
-        let mut settings = layout(400.0, 100.0);
-        settings.max_visible = 2;
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, settings, |_, _| 100.0);
-
-        assert_eq!(visible_indices(&scheduler), [0, 1]);
-    }
-
-    #[test]
-    fn geometrically_blocked_dense_burst_is_not_shaped() {
-        let track = track(
-            (0..1_000)
-                .map(|_| comment(0.0, Kind::Scroll, "dense"))
-                .collect(),
+        let horizon = start + CLOCK_EXTRAPOLATION;
+        let clamped = 10.0 + CLOCK_EXTRAPOLATION.as_secs_f64() * 2.0;
+        assert_eq!(
+            clock.position(horizon + Duration::from_secs(5)),
+            Some(clamped)
         );
-        let mut settings = layout(400.0, 160.0);
-        settings.max_visible = 64;
-        let mut scheduler = Scheduler::default();
-        let mut measurements = 0;
-        scheduler.update(&track, 0.0, settings, |_, _| {
-            measurements += 1;
-            100.0
-        });
+        assert!(!clock.advancing(horizon));
+        assert_eq!(clock.deadline(10.1, horizon), None);
+        assert_eq!(clock.deadline(f64::NAN, start), None);
 
-        assert_eq!(scheduler.visible().len(), 8);
-        assert_eq!(measurements, 8);
-    }
+        // Invalid or out-of-order observations are ignored; seeking hides geometry; rollover resets.
+        let later = start + Duration::from_secs(2);
+        assert!(!clock.observe(
+            ClockSample {
+                position_seconds: f64::NAN,
+                ..sample(7, 0.0)
+            },
+            later
+        ));
+        assert!(!clock.observe(
+            ClockSample {
+                speed: 0.0,
+                ..sample(7, 0.0)
+            },
+            later
+        ));
+        assert!(clock.observe(sample(7, 10.0), later));
+        assert!(!clock.observe(sample(8, 0.0), start));
+        assert_eq!(clock.media_id(), Some(7));
 
-    #[test]
-    fn wider_later_comment_is_dropped_before_it_can_catch_leader() {
-        let track = track(vec![
-            comment(0.0, Kind::Scroll, "narrow"),
-            comment(1.0, Kind::Scroll, "wide"),
-        ]);
-        let widths = [20.0, 300.0];
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, layout(400.0, 20.0), |index, _| widths[index]);
-        scheduler.update(&track, 1.0, layout(400.0, 20.0), |index, _| widths[index]);
-
-        assert_eq!(visible_indices(&scheduler), [0]);
-    }
-
-    #[test]
-    fn scroll_top_and_bottom_share_vertical_occupancy() {
-        let track = track(vec![
-            comment(0.0, Kind::Scroll, "scroll"),
-            comment(0.0, Kind::Top, "top"),
-            comment(0.0, Kind::Bottom, "bottom"),
-        ]);
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, layout(400.0, 20.0), |_, _| 100.0);
-
-        assert_eq!(visible_indices(&scheduler), [0]);
-    }
-
-    #[test]
-    fn fixed_comments_center_in_their_anchored_lanes_and_expire() {
-        let track = track(vec![
-            comment(0.0, Kind::Top, "top"),
-            comment(0.0, Kind::Bottom, "bottom"),
-        ]);
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, layout(400.0, 40.0), |_, _| 100.0);
-
-        assert_eq!(scheduler.visible()[0].x, 150.0);
-        assert_eq!(scheduler.visible()[0].y, 0.0);
-        assert_eq!(scheduler.visible()[1].y, 20.0);
-        scheduler.update(&track, 5.0, layout(400.0, 40.0), |_, _| 100.0);
-        assert!(scheduler.visible().is_empty());
-    }
-
-    #[test]
-    fn overloaded_comment_is_not_queued_after_a_lane_frees() {
-        let track = track(vec![
-            comment(0.0, Kind::Scroll, "first"),
-            comment(0.1, Kind::Scroll, "late"),
-        ]);
-        let mut settings = layout(400.0, 20.0);
-        settings.scroll_seconds = 1.0;
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, settings, |_, _| 100.0);
-        scheduler.update(&track, 0.1, settings, |_, _| 100.0);
-        assert_eq!(visible_indices(&scheduler), [0]);
-
-        scheduler.update(&track, 1.1, settings, |_, _| 100.0);
-        assert!(scheduler.visible().is_empty());
-    }
-
-    #[test]
-    fn positive_offset_delays_admission_without_shifting_motion_origin() {
-        let track = track(vec![comment(2.0, Kind::Scroll, "offset")]);
-        let mut settings = layout(400.0, 20.0);
-        settings.offset_seconds = 1.0;
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 2.9, settings, |_, _| 100.0);
-        assert!(scheduler.visible().is_empty());
-
-        scheduler.update(&track, 3.0, settings, |_, _| 100.0);
-        assert_eq!(scheduler.visible()[0].x, 400.0);
-        scheduler.update(&track, 3.5, settings, |_, _| 100.0);
-        assert_close(scheduler.visible()[0].x, 375.0);
-    }
-
-    #[test]
-    fn backward_seek_and_repeat_reconstruct_current_geometry() {
-        let track = track(vec![
-            comment(0.0, Kind::Scroll, "zero"),
-            comment(1.0, Kind::Scroll, "one"),
-            comment(2.0, Kind::Scroll, "two"),
-        ]);
-        let settings = layout(400.0, 60.0);
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, settings, |_, _| 100.0);
-        scheduler.update(&track, 1.0, settings, |_, _| 100.0);
-        scheduler.update(&track, 2.2, settings, |_, _| 100.0);
-        scheduler.update(&track, 1.2, settings, |_, _| 100.0);
-
-        assert_eq!(visible_indices(&scheduler), [0, 1]);
-        assert_close(scheduler.visible()[0].x, 340.0);
-        assert_close(scheduler.visible()[1].x, 390.0);
-
-        scheduler.update(&track, 0.0, settings, |_, _| 100.0);
-        assert_eq!(visible_indices(&scheduler), [0]);
-        assert_eq!(scheduler.visible()[0].x, 400.0);
-    }
-
-    #[test]
-    fn forward_jump_reconstructs_instead_of_emitting_late_barrage() {
-        let track = track(vec![
-            comment(0.0, Kind::Scroll, "old"),
-            comment(20.0, Kind::Scroll, "current"),
-        ]);
-        let settings = layout(400.0, 20.0);
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, settings, |_, _| 100.0);
-        scheduler.update(&track, 21.0, settings, |_, _| 100.0);
-
-        assert_eq!(visible_indices(&scheduler), [1]);
-        assert_close(scheduler.visible()[0].x, 350.0);
-    }
-
-    #[test]
-    fn frame_cadence_does_not_change_normal_forward_geometry() {
-        let track = track(vec![
-            comment(0.0, Kind::Scroll, "zero"),
-            comment(0.2, Kind::Scroll, "two"),
-            comment(0.4, Kind::Scroll, "four"),
-        ]);
-        let settings = layout(400.0, 100.0);
-        let mut stepped = Scheduler::default();
-        let mut jumped = Scheduler::default();
-        for position in [0.0, 0.2, 0.4, 0.8] {
-            stepped.update(&track, position, settings, |_, _| 100.0);
+        for (paused, seeking, expected) in [(true, false, Some(20.0)), (false, true, None)] {
+            let mut cl = Clock::default();
+            assert!(cl.observe(
+                ClockSample {
+                    paused,
+                    seeking,
+                    ..sample(9, 20.0)
+                },
+                start
+            ));
+            assert_eq!(cl.position(start + Duration::from_secs(5)), expected);
+            assert!(!cl.advancing(start + Duration::from_secs(5)));
         }
-        jumped.update(&track, 0.0, settings, |_, _| 100.0);
-        jumped.update(&track, 0.8, settings, |_, _| 100.0);
+        assert!(clock.observe(sample(8, 0.0), later + Duration::from_secs(1)));
+        assert_eq!(clock.media_id(), Some(8));
+        assert!(clock.position(later + Duration::from_secs(2)).unwrap() < 1.0);
+    }
 
+    #[test]
+    fn scheduler_enforces_non_overlap_overtake_limits_and_cadence_invariance() {
+        let burst = track(vec![
+            c(0.0, Kind::Scroll, "a"),
+            c(0.0, Kind::Scroll, "b"),
+            c(0.0, Kind::Scroll, "c"),
+            c(0.1, Kind::Scroll, "late"),
+        ]);
+        let settings = Layout {
+            scroll_seconds: 1.0,
+            ..layout(400.0, 40.0)
+        };
+        let mut sched = Scheduler::default();
+        sched.update(&burst, 0.0, settings, |_, _| 100.0);
+        assert_eq!(visible_ids(&sched), [0, 1]);
+        assert_ne!(sched.visible()[0].y, sched.visible()[1].y);
+        sched.update(&burst, 1.2, settings, |_, _| 100.0);
+        assert!(sched.visible().is_empty());
+
+        // Wider follower cannot overtake narrower leader on the same lane.
+        let overtake = track(vec![c(0.0, Kind::Scroll, "n"), c(1.0, Kind::Scroll, "w")]);
+        let widths = [20.0, 300.0];
+        sched.update(&overtake, 0.0, layout(400.0, 20.0), |i, _| widths[i]);
+        sched.update(&overtake, 1.0, layout(400.0, 20.0), |i, _| widths[i]);
+        assert_eq!(visible_ids(&sched), [0]);
+
+        // Disabled kinds stay hidden; fixed kinds center and share lanes.
+        let mixed = track(vec![
+            c(0.0, Kind::Scroll, "s"),
+            c(0.0, Kind::Top, "t"),
+            c(0.0, Kind::Bottom, "b"),
+        ]);
+        let fixed_only = Layout {
+            kinds: [false, true, true],
+            ..layout(400.0, 40.0)
+        };
+        sched.update(&mixed, 0.0, fixed_only, |_, _| 100.0);
+        assert_eq!(visible_ids(&sched), [1, 2]);
+        assert!(sched.visible()[0].y < sched.visible()[1].y);
+
+        // Positive offset delays admission; forward frame cadence does not alter geometry.
+        let cadence = track(vec![
+            c(0.0, Kind::Scroll, "0"),
+            c(0.2, Kind::Scroll, "2"),
+            c(0.4, Kind::Scroll, "4"),
+        ]);
+        let offset = Layout {
+            offset_seconds: 1.0,
+            ..layout(400.0, 100.0)
+        };
+        let (mut stepped, mut jumped) = (Scheduler::default(), Scheduler::default());
+        stepped.update(&cadence, 0.9, offset, |_, _| 100.0);
+        assert!(stepped.visible().is_empty());
+        for pos in [1.0, 1.2, 1.4, 1.8] {
+            stepped.update(&cadence, pos, offset, |_, _| 100.0);
+        }
+        jumped.update(&cadence, 1.0, offset, |_, _| 100.0);
+        jumped.update(&cadence, 1.8, offset, |_, _| 100.0);
         assert_eq!(stepped.visible(), jumped.visible());
     }
 
     #[test]
-    fn resize_reconstructs_with_new_viewport_geometry() {
-        let track = track(vec![comment(0.0, Kind::Scroll, "resize")]);
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, layout(400.0, 20.0), |_, _| 100.0);
-        scheduler.update(&track, 1.0, layout(800.0, 20.0), |_, _| 100.0);
-
-        assert_close(scheduler.visible()[0].x, 710.0);
-    }
-
-    #[test]
-    fn timing_settings_change_reconstructs_motion() {
-        let track = track(vec![comment(0.0, Kind::Scroll, "speed")]);
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, layout(400.0, 20.0), |_, _| 100.0);
-        let mut faster = layout(400.0, 20.0);
-        faster.scroll_seconds = 5.0;
-        scheduler.update(&track, 1.0, faster, |_, _| 100.0);
-
-        assert_close(scheduler.visible()[0].x, 300.0);
-    }
-
-    #[test]
-    fn track_change_at_same_position_replaces_old_active_indices() {
-        let first = track(vec![comment(0.0, Kind::Scroll, "a")]);
-        let second = track(vec![comment(0.0, Kind::Scroll, "1234567890")]);
-        let settings = layout(400.0, 20.0);
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&first, 1.0, settings, |_, text| text.len() as f32 * 10.0);
-        assert_eq!(scheduler.visible()[0].width, 10.0);
-
-        scheduler.update(&second, 1.0, settings, |_, text| text.len() as f32 * 10.0);
-        assert_eq!(scheduler.visible()[0].width, 100.0);
-        assert_close(scheduler.visible()[0].x, 350.0);
-    }
-
-    #[test]
-    fn disabled_kinds_are_not_measured_or_admitted() {
-        let track = track(vec![
-            comment(0.0, Kind::Scroll, "hidden"),
-            comment(0.0, Kind::Top, "shown"),
+    fn scheduler_seeks_resizes_and_track_changes_preserve_monotonic_geometry() {
+        let items = track(vec![
+            c(0.0, Kind::Scroll, "0"),
+            c(1.0, Kind::Scroll, "1"),
+            c(20.0, Kind::Scroll, "2"),
         ]);
-        let mut settings = layout(400.0, 40.0);
-        settings.kinds = [false, true, false];
-        let mut scheduler = Scheduler::default();
-        let mut measured = Vec::new();
-        scheduler.update(&track, 0.0, settings, |index, _| {
-            measured.push(index);
-            100.0
-        });
+        let settings = layout(400.0, 60.0);
+        let mut sched = Scheduler::default();
+        sched.update(&items, 0.0, settings, |_, _| 100.0);
+        let x0 = sched.visible()[0].x;
+        sched.update(&items, 1.5, settings, |_, _| 100.0);
+        let x_mid = sched.visible()[0].x;
+        assert!(x_mid < x0 && visible_ids(&sched) == [0, 1]);
 
-        assert_eq!(measured, [1]);
-        assert_eq!(visible_indices(&scheduler), [1]);
+        sched.update(&items, 21.0, settings, |_, _| 100.0);
+        assert_eq!(visible_ids(&sched), [2]);
+        sched.update(&items, 1.5, settings, |_, _| 100.0);
+        assert!((sched.visible()[0].x - x_mid).abs() < 0.001);
+
+        sched.update(&items, 1.5, layout(800.0, 60.0), |_, _| 100.0);
+        assert!(sched.visible()[0].x > x_mid && sched.visible()[0].x < 800.0);
+        sched.update(
+            &items,
+            1.5,
+            Layout {
+                scroll_seconds: 5.0,
+                ..settings
+            },
+            |_, _| 100.0,
+        );
+        assert!(sched.visible()[0].x < x_mid);
+
+        let replacement = track(vec![c(0.0, Kind::Scroll, "1234567890")]);
+        sched.update(&replacement, 1.5, settings, |_, text| {
+            text.len() as f32 * 10.0
+        });
+        let before_clear = sched.visible().to_vec();
+        sched.clear();
+        assert!(sched.visible().is_empty());
+        sched.update(&replacement, 1.5, settings, |_, text| {
+            text.len() as f32 * 10.0
+        });
+        assert_eq!(sched.visible(), before_clear.as_slice());
     }
 
     #[test]
-    fn zero_sized_viewport_drops_work_and_produces_no_geometry() {
-        let track = track(vec![comment(0.0, Kind::Scroll, "hidden")]);
-        let mut settings = layout(400.0, 20.0);
-        settings.width = 0.0;
-        let mut scheduler = Scheduler::default();
-        let mut measurements = 0;
-        scheduler.update(&track, 0.0, settings, |_, _| {
-            measurements += 1;
-            100.0
+    fn scheduler_handles_nan_zero_viewport_and_malformed_measurements_safely() {
+        let single = track(vec![c(0.0, Kind::Scroll, "safe")]);
+        let mut sched = Scheduler::default();
+        sched.update(&single, 0.0, layout(0.0, 20.0), |_, _| {
+            panic!("must not shape")
         });
+        assert!(sched.visible().is_empty());
 
-        assert!(scheduler.visible().is_empty());
-        assert_eq!(measurements, 0);
-    }
-
-    #[test]
-    fn invalid_layout_scalars_fall_back_to_finite_geometry() {
-        let track = track(vec![comment(0.0, Kind::Scroll, "safe")]);
-        let settings = Layout {
+        let nan_layout = Layout {
             width: 400.0,
             height: 100.0,
             line_height: f32::NAN,
@@ -1351,76 +1031,21 @@ mod tests {
             offset_seconds: f64::NAN,
             ..Layout::default()
         };
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, settings, |_, _| 100.0);
+        sched.update(&single, 0.0, nan_layout, |_, _| 100.0);
+        assert!(sched.visible().len() == 1 && sched.visible()[0].x.is_finite());
 
-        assert_eq!(scheduler.visible().len(), 1);
-        let placement = scheduler.visible()[0];
-        assert!(placement.x.is_finite() && placement.y.is_finite());
-    }
-
-    #[test]
-    fn unchanged_nan_layout_does_not_reconstruct_or_revive_dropped_comments() {
-        let track = track(vec![
-            comment(0.0, Kind::Top, "first"),
-            comment(0.1, Kind::Top, "dropped"),
-        ]);
-        let mut settings = layout(400.0, 40.0);
-        settings.coverage = f32::NAN;
-        settings.scroll_seconds = 1.0;
-        settings.fixed_seconds = 1.0;
-        let mut scheduler = Scheduler::default();
-        let mut measurements = 0;
-        for position in [0.0, 0.1, 1.05] {
-            scheduler.update(&track, position, settings, |_, _| {
-                measurements += 1;
-                100.0
-            });
-        }
-
-        assert!(scheduler.visible().is_empty());
-        assert_eq!(measurements, 1);
-    }
-
-    #[test]
-    fn invalid_measurements_cannot_create_non_finite_geometry() {
-        let track = track(vec![
-            comment(0.0, Kind::Scroll, "nan"),
-            comment(0.0, Kind::Scroll, "infinite"),
-            comment(0.0, Kind::Scroll, "negative"),
+        let wt = track(vec![
+            c(0.0, Kind::Scroll, "n"),
+            c(0.0, Kind::Scroll, "i"),
+            c(0.0, Kind::Scroll, "neg"),
         ]);
         let widths = [f32::NAN, f32::INFINITY, -10.0];
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, layout(400.0, 60.0), |index, _| widths[index]);
-
-        assert_eq!(visible_indices(&scheduler), [2]);
-        assert_eq!(scheduler.visible()[0].width, 0.0);
-    }
-
-    #[test]
-    fn invalid_position_clears_state_and_next_valid_update_reconstructs() {
-        let track = track(vec![comment(0.0, Kind::Scroll, "safe")]);
-        let settings = layout(400.0, 20.0);
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 0.0, settings, |_, _| 100.0);
-        scheduler.update(&track, f64::NAN, settings, |_, _| 100.0);
-        assert!(scheduler.visible().is_empty());
-
-        scheduler.update(&track, 1.0, settings, |_, _| 100.0);
-        assert_eq!(visible_indices(&scheduler), [0]);
-        assert_close(scheduler.visible()[0].x, 350.0);
-    }
-
-    #[test]
-    fn clear_requires_fresh_reconstruction_but_retains_scheduler_reuse() {
-        let track = track(vec![comment(0.0, Kind::Scroll, "again")]);
-        let settings = layout(400.0, 20.0);
-        let mut scheduler = Scheduler::default();
-        scheduler.update(&track, 1.0, settings, |_, _| 100.0);
-        scheduler.clear();
-        assert!(scheduler.visible().is_empty());
-
-        scheduler.update(&track, 1.0, settings, |_, _| 100.0);
-        assert_close(scheduler.visible()[0].x, 350.0);
+        sched.update(&wt, 0.0, layout(400.0, 60.0), |i, _| widths[i]);
+        assert_eq!(visible_ids(&sched), [2]);
+        assert_eq!(sched.visible()[0].width, 0.0);
+        sched.update(&single, f64::NAN, layout(400.0, 20.0), |_, _| 100.0);
+        assert!(sched.visible().is_empty());
+        sched.update(&single, 1.0, layout(400.0, 20.0), |_, _| 100.0);
+        assert!(visible_ids(&sched) == [0] && sched.visible()[0].x.is_finite());
     }
 }

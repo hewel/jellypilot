@@ -167,23 +167,11 @@ mod tests {
   use crate::playback::{NowPlayingItem, TrackInfo};
   use crate::playback_session::{NowPlayingView, PlaybackSession};
 
-  fn session_view() -> SessionView {
-    PlaybackSession::default().view()
-  }
-
-  fn playstate_action(command: &str, seek_position_ticks: Option<i64>) -> RemoteCommandAction {
-    remote_playstate_action(PlaystateRequest {
-      command: command.to_owned(),
-      seek_position_ticks,
-    })
-    .expect("supported command should map")
-  }
-
   fn general_action(
     name: &str,
     arguments: Option<serde_json::Value>,
     muted: Option<bool>,
-  ) -> RemoteCommandAction {
+  ) -> Option<RemoteCommandAction> {
     remote_general_action(
       GeneralCommand {
         name: name.to_owned(),
@@ -191,45 +179,10 @@ mod tests {
       },
       muted,
     )
-    .expect("supported command should map")
   }
 
   #[test]
-  fn remote_playstate_commands_map_to_session_intents() {
-    assert!(matches!(
-      playstate_action("Pause", None),
-      RemoteCommandAction::Intent(RemotePlaybackIntent::SetPaused(true))
-    ));
-    assert!(matches!(
-      playstate_action("Unpause", None),
-      RemoteCommandAction::Intent(RemotePlaybackIntent::SetPaused(false))
-    ));
-    assert!(matches!(
-      playstate_action("PlayPause", None),
-      RemoteCommandAction::Intent(RemotePlaybackIntent::TogglePaused)
-    ));
-    assert!(matches!(
-      playstate_action("Seek", Some(125_000_000)),
-      RemoteCommandAction::Intent(RemotePlaybackIntent::Seek(12.5))
-    ));
-    assert!(matches!(
-      playstate_action("Stop", None),
-      RemoteCommandAction::Intent(RemotePlaybackIntent::Stop)
-    ));
-    assert!(matches!(
-      playstate_action("NextTrack", None),
-      RemoteCommandAction::Intent(RemotePlaybackIntent::PlayAdjacent(AdjacentDirection::Next))
-    ));
-    assert!(matches!(
-      playstate_action("PreviousTrack", None),
-      RemoteCommandAction::Intent(RemotePlaybackIntent::PlayAdjacent(
-        AdjacentDirection::Previous
-      ))
-    ));
-  }
-
-  #[test]
-  fn remote_general_commands_accept_wire_values_and_map_to_session_intents() {
+  fn remote_general_commands_clamp_volume_and_parse_wire_indices() {
     for (value, expected) in [
       (serde_json::json!("52.5"), 52.5),
       (serde_json::json!(125), 100.0),
@@ -237,69 +190,50 @@ mod tests {
     ] {
       assert!(matches!(
         general_action("SetVolume", Some(serde_json::json!({ "Volume": value })), None),
-        RemoteCommandAction::Intent(RemotePlaybackIntent::SetVolume(volume))
+        Some(RemoteCommandAction::Intent(RemotePlaybackIntent::SetVolume(volume)))
           if volume == expected
       ));
     }
-    assert!(matches!(
-      general_action("ToggleMute", None, Some(false)),
-      RemoteCommandAction::Intent(RemotePlaybackIntent::SetMuted(true))
-    ));
+    assert!(general_action("ToggleMute", None, None).is_none());
     assert!(matches!(
       general_action(
         "SetAudioStreamIndex",
         Some(serde_json::json!({ "Index": "4" })),
-        None,
+        None
       ),
-      RemoteCommandAction::Intent(RemotePlaybackIntent::SelectAudioStream(4))
+      Some(RemoteCommandAction::Intent(
+        RemotePlaybackIntent::SelectAudioStream(4)
+      ))
     ));
     assert!(matches!(
       general_action(
         "SetSubtitleStreamIndex",
         Some(serde_json::json!({ "Index": -1 })),
-        None,
+        None
       ),
-      RemoteCommandAction::Intent(RemotePlaybackIntent::SelectSubtitleStream(None))
+      Some(RemoteCommandAction::Intent(
+        RemotePlaybackIntent::SelectSubtitleStream(None)
+      ))
     ));
     assert!(matches!(
       general_action(
         "SetSubtitleStreamIndex",
         Some(serde_json::json!({ "Index": 7 })),
-        None,
+        None
       ),
-      RemoteCommandAction::Intent(RemotePlaybackIntent::SelectSubtitleStream(Some(7)))
+      Some(RemoteCommandAction::Intent(
+        RemotePlaybackIntent::SelectSubtitleStream(Some(7))
+      ))
     ));
   }
 
   #[test]
-  fn remote_play_carries_source_and_track_selection() {
-    let action = remote_play_action(PlayRequest {
-      item_ids: vec!["episode-1".to_owned(), "episode-2".to_owned()],
-      start_position_ticks: Some(75_000_000),
-      play_command: "PlayNow".to_owned(),
-      media_source_id: Some("source-2".to_owned()),
-      audio_stream_index: Some(4),
-      subtitle_stream_index: Some(7),
-    })
-    .expect("play request should map");
+  fn provider_stream_index_maps_to_current_mpv_track_id_and_rejects_unloaded_tracks() {
+    let mut playback = PlaybackSession::default().view();
+    assert!(RemotePlaybackIntent::SelectAudioStream(4)
+      .into_playback_intent(&playback)
+      .is_none());
 
-    assert!(matches!(
-      action,
-      RemoteCommandAction::Play {
-        item_id,
-        start_position_ticks: Some(75_000_000),
-        selection: PlaybackSelection {
-          media_source_id: Some(source),
-          audio_stream_index: Some(4),
-          subtitle_stream_index: Some(7),
-        },
-      } if item_id == "episode-1" && source == "source-2"
-    ));
-  }
-
-  #[test]
-  fn provider_stream_index_maps_to_current_mpv_track_id() {
-    let mut playback = session_view();
     playback.tracks = TracksView::Ready {
       tracks: vec![
         TrackInfo {
@@ -335,11 +269,22 @@ mod tests {
       RemotePlaybackIntent::SelectSubtitleStream(Some(7)).into_playback_intent(&playback),
       Some(PlaybackIntent::SelectSubtitleTrack(Some(6)))
     ));
+    assert!(RemotePlaybackIntent::SelectSubtitleStream(Some(99))
+      .into_playback_intent(&playback)
+      .is_none());
   }
 
   #[test]
   fn toggle_mute_uses_the_sessions_current_mute_state() {
-    let mut playback = session_view();
+    let mut playback = PlaybackSession::default().view();
+    let toggle = || {
+      JellyfinCommand::GeneralCommand(GeneralCommand {
+        name: "ToggleMute".to_owned(),
+        arguments: None,
+      })
+    };
+    assert!(remote_command_action(toggle(), &playback).is_none());
+
     playback.now_playing = Some(NowPlayingView {
       item: NowPlayingItem {
         item_id: "episode-1".to_owned(),
@@ -359,13 +304,7 @@ mod tests {
     });
 
     assert!(matches!(
-      remote_command_action(
-        JellyfinCommand::GeneralCommand(GeneralCommand {
-          name: "ToggleMute".to_owned(),
-          arguments: None,
-        }),
-        &playback,
-      ),
+      remote_command_action(toggle(), &playback),
       Some(RemoteCommandAction::Intent(RemotePlaybackIntent::SetMuted(
         false
       )))

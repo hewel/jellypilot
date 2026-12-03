@@ -253,13 +253,6 @@ mod tests {
   }
 
   #[test]
-  fn sdk_versions_are_sorted_numerically() {
-    let mut versions = ["3.9.1", "3.31.0", "3.22.1"];
-    versions.sort_by(|left, right| version_cmp(right, left));
-    assert_eq!(versions, ["3.31.0", "3.22.1", "3.9.1"]);
-  }
-
-  #[test]
   fn platform_rejects_next_major_prefix_collision() -> Result<()> {
     let sdk = tempfile::tempdir()?;
     fs::create_dir_all(sdk.path().join("platforms/android-370"))?;

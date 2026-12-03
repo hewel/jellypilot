@@ -126,38 +126,13 @@ mod tests {
     use super::*;
 
     fn item(id: &str, item_type: &str, series_id: Option<&str>) -> VideoLibraryItem {
-        VideoLibraryItem {
-            community_rating: None,
-            episode_count: None,
-            last_played_date: None,
-            premiere_date: None,
-            id: id.to_owned(),
-            name: "Pilot".to_owned(),
-            item_type: item_type.to_owned(),
-            production_year: None,
-            runtime_seconds: Some(2700.0),
-            played: false,
-            favorite: false,
-            artwork_image_id: None,
-            backdrop_image_id: None,
-            logo_image_id: None,
-            series_poster_image_id: None,
-            episode_thumb_image_id: None,
-            series_thumb_image_id: None,
-            series_backdrop_image_id: None,
-            season_poster_image_id: None,
-            season_number: Some(1),
-            episode_number: Some(1),
-            index_number_end: None,
-            series_id: series_id.map(str::to_owned),
-            series_name: Some("Shared display title".to_owned()),
-            end_year: None,
-            series_continuing: false,
-            unplayed_item_count: None,
-            resume_position_seconds: None,
-            played_percentage: None,
-            overview: None,
-        }
+        let mut item = crate::cards::test_video_item(id, "Pilot", item_type);
+        item.runtime_seconds = Some(2700.0);
+        item.season_number = Some(1);
+        item.episode_number = Some(1);
+        item.series_id = series_id.map(str::to_owned);
+        item.series_name = Some("Shared display title".to_owned());
+        item
     }
 
     fn resume(id: &str, series_id: Option<&str>) -> VideoLibraryItem {

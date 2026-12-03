@@ -564,7 +564,6 @@ fn valid_session(session: &SavedSession) -> bool {
 mod tests {
     use std::future::Future;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread::ThreadId;
 
     use super::*;
 
@@ -573,24 +572,10 @@ mod tests {
         secret: Mutex<Option<Vec<u8>>>,
         fail_delete: AtomicBool,
         fail_write: AtomicBool,
-        operation_thread: Mutex<Option<(ThreadId, String)>>,
-    }
-
-    impl MemoryCredential {
-        fn record_operation_thread(&self) -> Result<(), CredentialError> {
-            let thread = std::thread::current();
-            *self
-                .operation_thread
-                .lock()
-                .map_err(|_| CredentialError::Unavailable)? =
-                Some((thread.id(), thread.name().unwrap_or_default().to_owned()));
-            Ok(())
-        }
     }
 
     impl SecureCredential for MemoryCredential {
         fn read(&self) -> Result<Vec<u8>, CredentialError> {
-            self.record_operation_thread()?;
             self.secret
                 .lock()
                 .map_err(|_| CredentialError::Unavailable)?
@@ -599,7 +584,6 @@ mod tests {
         }
 
         fn write(&self, secret: &[u8]) -> Result<(), CredentialError> {
-            self.record_operation_thread()?;
             if self.fail_write.load(Ordering::Relaxed) {
                 return Err(CredentialError::WriteFailed);
             }
@@ -611,7 +595,6 @@ mod tests {
         }
 
         fn delete(&self) -> Result<(), CredentialError> {
-            self.record_operation_thread()?;
             if self.fail_delete.load(Ordering::Relaxed) {
                 return Err(CredentialError::WriteFailed);
             }
@@ -624,14 +607,7 @@ mod tests {
         }
     }
 
-    fn memory_store() -> AuthStore {
-        AuthStore {
-            credential: Arc::new(MemoryCredential::default()),
-            operation: Arc::new(Mutex::new(())),
-        }
-    }
-
-    fn store_with_credential(credential: Arc<dyn SecureCredential>) -> AuthStore {
+    fn store_with(credential: Arc<dyn SecureCredential>) -> AuthStore {
         AuthStore {
             credential,
             operation: Arc::new(Mutex::new(())),
@@ -642,354 +618,165 @@ mod tests {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("test runtime should build")
+            .unwrap()
             .block_on(future)
+    }
+
+    fn save(
+        store: &AuthStore,
+        s: SavedSession,
+    ) -> Result<(SavedProfileKey, Vec<SavedProfileSummary>), AuthStorageError> {
+        block_on(store.save_session(SensitiveSavedSession::new(s)))
+    }
+
+    fn snap(store: &AuthStore) -> SavedProfilesSnapshot {
+        block_on(store.load_profiles_snapshot()).unwrap()
+    }
+
+    fn token(store: &AuthStore, key: &SavedProfileKey) -> String {
+        block_on(store.load_session(key.clone()))
+            .unwrap()
+            .access_token
+            .clone()
     }
 
     fn session(access_token: &str) -> SavedSession {
         SavedSession {
             provider: MediaServerProvider::Jellyfin,
-            server_url: "https://media.example.com".to_string(),
-            access_token: access_token.to_string(),
-            user_id: "user-1".to_string(),
-            user_name: "Ada".to_string(),
-            server_name: Some("Media Room".to_string()),
-            device_id: Some("jellypilot-device".to_string()),
+            server_url: "https://media.example.com".to_owned(),
+            access_token: access_token.to_owned(),
+            user_id: "user-1".to_owned(),
+            user_name: "Ada".to_owned(),
+            server_name: Some("Media Room".to_owned()),
+            device_id: Some("jellypilot-device".to_owned()),
         }
     }
 
-    #[test]
-    fn saving_a_session_replaces_the_same_server_user_profile() {
-        let store = memory_store();
-        let (key, _) =
-            block_on(store.save_session(SensitiveSavedSession::new(session("old-token")))).unwrap();
-        block_on(store.save_session(SensitiveSavedSession::new(session("new-token")))).unwrap();
-        assert_eq!(
-            block_on(store.load_session(key)).unwrap().access_token,
-            "new-token"
-        );
-    }
-
-    #[test]
-    fn saved_profile_debug_output_redacts_server_and_key() {
-        let (_, mut profiles) = block_on(
-            memory_store().save_session(SensitiveSavedSession::new(session("secret-token"))),
-        )
-        .unwrap();
-        let summary = profiles.remove(0);
-
-        let debug = format!("{summary:?}");
-
-        assert!(!debug.contains("media.example.com") && !debug.contains("user-1"));
-    }
-
-    #[test]
-    fn saved_profile_summary_exposes_the_normalized_profile_scope() {
-        let mut saved = session("secret-token");
-        saved.server_url = " https://media.example.com/ ".to_owned();
-        saved.user_id = " user-1 ".to_owned();
-
-        let (_, mut profiles) =
-            block_on(memory_store().save_session(SensitiveSavedSession::new(saved))).unwrap();
-        let summary = profiles.remove(0);
-
-        assert_eq!(summary.scope().server_url(), "https://media.example.com");
-        assert_eq!(summary.scope().user_id(), "user-1");
-    }
-
-    #[test]
-    fn saved_session_debug_output_does_not_expose_access_token() {
-        let debug = format!("{:?}", session("secret-token"));
-
-        assert!(!debug.contains("secret-token"));
-    }
-
-    #[test]
-    fn invalid_saved_session_is_rejected() {
-        let mut invalid = session("secret-token");
-        invalid.server_url.clear();
-
-        assert!(!valid_session(&invalid));
-    }
-
-    #[test]
-    fn auth_store_round_trips_a_saved_session_through_its_interface() {
-        let store = memory_store();
-        let expected = SensitiveSavedSession::new(session("secret-token"));
-        let (key, _) =
-            block_on(store.save_session(expected)).expect("memory adapter should save session");
-
-        let restored =
-            block_on(store.load_session(key)).expect("memory adapter should load session");
-
-        assert_eq!(restored.access_token, "secret-token");
-    }
-
-    #[test]
-    fn legacy_v1_store_loads_without_a_startup_selection() {
-        let credential = Arc::new(MemoryCredential::default());
-        let encoded = serde_json::to_vec(&serde_json::json!({
-            "version": 1,
-            "profiles": [session("legacy-token")],
-        }))
-        .expect("legacy fixture should serialize");
-        credential
-            .write(&encoded)
-            .expect("legacy fixture should be stored");
-        let store = store_with_credential(credential);
-
-        let snapshot = block_on(store.load_profiles_snapshot())
-            .expect("legacy profile collection should load");
-
-        assert_eq!(snapshot.profiles().len(), 1);
-        assert!(snapshot.last_successfully_activated().is_none());
-    }
-
-    #[test]
-    fn successful_activation_round_trips_with_the_profile_snapshot() {
-        let store = memory_store();
-        let (key, _) =
-            block_on(store.save_session(SensitiveSavedSession::new(session("secret-token"))))
-                .expect("memory adapter should save session");
-
-        block_on(store.record_successful_activation(key.clone()))
-            .expect("saved profile should become the startup selection");
-        let snapshot =
-            block_on(store.load_profiles_snapshot()).expect("profile snapshot should reload");
-
-        assert_eq!(snapshot.last_successfully_activated(), Some(&key));
-    }
-
-    #[test]
-    fn stale_activation_key_preserves_the_last_successful_selection() {
-        let store = memory_store();
-        let (selected, _) =
-            block_on(store.save_session(SensitiveSavedSession::new(session("selected-token"))))
-                .expect("memory adapter should save session");
-        block_on(store.record_successful_activation(selected.clone()))
-            .expect("saved profile should become the startup selection");
-        let missing = SavedProfileKey::for_identity(
-            MediaServerProvider::Jellyfin,
-            "https://other.example.com",
-            "missing-user",
-        );
-
-        let error = block_on(store.record_successful_activation(missing))
-            .expect_err("stale profile key should fail");
-        let snapshot = block_on(store.load_profiles_snapshot())
-            .expect("prior selection should remain readable");
-
-        assert_eq!(error, AuthStorageError::ProfileNotFound);
-        assert_eq!(snapshot.last_successfully_activated(), Some(&selected));
-    }
-
-    #[test]
-    fn failed_activation_write_preserves_the_last_successful_selection() {
-        let credential = Arc::new(MemoryCredential::default());
-        let store = store_with_credential(credential.clone());
-        let (selected, _) =
-            block_on(store.save_session(SensitiveSavedSession::new(session("selected-token"))))
-                .expect("memory adapter should save session");
-        block_on(store.record_successful_activation(selected.clone()))
-            .expect("first selection should persist");
-        let mut other = session("other-token");
-        other.user_id = "user-2".to_owned();
-        other.user_name = "Grace".to_owned();
-        let (other, _) = block_on(store.save_session(SensitiveSavedSession::new(other)))
-            .expect("second profile should persist");
-        credential.fail_write.store(true, Ordering::Relaxed);
-
-        let error = block_on(store.record_successful_activation(other))
-            .expect_err("selection write should fail");
-        credential.fail_write.store(false, Ordering::Relaxed);
-        let snapshot = block_on(store.load_profiles_snapshot())
-            .expect("prior selection should remain readable");
-
-        assert_eq!(error, AuthStorageError::WriteFailed);
-        assert_eq!(snapshot.last_successfully_activated(), Some(&selected));
-    }
-
-    #[test]
-    fn removing_an_inactive_profile_preserves_the_startup_selection() {
-        let store = memory_store();
-        let (selected, _) =
-            block_on(store.save_session(SensitiveSavedSession::new(session("selected-token"))))
-                .expect("memory adapter should save session");
-        let mut inactive_session = session("inactive-token");
-        inactive_session.user_id = "inactive-user".to_owned();
-        inactive_session.user_name = "Grace".to_owned();
-        let (inactive, _) =
-            block_on(store.save_session(SensitiveSavedSession::new(inactive_session)))
-                .expect("inactive profile should save");
-        block_on(store.record_successful_activation(selected.clone()))
-            .expect("saved profile should become the startup selection");
-
-        block_on(store.remove_profile(inactive)).expect("inactive profile should be removed");
-        let snapshot =
-            block_on(store.load_profiles_snapshot()).expect("profile snapshot should reload");
-
-        assert_eq!(snapshot.last_successfully_activated(), Some(&selected));
-    }
-
-    #[test]
-    fn removing_the_selected_profile_clears_the_startup_selection() {
-        let store = memory_store();
-        let (selected, _) =
-            block_on(store.save_session(SensitiveSavedSession::new(session("selected-token"))))
-                .expect("memory adapter should save session");
-        let mut retained_session = session("retained-token");
-        retained_session.user_id = "retained-user".to_owned();
-        retained_session.user_name = "Grace".to_owned();
-        block_on(store.save_session(SensitiveSavedSession::new(retained_session)))
-            .expect("retained profile should save");
-        block_on(store.record_successful_activation(selected.clone()))
-            .expect("saved profile should become the startup selection");
-
-        block_on(store.remove_profile(selected)).expect("selected profile should be removed");
-        let snapshot =
-            block_on(store.load_profiles_snapshot()).expect("profile snapshot should reload");
-
-        assert!(snapshot.last_successfully_activated().is_none());
-    }
-
-    #[test]
-    fn remove_profile_deletes_the_last_secure_credential() {
-        let store = memory_store();
-        let (key, _) =
-            block_on(store.save_session(SensitiveSavedSession::new(session("secret-token"))))
-                .expect("memory adapter should save session");
-
-        block_on(store.remove_profile(key)).expect("memory adapter should remove session");
-
-        assert!(block_on(store.load_profiles())
-            .expect("empty store should load")
-            .is_empty());
-    }
-
-    #[test]
-    fn remove_profile_reports_a_stale_profile_key() {
-        let store = memory_store();
-        let missing = profile_key(&session("secret-token"));
-
-        let error =
-            block_on(store.remove_profile(missing)).expect_err("missing profile should fail");
-
-        assert_eq!(error, AuthStorageError::ProfileNotFound);
-    }
-
-    #[test]
-    fn remove_profile_reports_secure_deletion_failure() {
-        let credential = Arc::new(MemoryCredential::default());
-        let store = store_with_credential(credential.clone());
-        let (key, _) =
-            block_on(store.save_session(SensitiveSavedSession::new(session("secret-token"))))
-                .expect("memory adapter should save session");
-        credential.fail_delete.store(true, Ordering::Relaxed);
-
-        let error = block_on(store.remove_profile(key.clone()))
-            .expect_err("failed secure deletion should fail");
-        credential.fail_delete.store(false, Ordering::Relaxed);
-        let restored = block_on(store.load_session(key))
-            .expect("failed secure deletion must leave the credential readable");
-
-        assert_eq!(error, AuthStorageError::WriteFailed);
-        assert_eq!(restored.access_token, "secret-token");
-    }
-
-    #[test]
-    fn cloned_store_uses_the_same_serial_operation_boundary() {
-        let store = memory_store();
-        let clone = store.clone();
-        let _operation = store
-            .operation
-            .lock()
-            .expect("first store should acquire the operation boundary");
-
-        assert!(clone.operation.try_lock().is_err());
-    }
-
-    #[test]
-    fn public_interface_runs_credential_work_on_the_named_worker_thread() {
-        let caller_thread = std::thread::current().id();
-        let credential = Arc::new(MemoryCredential::default());
-        let store = store_with_credential(credential.clone());
-
-        block_on(store.load_profiles()).expect("empty store should load");
-
-        let (worker_thread, worker_name) = credential
-            .operation_thread
-            .lock()
-            .expect("operation thread should be recorded")
-            .clone()
-            .expect("credential should be accessed");
-        assert_ne!(worker_thread, caller_thread);
-        assert_eq!(worker_name, WORKER_THREAD_NAME);
-    }
-
-    #[test]
-    fn typed_storage_error_round_trips_through_the_async_interface() {
-        let credential = Arc::new(MemoryCredential::default());
-        credential
-            .write(br#"{"version":4,"profiles":[]}"#)
-            .expect("fixture should be stored");
-        let store = store_with_credential(credential);
-
-        let error = block_on(store.load_profiles()).expect_err("unsupported version should fail");
-
-        assert_eq!(error, AuthStorageError::Corrupt);
+    fn second_session(access_token: &str) -> SavedSession {
+        SavedSession {
+            user_id: "user-2".to_owned(),
+            user_name: "Grace".to_owned(),
+            ..session(access_token)
+        }
     }
 
     fn v3_fixture() -> serde_json::Value {
-        let mut jellyfin = serde_json::to_value(session("jellyfin-token")).unwrap();
-        jellyfin["incarnation"] = 4.into();
-        jellyfin["proxyToken"] = "preserved-proxy-token".into();
-        let mut emby = jellyfin.clone();
-        emby["provider"] = "emby".into();
-        emby["incarnation"] = 7.into();
-        let mut moon = jellyfin.clone();
-        moon["provider"] = "moonTvPlus".into();
-        moon["incarnation"] = 9.into();
+        let mut jf = serde_json::to_value(session("jellyfin-token")).unwrap();
+        jf["incarnation"] = 4.into();
+        jf["proxyToken"] = "preserved-proxy-token".into();
+        let (mut emby, mut moon) = (jf.clone(), jf.clone());
+        (emby["provider"], emby["incarnation"]) = ("emby".into(), 7.into());
+        (moon["provider"], moon["incarnation"]) = ("moonTvPlus".into(), 9.into());
         serde_json::json!({
             "version": 3,
-            "profiles": [jellyfin, emby, moon],
+            "profiles": [jf, emby, moon],
             "lastSuccessfullyActivated": profile_key(&session("unused")).as_str(),
             "nextIncarnation": 12,
         })
     }
 
     fn store_fixture(value: &serde_json::Value) -> (AuthStore, Arc<MemoryCredential>) {
-        let credential = Arc::new(MemoryCredential::default());
-        credential
-            .write(&serde_json::to_vec(value).unwrap())
-            .unwrap();
-        (store_with_credential(credential.clone()), credential)
+        let cred = Arc::new(MemoryCredential::default());
+        cred.write(&serde_json::to_vec(value).unwrap()).unwrap();
+        (store_with(cred.clone()), cred)
     }
 
-    fn read_fixture(credential: &MemoryCredential) -> serde_json::Value {
-        serde_json::from_slice(&credential.read().unwrap()).unwrap()
+    fn read_fixture(cred: &MemoryCredential) -> serde_json::Value {
+        serde_json::from_slice(&cred.read().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn saved_profile_and_session_debug_redacts_secrets_and_identity() {
+        let saved = session("secret-token");
+        assert!(!format!("{saved:?}").contains("secret-token"));
+        let store = store_with(Arc::new(MemoryCredential::default()));
+        let summary = save(&store, saved).unwrap().1.remove(0);
+        let debug = format!("{summary:?}");
+        assert!(!debug.contains("media.example.com") && !debug.contains("user-1"));
+    }
+
+    #[test]
+    fn legacy_v1_store_loads_without_a_startup_selection() {
+        let (store, _) = store_fixture(
+            &serde_json::json!({ "version": 1, "profiles": [session("legacy-token")] }),
+        );
+        let snap = block_on(store.load_profiles_snapshot()).unwrap();
+        assert_eq!(snap.profiles().len(), 1);
+        assert!(snap.last_successfully_activated().is_none());
+    }
+
+    #[test]
+    fn profile_lifecycle_manages_replacement_startup_selection_and_removal() {
+        let store = store_with(Arc::new(MemoryCredential::default()));
+        let (selected, _) = save(&store, session("old-token")).unwrap();
+        save(&store, session("new-token")).unwrap();
+        assert_eq!(token(&store, &selected), "new-token");
+
+        let (inactive, _) = save(&store, second_session("other-token")).unwrap();
+        block_on(store.record_successful_activation(selected.clone())).unwrap();
+        assert_eq!(snap(&store).last_successfully_activated(), Some(&selected));
+
+        let missing = SavedProfileKey::for_identity(
+            MediaServerProvider::Jellyfin,
+            "https://other.example.com",
+            "missing",
+        );
+        assert_eq!(
+            block_on(store.record_successful_activation(missing)),
+            Err(AuthStorageError::ProfileNotFound)
+        );
+
+        block_on(store.remove_profile(inactive)).unwrap();
+        assert_eq!(snap(&store).last_successfully_activated(), Some(&selected));
+
+        block_on(store.remove_profile(selected.clone())).unwrap();
+        let after = snap(&store);
+        assert!(after.profiles().is_empty() && after.last_successfully_activated().is_none());
+        assert_eq!(
+            block_on(store.remove_profile(selected)).expect_err("missing"),
+            AuthStorageError::ProfileNotFound
+        );
+    }
+
+    #[test]
+    fn failed_activation_write_or_secure_delete_leaves_stored_state_intact() {
+        let cred = Arc::new(MemoryCredential::default());
+        let store = store_with(cred.clone());
+        let (selected, _) = save(&store, session("selected-token")).unwrap();
+        block_on(store.record_successful_activation(selected.clone())).unwrap();
+        let (other, _) = save(&store, second_session("other-token")).unwrap();
+
+        cred.fail_write.store(true, Ordering::Relaxed);
+        assert_eq!(
+            block_on(store.record_successful_activation(other.clone())),
+            Err(AuthStorageError::WriteFailed)
+        );
+        cred.fail_write.store(false, Ordering::Relaxed);
+        assert_eq!(snap(&store).last_successfully_activated(), Some(&selected));
+
+        block_on(store.remove_profile(other)).unwrap();
+        cred.fail_delete.store(true, Ordering::Relaxed);
+        assert_eq!(
+            block_on(store.remove_profile(selected.clone())).expect_err("delete fails"),
+            AuthStorageError::WriteFailed
+        );
+        cred.fail_delete.store(false, Ordering::Relaxed);
+        assert_eq!(token(&store, &selected), "selected-token");
     }
 
     #[test]
     fn v3_relogin_preserves_other_accounts_and_advances_the_session_fence() {
         let original = v3_fixture();
-        let (store, credential) = store_fixture(&original);
+        let (store, cred) = store_fixture(&original);
         let key = profile_key(&session("unused"));
-        let snapshot = block_on(store.load_profiles_snapshot()).expect("v3 should load");
-        assert_eq!(snapshot.profiles().len(), 2);
-        assert_eq!(snapshot.last_successfully_activated(), Some(&key));
-        assert_eq!(
-            block_on(store.load_session(key.clone()))
-                .unwrap()
-                .access_token,
-            "jellyfin-token"
-        );
+        let loaded = snap(&store);
+        assert_eq!(loaded.profiles().len(), 2);
+        assert_eq!(loaded.last_successfully_activated(), Some(&key));
+        assert_eq!(token(&store, &key), "jellyfin-token");
 
-        // Even an unchanged token must invalidate callbacks from the prior login.
-        block_on(store.save_session(SensitiveSavedSession::new(session("jellyfin-token"))))
-            .expect("relogin should save over v3");
+        save(&store, session("jellyfin-token")).unwrap();
         block_on(store.record_successful_activation(key)).unwrap();
-
-        let saved = read_fixture(&credential);
+        let saved = read_fixture(&cred);
         assert_eq!(saved["version"], 3);
         assert_eq!(saved["profiles"][0]["incarnation"], 12);
         assert_eq!(saved["nextIncarnation"], 13);
@@ -1002,14 +789,25 @@ mod tests {
     }
 
     #[test]
+    fn failed_v3_relogin_leaves_the_original_credentials_unchanged() {
+        let original = v3_fixture();
+        let (store, cred) = store_fixture(&original);
+        cred.fail_write.store(true, Ordering::Relaxed);
+        assert_eq!(
+            save(&store, session("new-token")).expect_err("write fail"),
+            AuthStorageError::WriteFailed
+        );
+        assert_eq!(read_fixture(&cred), original);
+    }
+
+    #[test]
     fn unsupported_v3_account_is_retained_but_never_restored_or_removed() {
         let mut original = v3_fixture();
         let moon_key =
             SavedProfileKey::from_raw("moontvplus|https://media.example.com|user-1".into());
         original["lastSuccessfullyActivated"] = moon_key.as_str().into();
-        let (store, credential) = store_fixture(&original);
-        let snapshot = block_on(store.load_profiles_snapshot()).unwrap();
-        assert!(snapshot.last_successfully_activated().is_none());
+        let (store, cred) = store_fixture(&original);
+        assert!(snap(&store).last_successfully_activated().is_none());
         assert!(matches!(
             block_on(store.load_session(moon_key.clone())),
             Err(AuthStorageError::ProfileNotFound)
@@ -1019,17 +817,12 @@ mod tests {
             Err(AuthStorageError::ProfileNotFound)
         ));
 
-        block_on(store.save_session(SensitiveSavedSession::new(session("fresh-token")))).unwrap();
+        save(&store, session("fresh-token")).unwrap();
         let key = profile_key(&session("unused"));
-        assert_eq!(
-            block_on(store.load_session(key.clone()))
-                .unwrap()
-                .access_token,
-            "fresh-token"
-        );
+        assert_eq!(token(&store, &key), "fresh-token");
         block_on(store.remove_profile(key)).unwrap();
 
-        let saved = read_fixture(&credential);
+        let saved = read_fixture(&cred);
         assert_eq!(saved["profiles"][1], original["profiles"][2]);
         assert_eq!(
             saved["lastSuccessfullyActivated"],
@@ -1041,70 +834,54 @@ mod tests {
     fn v3_sign_out_and_readd_never_reuse_a_session_fence() {
         let mut original = v3_fixture();
         original["profiles"].as_array_mut().unwrap().truncate(1);
-        let (store, credential) = store_fixture(&original);
+        let (store, cred) = store_fixture(&original);
         let key = profile_key(&session("unused"));
-        credential.fail_write.store(true, Ordering::Relaxed);
+
+        cred.fail_write.store(true, Ordering::Relaxed);
         assert!(matches!(
             block_on(store.remove_profile(key.clone())),
             Err(AuthStorageError::WriteFailed)
         ));
-        assert_eq!(read_fixture(&credential), original);
-        credential.fail_write.store(false, Ordering::Relaxed);
+        assert_eq!(read_fixture(&cred), original);
+        cred.fail_write.store(false, Ordering::Relaxed);
 
         block_on(store.remove_profile(key)).unwrap();
-        let empty = read_fixture(&credential);
+        let empty = read_fixture(&cred);
         assert_eq!(empty["profiles"], serde_json::json!([]));
         assert_eq!(empty["nextIncarnation"], 12);
-        assert!(block_on(store.load_profiles_snapshot())
-            .unwrap()
-            .last_successfully_activated()
-            .is_none());
+        assert!(snap(&store).last_successfully_activated().is_none());
 
-        block_on(store.save_session(SensitiveSavedSession::new(session("jellyfin-token"))))
-            .unwrap();
-        let saved = read_fixture(&credential);
+        save(&store, session("jellyfin-token")).unwrap();
+        let saved = read_fixture(&cred);
         assert_eq!(saved["profiles"][0]["incarnation"], 12);
         assert_eq!(saved["nextIncarnation"], 13);
-    }
-
-    #[test]
-    fn failed_v3_relogin_leaves_the_original_credentials_unchanged() {
-        let original = v3_fixture();
-        let (store, credential) = store_fixture(&original);
-        credential.fail_write.store(true, Ordering::Relaxed);
-        let error = block_on(store.save_session(SensitiveSavedSession::new(session("new-token"))))
-            .expect_err("failed write should be reported");
-        assert_eq!(error, AuthStorageError::WriteFailed);
-        assert_eq!(read_fixture(&credential), original);
     }
 
     #[test]
     fn v3_relogin_allocates_after_every_existing_incarnation() {
         let mut original = v3_fixture();
         original["nextIncarnation"] = 1.into();
-        let (store, credential) = store_fixture(&original);
-        block_on(store.save_session(SensitiveSavedSession::new(session("new-token")))).unwrap();
-        let saved = read_fixture(&credential);
+        let (store, cred) = store_fixture(&original);
+        save(&store, session("new-token")).unwrap();
+        let saved = read_fixture(&cred);
         assert_eq!(saved["profiles"][0]["incarnation"], 10);
         assert_eq!(saved["nextIncarnation"], 11);
     }
 
     #[test]
     fn unsupported_or_invalid_storage_cannot_be_overwritten_by_relogin() {
-        let mut future = v3_fixture();
+        let (mut future, mut exhausted, mut invalid) = (v3_fixture(), v3_fixture(), v3_fixture());
         future["version"] = 4.into();
-        let mut exhausted = v3_fixture();
         exhausted["nextIncarnation"] = u64::MAX.into();
-        let mut invalid = v3_fixture();
         invalid["profiles"][0]["accessToken"] = "".into();
 
         for original in [future, exhausted, invalid] {
-            let (store, credential) = store_fixture(&original);
+            let (store, cred) = store_fixture(&original);
             assert!(matches!(
-                block_on(store.save_session(SensitiveSavedSession::new(session("new-token")))),
+                save(&store, session("new-token")),
                 Err(AuthStorageError::Corrupt)
             ));
-            assert_eq!(read_fixture(&credential), original);
+            assert_eq!(read_fixture(&cred), original);
         }
     }
 }

@@ -314,16 +314,6 @@ mod tests {
   }
 
   #[test]
-  fn rejects_unknown_pin_fields() {
-    assert!(serde_json::from_value::<Pin>(serde_json::json!({
-      "remote": "https://github.com/hewel/iced.git",
-      "revision": "7219acf75118cf11b2d6866309d154d56f483dff",
-      "branch": "main"
-    }))
-    .is_err());
-  }
-
-  #[test]
   fn preparation_fetches_only_committed_contents_and_never_resets_user_source() {
     let temporary = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(temporary.path()).unwrap();

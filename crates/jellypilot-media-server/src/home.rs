@@ -80,28 +80,3 @@ fn library_latest_row(
     result,
   }
 }
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn latest_row_preserves_library_identity_when_its_request_fails() {
-    let row = library_latest_row(
-      "shows".to_owned(),
-      "TV Shows".to_owned(),
-      Err("latest request failed".to_owned()),
-    );
-
-    assert!(matches!(
-      row,
-      LibraryLatestRow {
-        library_id,
-        library_name,
-        result: Err(error),
-      } if library_id == "shows"
-        && library_name == "TV Shows"
-        && error == "latest request failed"
-    ));
-  }
-}

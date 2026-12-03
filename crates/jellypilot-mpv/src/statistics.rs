@@ -822,56 +822,44 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn sample_requires_a_readable_playing_identity() {
-    let (reader, peer) = spawn_peer(populated_properties(), VecDeque::new()).await;
+  async fn queries_reject_media_replaced_mid_read() {
+    let mut properties = populated_properties();
+    properties.insert(
+      "chapter-list".to_owned(),
+      serde_json::json!([{"time": 10.0, "title": "Old item"}]),
+    );
+    let playlist = VecDeque::from([
+      playing_playlist(42),
+      playing_playlist(43),
+      playing_playlist(43),
+      playing_playlist(44),
+      playing_playlist(44),
+      playing_playlist(45),
+      playing_playlist(45),
+      playing_playlist(46),
+    ]);
+    let (reader, peer) = spawn_peer(properties, playlist).await;
+
+    assert!(matches!(reader.sample().await, Err(MpvError::MediaChanged)));
     assert!(matches!(
-      reader.sample().await,
-      Err(MpvError::CommandFailed)
+      reader.buffered_ranges().await,
+      Err(MpvError::MediaChanged)
     ));
-    drop(reader);
-    peer.await.unwrap();
-  }
-
-  #[tokio::test]
-  async fn sample_rejects_media_replaced_mid_sample() {
-    let (reader, peer) = spawn_peer(
-      populated_properties(),
-      VecDeque::from([playing_playlist(42), playing_playlist(43)]),
-    )
-    .await;
-
-    let result = reader.sample().await;
-
-    assert!(
-      matches!(result, Err(MpvError::MediaChanged)),
-      "expected MediaChanged, got {result:?}"
-    );
+    assert!(matches!(
+      reader.controls().await,
+      Err(MpvError::MediaChanged)
+    ));
+    assert!(matches!(
+      reader.chapters().await,
+      Err(MpvError::MediaChanged)
+    ));
 
     drop(reader);
     peer.await.expect("peer task should finish");
   }
 
   #[tokio::test]
-  async fn buffered_ranges_rejects_media_replaced_mid_query() {
-    let (reader, peer) = spawn_peer(
-      populated_properties(),
-      VecDeque::from([playing_playlist(42), playing_playlist(43)]),
-    )
-    .await;
-
-    let result = reader.buffered_ranges().await;
-
-    assert!(
-      matches!(result, Err(MpvError::MediaChanged)),
-      "expected MediaChanged, got {result:?}"
-    );
-
-    drop(reader);
-    peer.await.expect("peer task should finish");
-  }
-
-  #[tokio::test]
-  async fn controls_preserve_cache_only_seekability_and_discontinuous_ranges() {
+  async fn controls_preserve_capabilities_and_leave_malformed_values_unknown() {
     let mut properties = populated_properties();
     properties.extend([
       ("speed".to_owned(), serde_json::json!(1.5)),
@@ -893,10 +881,7 @@ mod tests {
     );
     drop(reader);
     peer.await.expect("peer task should finish");
-  }
 
-  #[tokio::test]
-  async fn controls_leave_malformed_or_unavailable_capabilities_unknown() {
     let (reader, peer) = spawn_peer(
       HashMap::from([
         ("speed".to_owned(), serde_json::json!(-1.0)),
@@ -913,21 +898,6 @@ mod tests {
         ..PlaybackControls::default()
       }
     );
-    drop(reader);
-    peer.await.expect("peer task should finish");
-  }
-
-  #[tokio::test]
-  async fn controls_reject_media_replaced_mid_query() {
-    let (reader, peer) = spawn_peer(
-      populated_properties(),
-      VecDeque::from([playing_playlist(42), playing_playlist(43)]),
-    )
-    .await;
-    assert!(matches!(
-      reader.controls().await,
-      Err(MpvError::MediaChanged)
-    ));
     drop(reader);
     peer.await.expect("peer task should finish");
   }
@@ -977,26 +947,15 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn chapters_reject_media_replaced_during_query() {
-    let (reader, peer) = spawn_peer(
-      HashMap::from([(
-        "chapter-list".to_owned(),
-        serde_json::json!([{"time": 10.0, "title": "Old item"}]),
-      )]),
-      VecDeque::from([playing_playlist(42), playing_playlist(43)]),
-    )
-    .await;
-
+  async fn sample_requires_identity_and_surfaces_transport_failure() {
+    let (reader, peer) = spawn_peer(populated_properties(), VecDeque::new()).await;
     assert!(matches!(
-      reader.chapters().await,
-      Err(MpvError::MediaChanged)
+      reader.sample().await,
+      Err(MpvError::CommandFailed)
     ));
     drop(reader);
-    peer.await.expect("peer task should finish");
-  }
+    peer.await.unwrap();
 
-  #[tokio::test]
-  async fn sample_surfaces_transport_failure() {
     let (client_stream, peer_stream) = duplex(1024);
     let (reader, writer) = tokio::io::split(client_stream);
     let client = MpvClient::from_io_for_test(reader, writer)
@@ -1006,7 +965,6 @@ mod tests {
     let reader = StatisticsReader::new(client);
 
     let result = reader.sample().await;
-
     assert!(
       matches!(
         result,

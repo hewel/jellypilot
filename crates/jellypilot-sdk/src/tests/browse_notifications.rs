@@ -101,128 +101,25 @@ fn inline_snapshot_after_setup(
 }
 
 #[test]
-fn browse_notification_allows_inline_snapshot_reentry() {
-    let (before, snapshot) = inline_snapshot_after(|_, session| {
-        session.suspend().expect("notify inline reader");
+fn active_notifications_allow_inline_snapshot_reentry() {
+    let (before, snap) = inline_snapshot_after(|_, s| s.suspend().unwrap());
+    assert_eq!(snap.unwrap().revision, before + 1);
+
+    let (before, snap) = inline_snapshot_after(|_, s| {
+        s.set_preferences(super::BrowsePreferences {
+            sort: jellypilot_media_server::VideoLibrarySort::ReleaseDate,
+            ..Default::default()
+        })
+        .unwrap();
     });
-    let snapshot = snapshot.expect("inline snapshot remains active");
-    assert_eq!(snapshot.revision, before + 1);
-}
-
-#[test]
-fn cancelling_scope_operations_allows_inline_cancelled_snapshot() {
-    let error = inline_snapshot_after(|sdk, _| sdk.cancel_scope_operations())
-        .1
-        .expect_err("cancelled browser rejects snapshots");
-    assert_eq!(error, SdkError::Cancelled);
-}
-
-#[test]
-fn disconnect_allows_inline_stale_snapshot() {
-    let error = inline_snapshot_after(|sdk, _| {
-        sdk.inner
-            .handle
-            .block_on(sdk.disconnect())
-            .expect("disconnect active scope");
-    })
-    .1
-    .expect_err("ended scope rejects snapshots");
-    assert_eq!(error, SdkError::Stale);
-}
-
-#[test]
-fn profile_replacement_allows_inline_stale_snapshot() {
-    let error = inline_snapshot_after(|sdk, _| {
-        sdk.adopt_test_session(test_session("grace", "https://media.example.test"));
-    })
-    .1
-    .expect_err("replaced scope rejects snapshots");
-    assert_eq!(error, SdkError::Stale);
-}
-
-#[test]
-fn sdk_close_allows_inline_closed_snapshot() {
-    let error = inline_snapshot_after(|sdk, _| sdk.close())
-        .1
-        .expect_err("closed SDK rejects snapshots");
-    assert_eq!(error, SdkError::Closed);
-}
-
-#[test]
-fn activation_allows_inline_stale_snapshot() {
-    let error = inline_snapshot_after(|sdk, _| {
-        let client = Arc::new(jellypilot_media_server::JellyfinClient::with_storage_dir(
-            sdk.inner.config.storage_dir.clone(),
-        ));
-        client
-            .login()
-            .adopt_validated_session(&test_session("grace", "https://media.example.test"));
-        let candidate =
-            jellypilot_auth::login::ValidatedProfileCandidate::from_authenticated_client(client)
-                .unwrap_or_else(|_| panic!("fixture session is authenticated"));
-        sdk.inner
-            .handle
-            .block_on(sdk.activate_candidate(ProfileCandidate::new(candidate), false))
-            .expect("activate replacement profile");
-    })
-    .1
-    .expect_err("replaced scope rejects snapshots");
-    assert_eq!(error, SdkError::Stale);
-}
-
-#[test]
-fn failure_notification_allows_inline_error_snapshot() {
-    let expected = SdkError::Request("fixture failure".to_owned());
-    let failure = expected.clone();
-    let error = inline_snapshot_after(move |_, session| session.fail(failure))
-        .1
-        .expect_err("failure remains visible in reentrant snapshot");
-    assert_eq!(error, expected);
-}
-
-#[test]
-fn delayed_notifications_do_not_repeat_an_already_consumed_snapshot() {
-    let (sdk, _dir) = test_sdk();
-    sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
-    let session = idle_session(&sdk);
-    let before = session.snapshot().expect("initial snapshot").revision;
-    session.suspend().expect("commit before subscriber exists");
-    let mut context = Context::from_waker(Waker::noop());
-    let mut first = Box::pin(session.next_snapshot(before));
-    let std::task::Poll::Ready(Ok(snapshot)) = first.as_mut().poll(&mut context) else {
-        panic!("committed change must not require another notification");
-    };
-    drop(first);
-    let mut pending = Box::pin(session.next_snapshot(snapshot.revision));
-    assert!(pending.as_mut().poll(&mut context).is_pending());
-    // An older writer can publish after this latest snapshot was consumed.
-    session.changed.send_replace(());
-    assert!(pending.as_mut().poll(&mut context).is_pending());
-    session.resume().expect("subsequent change");
-    assert!(pending.as_mut().poll(&mut context).is_ready());
-}
-
-#[test]
-fn query_notification_releases_sdk_and_session_locks_before_inline_snapshot() {
-    let (before, snapshot) = inline_snapshot_after(|_, session| {
-        session
-            .set_preferences(super::BrowsePreferences {
-                sort: jellypilot_media_server::VideoLibrarySort::ReleaseDate,
-                ..Default::default()
-            })
-            .expect("publish complete preferences");
-    });
-    let snapshot = snapshot.expect("query projection remains active");
-    assert_eq!(snapshot.revision, before + 1);
+    let snap = snap.unwrap();
+    assert_eq!(snap.revision, before + 1);
     assert_eq!(
-        snapshot.preferences.sort,
+        snap.preferences.sort,
         jellypilot_media_server::VideoLibrarySort::ReleaseDate
     );
-}
 
-#[test]
-fn saved_store_reconciliation_releases_locks_before_inline_snapshot() {
-    let (before, snapshot) = inline_snapshot_after_setup(
+    let (before, snap) = inline_snapshot_after_setup(
         |sdk, session| {
             let filter = sdk
                 .inner
@@ -253,9 +150,90 @@ fn saved_store_reconciliation_releases_locks_before_inline_snapshot() {
                 .unwrap();
         },
     );
-    let snapshot = snapshot.expect("saved store projection is reentrant");
-    assert_eq!(snapshot.revision, before + 1);
-    assert_eq!(snapshot.saved.unwrap().filter.name, "Renamed");
+    let snap = snap.unwrap();
+    assert_eq!(snap.revision, before + 1);
+    assert_eq!(snap.saved.unwrap().filter.name, "Renamed");
+}
+
+#[test]
+fn terminal_and_failure_notifications_allow_inline_error_snapshot_reentry() {
+    type Op = Box<dyn FnOnce(&Sdk, &Arc<BrowseSession>) + Send>;
+    let cases: Vec<(&str, SdkError, Op)> = vec![
+        (
+            "cancel",
+            SdkError::Cancelled,
+            Box::new(|sdk, _| sdk.cancel_scope_operations()),
+        ),
+        (
+            "disconnect",
+            SdkError::Stale,
+            Box::new(|sdk, _| sdk.inner.handle.block_on(sdk.disconnect()).unwrap()),
+        ),
+        (
+            "replace",
+            SdkError::Stale,
+            Box::new(|sdk, _| {
+                sdk.adopt_test_session(test_session("grace", "https://media.example.test"))
+            }),
+        ),
+        ("close", SdkError::Closed, Box::new(|sdk, _| sdk.close())),
+        (
+            "activate",
+            SdkError::Stale,
+            Box::new(|sdk, _| {
+                let client = Arc::new(jellypilot_media_server::JellyfinClient::with_storage_dir(
+                    sdk.inner.config.storage_dir.clone(),
+                ));
+                client
+                    .login()
+                    .adopt_validated_session(&test_session("grace", "https://media.example.test"));
+                let candidate =
+                    jellypilot_auth::login::ValidatedProfileCandidate::from_authenticated_client(
+                        client,
+                    )
+                    .unwrap_or_else(|_| panic!("authenticated"));
+                sdk.inner
+                    .handle
+                    .block_on(sdk.activate_candidate(ProfileCandidate::new(candidate), false))
+                    .unwrap();
+            }),
+        ),
+        (
+            "fail",
+            SdkError::Request("fixture failure".to_owned()),
+            Box::new(|_, s| s.fail(SdkError::Request("fixture failure".to_owned()))),
+        ),
+    ];
+
+    for (label, expected, op) in cases {
+        assert_eq!(
+            inline_snapshot_after(op).1.expect_err(label),
+            expected,
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn delayed_notifications_do_not_repeat_an_already_consumed_snapshot() {
+    let (sdk, _dir) = test_sdk();
+    sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
+    let session = idle_session(&sdk);
+    let before = session.snapshot().expect("initial snapshot").revision;
+    session.suspend().expect("commit before subscriber exists");
+    let mut context = Context::from_waker(Waker::noop());
+    let mut first = Box::pin(session.next_snapshot(before));
+    let std::task::Poll::Ready(Ok(snapshot)) = first.as_mut().poll(&mut context) else {
+        panic!("committed change must not require another notification");
+    };
+    drop(first);
+    let mut pending = Box::pin(session.next_snapshot(snapshot.revision));
+    assert!(pending.as_mut().poll(&mut context).is_pending());
+    // An older writer can publish after this latest snapshot was consumed.
+    session.changed.send_replace(());
+    assert!(pending.as_mut().poll(&mut context).is_pending());
+    session.resume().expect("subsequent change");
+    assert!(pending.as_mut().poll(&mut context).is_ready());
 }
 
 #[test]

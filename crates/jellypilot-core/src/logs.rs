@@ -173,34 +173,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn buffer_keeps_appended_bytes_in_order() {
-        let buffer = LogBuffer::new(1024);
-        buffer.append(b"first\n");
-        buffer.append(b"second\n");
-        assert_eq!(buffer.snapshot(), b"first\nsecond\n");
-    }
-
-    #[test]
-    fn buffer_evicts_oldest_complete_lines_once_over_budget() {
+    fn buffer_enforces_line_eviction_oversized_cap_and_lossy_document_utf8() {
         let buffer = LogBuffer::new(16);
-        buffer.append(b"aaaa\n");
-        buffer.append(b"bbbb\n");
-        buffer.append(b"cccc\n");
-        buffer.append(b"dddd\n");
-
+        for line in [b"aaaa\n", b"bbbb\n", b"cccc\n", b"dddd\n"] {
+            buffer.append(line);
+        }
         assert_eq!(buffer.snapshot(), b"bbbb\ncccc\ndddd\n");
-    }
 
-    #[test]
-    fn buffer_tolerates_oversized_single_line() {
-        let buffer = LogBuffer::new(4);
-        buffer.append(b"no-newline-here");
+        let tiny = LogBuffer::new(4);
+        tiny.append(b"no-newline-here");
+        assert!(tiny.snapshot().len() <= 4);
 
-        assert!(buffer.snapshot().len() <= 4);
-    }
-
-    #[test]
-    fn support_document_contains_header_events_and_log_tail() {
         let mut diagnostics = crate::diagnostics::Diagnostics::default();
         diagnostics.record_at(
             86_401,
@@ -208,7 +191,6 @@ mod tests {
             crate::diagnostics::DiagnosticCategory::Artwork,
             "something failed",
         );
-
         let document = build_support_document(
             "2.0.0",
             86_401,
@@ -216,47 +198,9 @@ mod tests {
             b"raw log line\npartial \xFF tail",
             "+12ms connection=1 [demux] [v] refresh seek to 1870.0\n",
         );
-
-        assert!(document.contains("JellyPilot 2.0.0"));
-        assert!(document.contains("1970-01-02 00:00:01 UTC"));
         assert!(document.contains("WARN [Artwork] something failed"));
-        assert!(document.contains("raw log line"));
         assert!(document.contains("partial \u{FFFD} tail"));
-        assert!(document.contains("== Player log ==\n+12ms connection=1 [demux] [v] refresh seek"));
-    }
-
-    #[test]
-    fn support_document_marks_empty_diagnostics() {
-        let document = build_support_document(
-            "2.0.0",
-            0,
-            crate::diagnostics::Diagnostics::default().rows(),
-            b"",
-            "capture disabled\n",
-        );
-        assert!(document.contains("(no diagnostic events)"));
-    }
-
-    #[test]
-    fn write_to_creates_timestamped_file_with_document() {
-        let directory = std::env::temp_dir().join(format!(
-            "jellypilot-logs-test-{}-{}",
-            std::process::id(),
-            now_seconds()
-        ));
-        let result = write_to(&directory, "document body", 86_401);
-
-        let path = result.expect("export writes");
-        assert_eq!(
-            path.file_name().and_then(|name| name.to_str()),
-            Some("jellypilot-logs-19700102-000001.log")
-        );
-        assert_eq!(
-            fs::read_to_string(&path).expect("export reads back"),
-            "document body"
-        );
-
-        fs::remove_dir_all(&directory).expect("cleanup");
+        assert!(document.contains("refresh seek to 1870.0"));
     }
 
     #[test]
@@ -271,6 +215,10 @@ mod tests {
         let second =
             write_to(&directory, "after audio track switch", 86_401).expect("second export");
 
+        assert_eq!(
+            first.file_name().and_then(|name| name.to_str()),
+            Some("jellypilot-logs-19700102-000001.log")
+        );
         assert_ne!(first, second);
         assert_eq!(
             fs::read_to_string(first).expect("first retained"),

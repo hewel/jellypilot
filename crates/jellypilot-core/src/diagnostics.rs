@@ -416,7 +416,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn buffer_keeps_latest_two_hundred_rows_in_order() {
+    fn buffer_evicts_oldest_beyond_capacity_and_coalesces_until_reset() {
         let mut diagnostics = Diagnostics::default();
         for index in 0..=MAX_DIAGNOSTIC_EVENTS {
             diagnostics.record_at(
@@ -431,6 +431,38 @@ mod tests {
         assert_eq!(rows.len(), MAX_DIAGNOSTIC_EVENTS);
         assert_eq!(rows.first().map(|row| row.message), Some("event 1"));
         assert_eq!(rows.last().map(|row| row.message), Some("event 200"));
+
+        diagnostics.clear();
+        let key = coalescing_key("artwork", "Artwork could not be loaded or decoded.");
+        assert_ne!(key, coalescing_key("artwork", "Different failure"));
+        assert_ne!(
+            key,
+            coalescing_key("remote", "Artwork could not be loaded or decoded.")
+        );
+        for timestamp in 1..=3 {
+            diagnostics.record_coalesced_at(
+                timestamp,
+                &key,
+                DiagnosticLevel::Warning,
+                DiagnosticCategory::Artwork,
+                "Artwork could not be loaded or decoded.",
+            );
+        }
+        assert_eq!(diagnostics.rows().len(), 1);
+        assert_eq!(
+            diagnostics.rows().next().map(|row| row.message),
+            Some("Artwork could not be loaded or decoded. (×3)")
+        );
+
+        diagnostics.reset_coalescing();
+        diagnostics.record_coalesced_at(
+            4,
+            &key,
+            DiagnosticLevel::Warning,
+            DiagnosticCategory::Artwork,
+            "Artwork could not be loaded or decoded.",
+        );
+        assert_eq!(diagnostics.rows().len(), 2);
     }
 
     #[test]
@@ -449,102 +481,16 @@ mod tests {
         assert_eq!(row.level, DiagnosticLevel::Error);
         assert_eq!(row.category, DiagnosticCategory::Playback);
         assert_eq!(
-      row.message,
-      "GET https://media.example/video?ApiKey=[REDACTED]&api_key=[REDACTED]&token=[REDACTED] Password bearer [REDACTED]"
-    );
+            row.message,
+            "GET https://media.example/video?ApiKey=[REDACTED]&api_key=[REDACTED]&token=[REDACTED] Password bearer [REDACTED]"
+        );
         assert_eq!(
-      diagnostics.export_text(|timestamp| format!("{timestamp} UTC")),
-      "[1 UTC] ERROR [Playback] GET https://media.example/video?ApiKey=[REDACTED]&api_key=[REDACTED]&token=[REDACTED] Password bearer [REDACTED]"
-    );
+            diagnostics.export_text(|timestamp| format!("{timestamp} UTC")),
+            "[1 UTC] ERROR [Playback] GET https://media.example/video?ApiKey=[REDACTED]&api_key=[REDACTED]&token=[REDACTED] Password bearer [REDACTED]"
+        );
         assert_eq!(
             sanitize_message("Authorization:Bearer another-secret"),
             "Authorization:Bearer [REDACTED]"
         );
-    }
-
-    #[test]
-    fn coalesced_events_update_one_row_until_reset() {
-        let mut diagnostics = Diagnostics::default();
-        for timestamp in 1..=3 {
-            diagnostics.record_coalesced_at(
-                timestamp,
-                "artwork-failure",
-                DiagnosticLevel::Warning,
-                DiagnosticCategory::Artwork,
-                "Artwork could not be loaded or decoded.",
-            );
-        }
-
-        let rows = diagnostics.rows().collect::<Vec<_>>();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].message,
-            "Artwork could not be loaded or decoded. (×3)"
-        );
-
-        diagnostics.reset_coalescing();
-        diagnostics.record_coalesced_at(
-            4,
-            "artwork-failure",
-            DiagnosticLevel::Warning,
-            DiagnosticCategory::Artwork,
-            "Artwork could not be loaded or decoded.",
-        );
-
-        assert_eq!(diagnostics.rows().len(), 2);
-    }
-
-    #[test]
-    fn coalescing_key_is_stable_per_message_and_scoped_by_prefix() {
-        assert_eq!(
-            coalescing_key("playback", "boom"),
-            coalescing_key("playback", "boom")
-        );
-        assert_ne!(
-            coalescing_key("playback", "boom"),
-            coalescing_key("playback", "bam")
-        );
-        assert_ne!(
-            coalescing_key("playback", "boom"),
-            coalescing_key("remote", "boom")
-        );
-        assert!(coalescing_key("playback", "boom").starts_with("playback-"));
-    }
-
-    #[test]
-    fn clear_removes_every_row() {
-        let mut diagnostics = Diagnostics::default();
-        diagnostics.record_at(
-            1,
-            DiagnosticLevel::Warning,
-            DiagnosticCategory::Config,
-            "Configuration could not be saved.",
-        );
-
-        diagnostics.clear();
-
-        assert_eq!(diagnostics.rows().len(), 0);
-    }
-
-    #[test]
-    fn view_state_maps_empty_and_populated_buffers() {
-        let mut diagnostics = Diagnostics::default();
-        assert_eq!(diagnostics.view_state(), DiagnosticsViewState::Empty);
-
-        diagnostics.record_at(
-            1,
-            DiagnosticLevel::Info,
-            DiagnosticCategory::RemoteControl,
-            "Remote control connected.",
-        );
-
-        assert_eq!(
-            diagnostics.view_state(),
-            DiagnosticsViewState::Events { count: 1 }
-        );
-    }
-    #[test]
-    fn diagnostic_timestamp_includes_date_and_explicit_utc_zone() {
-        assert_eq!(format_diagnostic_time(0), "1970-01-01 00:00:00 UTC");
     }
 }

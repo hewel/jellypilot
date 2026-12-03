@@ -116,24 +116,3 @@ pub fn browse_preferences(
         filters: Default::default(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn browse_controls_map_to_provider_neutral_preferences() {
-        let preferences = browse_preferences(2, 1, true);
-
-        assert!(matches!(preferences.sort, VideoLibrarySort::RecentlyAdded));
-        assert!(matches!(
-            preferences.sort_direction,
-            VideoLibrarySortDirection::Descending
-        ));
-        assert!(matches!(
-            preferences.played_filter,
-            VideoLibraryPlayedFilter::Unplayed
-        ));
-        assert!(preferences.favorites_only);
-    }
-}

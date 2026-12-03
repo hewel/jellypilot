@@ -184,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_volume_accepts_wire_string_and_number_forms() {
+    fn remote_wire_values_parse_string_and_number_forms() {
         assert_eq!(
             remote_volume_value(Some(&serde_json::json!("50"))),
             Some(50.0)
@@ -197,10 +197,6 @@ mod tests {
             remote_volume_value(Some(&serde_json::json!("invalid"))),
             None
         );
-    }
-
-    #[test]
-    fn remote_track_index_accepts_wire_string_and_number_forms() {
         assert_eq!(remote_index_value(Some(&serde_json::json!("4"))), Some(4));
         assert_eq!(remote_index_value(Some(&serde_json::json!(-1))), Some(-1));
         assert_eq!(

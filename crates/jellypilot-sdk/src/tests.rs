@@ -46,6 +46,49 @@ struct MemoryCredential {
     delete_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
+impl MemoryCredential {
+    fn arm_read(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        Self::arm_slot(&self.read_entered, &self.read_gate)
+    }
+
+    fn arm_write(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        Self::arm_slot(&self.write_entered, &self.write_gate)
+    }
+
+    fn arm_delete(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        Self::arm_slot(&self.delete_entered, &self.delete_gate)
+    }
+
+    fn arm_slot(
+        entered_slot: &Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        gate_slot: &Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *entered_slot.lock().expect("gate lock") = Some(entered_tx);
+        *gate_slot.lock().expect("gate lock") = Some(release_rx);
+        (entered_rx, release_tx)
+    }
+}
+
 impl SecureCredential for MemoryCredential {
     fn read(&self) -> Result<Vec<u8>, CredentialError> {
         if let Some(entered) = self.read_entered.lock().expect("gate lock").take() {
@@ -162,68 +205,164 @@ fn test_sdk_with(
     (sdk, dir)
 }
 
-#[tokio::test]
-async fn token_minted_before_disconnect_is_stale_not_cancelled() {
-    let (sdk, _dir) = test_sdk();
-    sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
-    let token = sdk.new_operation_token().expect("token");
+async fn save_fixture_session(
+    credential: &Arc<MemoryCredential>,
+    session: &SavedSession,
+) -> SavedProfileKey {
+    let key = SavedProfileKey::for_session(session);
+    AuthStore::with_credential(credential.clone())
+        .save_session(jellypilot_auth::SensitiveSavedSession::from_saved_session(
+            session.clone(),
+        ))
+        .await
+        .expect("save session");
+    key
+}
 
+struct DeclineHook;
+#[async_trait::async_trait]
+impl SdkHooks for DeclineHook {
+    async fn before_profile_handoff(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Default)]
+struct CountHook(AtomicUsize);
+#[async_trait::async_trait]
+impl SdkHooks for CountHook {
+    async fn before_profile_handoff(&self) -> bool {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+}
+
+struct GateHook {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    armed: AtomicBool,
+    sdk: Mutex<Option<Arc<Sdk>>>,
+    observed_active: AtomicBool,
+}
+
+impl GateHook {
+    fn new(armed: bool) -> Arc<Self> {
+        Arc::new(Self {
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+            armed: AtomicBool::new(armed),
+            sdk: Mutex::new(None),
+            observed_active: AtomicBool::new(false),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl SdkHooks for GateHook {
+    async fn before_profile_handoff(&self) -> bool {
+        self.entered.notify_one();
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.release.notified().await;
+        }
+        if let Some(sdk) = self.sdk.lock().expect("sdk lock").as_ref() {
+            self.observed_active
+                .store(sdk.active_profile().is_some(), Ordering::SeqCst);
+        }
+        true
+    }
+}
+
+struct PanickingHook(AtomicBool);
+#[async_trait::async_trait]
+impl SdkHooks for PanickingHook {
+    async fn before_profile_handoff(&self) -> bool {
+        if self.0.load(Ordering::SeqCst) {
+            panic!("platform teardown failed");
+        }
+        true
+    }
+}
+
+#[tokio::test]
+async fn operation_tokens_and_scopes_enforce_typed_lifecycle_errors() {
+    // No active profile fails typed on both queries and scope_ref.
+    let (sdk, _dir) = test_sdk();
+    let token = sdk.new_operation_token().expect("token");
+    assert_eq!(
+        token.scope_ref().expect_err("no active profile"),
+        SdkError::NoActiveProfile
+    );
+    assert_eq!(
+        sdk.video_home(token).await.expect_err("no active profile"),
+        SdkError::NoActiveProfile
+    );
+
+    // Explicitly cancelled token rejects before dispatch.
+    sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
+    let cancelled = sdk.new_operation_token().expect("token");
+    cancelled.cancel();
+    assert_eq!(
+        sdk.video_home(cancelled)
+            .await
+            .expect_err("cancelled token must not run"),
+        SdkError::Cancelled
+    );
+
+    // Disconnect marks prior tokens cancelled and rejects them as Stale (not Cancelled).
+    let before_disconnect = sdk.new_operation_token().expect("token");
     sdk.disconnect().await.expect("disconnect");
+    assert!(
+        before_disconnect.is_cancelled(),
+        "scope end must cancel live tokens"
+    );
+    assert_eq!(
+        sdk.video_home(before_disconnect)
+            .await
+            .expect_err("old-scope token must not run"),
+        SdkError::Stale
+    );
 
-    assert!(token.is_cancelled(), "scope end must cancel live tokens");
-    let error = sdk
-        .video_home(token)
-        .await
-        .expect_err("old-scope token must not run");
-    assert_eq!(error, SdkError::Stale);
-}
-
-#[tokio::test]
-async fn cancelled_token_rejects_before_dispatch() {
-    let (sdk, _dir) = test_sdk();
-    sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
-    let token = sdk.new_operation_token().expect("token");
-    token.cancel();
-
-    let error = sdk
-        .video_home(token)
-        .await
-        .expect_err("cancelled token must not run");
-    assert_eq!(error, SdkError::Cancelled);
-}
-
-#[tokio::test]
-async fn queries_without_active_profile_fail_typed() {
-    let (sdk, _dir) = test_sdk();
-    let token = sdk.new_operation_token().expect("token");
-    let error = sdk.video_home(token).await.expect_err("no active profile");
-    assert_eq!(error, SdkError::NoActiveProfile);
-}
-
-#[tokio::test]
-async fn profile_switch_invalidates_previous_scope_tokens() {
-    let (sdk, _dir) = test_sdk();
+    // Profile switch invalidates previous scope tokens, watchlist writes, and image targets.
     sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
     let old_token = sdk.new_operation_token().expect("old token");
-
+    let old_scope = old_token.scope_ref().expect("scope");
+    assert!(sdk.is_scope_active(&old_scope));
     sdk.adopt_test_session(test_session("grace", "https://other.example.test"));
-
     assert!(old_token.is_cancelled());
-    let error = sdk
-        .watchlist_items(old_token.clone())
-        .await
-        .expect_err("old-scope token must be stale");
-    assert_eq!(error, SdkError::Stale);
-    let error = sdk
-        .watchlist_add(old_token, test_item("movie-1"))
-        .await
-        .expect_err("old-scope token must not mutate the new scope");
-    assert_eq!(error, SdkError::Stale);
-
-    let new_token = sdk.new_operation_token().expect("new token");
-    sdk.watchlist_items(new_token)
+    assert!(!sdk.is_scope_active(&old_scope));
+    assert_eq!(
+        sdk.image_target(&old_scope, "image-1".to_owned(), None)
+            .expect_err("replaced scope must not resolve images"),
+        SdkError::Stale
+    );
+    assert_eq!(
+        sdk.watchlist_items(old_token.clone())
+            .await
+            .expect_err("old-scope token must be stale"),
+        SdkError::Stale
+    );
+    assert_eq!(
+        sdk.watchlist_add(old_token, test_item("movie-1"))
+            .await
+            .expect_err("old-scope token must not mutate new scope"),
+        SdkError::Stale
+    );
+    sdk.watchlist_items(sdk.new_operation_token().expect("new token"))
         .await
         .expect("new-scope token must run");
+
+    // Closing the SDK cancels tokens and rejects both existing and new operations.
+    let closing = sdk.new_operation_token().expect("token");
+    sdk.close();
+    assert!(closing.is_cancelled());
+    assert_eq!(
+        sdk.new_operation_token().expect_err("closed"),
+        SdkError::Closed
+    );
+    assert_eq!(
+        sdk.video_home(closing).await.expect_err("closed"),
+        SdkError::Closed
+    );
 }
 
 #[tokio::test]
@@ -260,163 +399,70 @@ async fn watchlist_is_partitioned_per_profile_scope() {
 }
 
 #[tokio::test]
-async fn declined_handoff_hook_keeps_previous_profile() {
-    struct Decline;
-    #[async_trait::async_trait]
-    impl SdkHooks for Decline {
-        async fn before_profile_handoff(&self) -> bool {
-            false
-        }
-    }
-
-    let (sdk, _dir) = test_sdk_with_hooks(Some(Arc::new(Decline)));
-    sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
-
-    let error = sdk.disconnect().await.expect_err("hook must decline");
-    assert_eq!(error, SdkError::HandoffAborted);
+async fn handoff_hook_gates_teardown_and_runs_once_per_transition() {
+    let (declined_sdk, _dir) = test_sdk_with_hooks(Some(Arc::new(DeclineHook)));
+    declined_sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
+    assert_eq!(
+        declined_sdk
+            .disconnect()
+            .await
+            .expect_err("hook must decline"),
+        SdkError::HandoffAborted
+    );
     assert!(
-        sdk.active_profile().is_some(),
+        declined_sdk.active_profile().is_some(),
         "declined teardown must keep the previous profile"
     );
-}
 
-#[tokio::test]
-async fn handoff_hook_runs_once_per_transition() {
-    struct Count(AtomicUsize);
-    #[async_trait::async_trait]
-    impl SdkHooks for Count {
-        async fn before_profile_handoff(&self) -> bool {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            true
-        }
-    }
-
-    let hooks = Arc::new(Count(AtomicUsize::new(0)));
-    let counter = Arc::clone(&hooks);
-    let (sdk, _dir) = test_sdk_with_hooks(Some(hooks));
+    let hooks = Arc::new(CountHook::default());
+    let (sdk, _dir) = test_sdk_with_hooks(Some(Arc::clone(&hooks) as Arc<dyn SdkHooks>));
     sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
-
     sdk.disconnect().await.expect("disconnect");
-    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
-
+    assert_eq!(hooks.0.load(Ordering::SeqCst), 1);
     // No active profile: disconnect must not invoke the hook again.
     sdk.disconnect().await.expect("idempotent disconnect");
-    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+    assert_eq!(hooks.0.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
-async fn sign_out_removes_credentials_and_scope_watchlist() {
-    // The SDK's store and this handle share the same in-memory credential
-    // blob, so a session saved here is visible to the SDK.
-    let credential = Arc::new(MemoryCredential::default());
-    let store = AuthStore::with_credential(credential.clone());
-    let session = test_session("ada", "https://media.example.test");
-    let key = SavedProfileKey::for_session(&session);
-    store
-        .save_session(jellypilot_auth::SensitiveSavedSession::from_saved_session(
-            session.clone(),
-        ))
-        .await
-        .expect("save session");
+async fn sign_out_respects_watchlist_cleanup_flag() {
+    for remove_watchlist in [true, false] {
+        let credential = Arc::new(MemoryCredential::default());
+        let session = test_session("ada", "https://media.example.test");
+        let key = save_fixture_session(&credential, &session).await;
 
-    let (sdk, _dir) = test_sdk_with(None, credential);
-    sdk.adopt_test_session(session);
+        let (sdk, _dir) = test_sdk_with(None, credential);
+        sdk.adopt_test_session(session);
+        let token = sdk.new_operation_token().expect("token");
+        sdk.watchlist_add(token, test_item("movie-1"))
+            .await
+            .expect("add");
 
-    let token = sdk.new_operation_token().expect("token");
-    sdk.watchlist_add(token, test_item("movie-1"))
-        .await
-        .expect("add");
+        let outcome = sdk
+            .sign_out(key.as_str().to_owned(), remove_watchlist)
+            .await
+            .expect("sign out");
+        assert!(outcome.remaining.is_empty());
+        assert!(outcome.teardown_error.is_none());
+        assert!(outcome.watchlist_error.is_none());
+        assert!(sdk.active_profile().is_none());
 
-    let outcome = sdk
-        .sign_out(key.as_str().to_owned(), true)
-        .await
-        .expect("sign out");
-    assert!(outcome.remaining.is_empty());
-    assert!(outcome.teardown_error.is_none());
-    assert!(outcome.watchlist_error.is_none());
-    assert!(sdk.active_profile().is_none());
-
-    // The scope's watchlist records were deleted with the opt-in flag.
-    sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
-    let token = sdk.new_operation_token().expect("token");
-    assert!(sdk.watchlist_items(token).await.expect("items").is_empty());
-}
-
-#[tokio::test]
-async fn sign_out_without_watchlist_opt_in_keeps_records() {
-    let credential = Arc::new(MemoryCredential::default());
-    let store = AuthStore::with_credential(credential.clone());
-    let session = test_session("ada", "https://media.example.test");
-    let key = SavedProfileKey::for_session(&session);
-    store
-        .save_session(jellypilot_auth::SensitiveSavedSession::from_saved_session(
-            session.clone(),
-        ))
-        .await
-        .expect("save session");
-
-    let (sdk, _dir) = test_sdk_with(None, credential);
-    sdk.adopt_test_session(session);
-
-    let token = sdk.new_operation_token().expect("token");
-    sdk.watchlist_add(token, test_item("movie-1"))
-        .await
-        .expect("add");
-
-    sdk.sign_out(key.as_str().to_owned(), false)
-        .await
-        .expect("sign out");
-
-    sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
-    let token = sdk.new_operation_token().expect("token");
-    assert!(sdk
-        .watchlist_contains(token, "movie-1".to_owned())
-        .await
-        .expect("contains"));
-}
-
-#[tokio::test]
-async fn close_cancels_tokens_and_rejects_new_operations() {
-    let (sdk, _dir) = test_sdk();
-    sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
-    let token = sdk.new_operation_token().expect("token");
-
-    sdk.close();
-
-    assert!(token.is_cancelled());
-    assert_eq!(
-        sdk.new_operation_token().expect_err("closed"),
-        SdkError::Closed
-    );
-    let error = sdk.video_home(token).await.expect_err("closed");
-    assert_eq!(error, SdkError::Closed);
+        sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
+        let token = sdk.new_operation_token().expect("token");
+        assert_eq!(
+            sdk.watchlist_contains(token, "movie-1".to_owned())
+                .await
+                .expect("contains"),
+            !remove_watchlist
+        );
+    }
 }
 
 #[tokio::test]
 async fn concurrent_account_operations_fail_fast() {
     // The hook blocks inside the first disconnect so the second account
     // operation must fail fast instead of queueing behind the handoff.
-    struct Gate {
-        entered: tokio::sync::Notify,
-        release: tokio::sync::Notify,
-        armed: AtomicBool,
-    }
-    #[async_trait::async_trait]
-    impl SdkHooks for Gate {
-        async fn before_profile_handoff(&self) -> bool {
-            self.entered.notify_one();
-            if self.armed.swap(false, Ordering::SeqCst) {
-                self.release.notified().await;
-            }
-            true
-        }
-    }
-
-    let gate = Arc::new(Gate {
-        entered: tokio::sync::Notify::new(),
-        release: tokio::sync::Notify::new(),
-        armed: AtomicBool::new(true),
-    });
+    let gate = GateHook::new(true);
     let (sdk, _dir) = test_sdk_with_hooks(Some(gate.clone()));
     sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
 
@@ -454,23 +500,7 @@ fn test_candidate(
 async fn close_during_activation_never_adopts_candidate() {
     // The hook blocks mid-activation; close() must win the race so the
     // candidate is never installed on a closed SDK.
-    struct Gate {
-        entered: tokio::sync::Notify,
-        release: tokio::sync::Notify,
-    }
-    #[async_trait::async_trait]
-    impl SdkHooks for Gate {
-        async fn before_profile_handoff(&self) -> bool {
-            self.entered.notify_one();
-            self.release.notified().await;
-            true
-        }
-    }
-
-    let gate = Arc::new(Gate {
-        entered: tokio::sync::Notify::new(),
-        release: tokio::sync::Notify::new(),
-    });
+    let gate = GateHook::new(true);
     let (sdk, dir) = test_sdk_with_hooks(Some(gate.clone()));
     sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
     let candidate = test_candidate("grace", "https://media.example.test", dir.path());
@@ -497,15 +527,8 @@ async fn failed_secure_deletion_preserves_active_scope() {
     // ADR 0033: protected deletion must succeed before disconnection. When
     // it fails, the active session and its watchlist stay untouched.
     let credential = Arc::new(MemoryCredential::default());
-    let store = AuthStore::with_credential(credential.clone());
     let session = test_session("ada", "https://media.example.test");
-    let key = SavedProfileKey::for_session(&session);
-    store
-        .save_session(jellypilot_auth::SensitiveSavedSession::from_saved_session(
-            session.clone(),
-        ))
-        .await
-        .expect("save session");
+    let key = save_fixture_session(&credential, &session).await;
 
     credential.fail_delete.store(true, Ordering::SeqCst);
     let (sdk, _dir) = test_sdk_with(None, credential);
@@ -601,17 +624,6 @@ async fn account_handoff_drains_physical_playback_and_revokes_queued_admission()
 
 #[tokio::test]
 async fn panicking_sign_out_hook_retains_authentication_until_retry() {
-    struct PanickingHook(AtomicBool);
-    #[async_trait::async_trait]
-    impl SdkHooks for PanickingHook {
-        async fn before_profile_handoff(&self) -> bool {
-            if self.0.load(Ordering::SeqCst) {
-                panic!("platform teardown failed");
-            }
-            true
-        }
-    }
-
     let hooks = Arc::new(PanickingHook(AtomicBool::new(true)));
     let (sdk, dir) = test_sdk_with_hooks(Some(hooks.clone()));
     let candidate = test_candidate("ada", "https://media.example.test", dir.path());
@@ -700,14 +712,6 @@ async fn panicking_sign_out_hook_retains_authentication_until_retry() {
 
 #[test]
 fn queued_watchlist_write_cannot_recreate_signed_out_membership() {
-    struct FailedTeardown;
-    #[async_trait::async_trait]
-    impl SdkHooks for FailedTeardown {
-        async fn before_profile_handoff(&self) -> bool {
-            false
-        }
-    }
-
     // One occupied blocking worker holds the admitted write before its
     // physical mutation; committed account work runs on its separate owner.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -723,7 +727,7 @@ fn queued_watchlist_write_cannot_recreate_signed_out_membership() {
                 device_name: "queued-write-test".to_owned(),
             },
             AuthStore::with_credential(Arc::new(MemoryCredential::default())),
-            Some(Arc::new(FailedTeardown)),
+            Some(Arc::new(DeclineHook)),
             runtime.handle().clone(),
         );
         let activation = sdk
@@ -774,30 +778,16 @@ fn queued_watchlist_write_cannot_recreate_signed_out_membership() {
 
 #[tokio::test]
 async fn dropped_sign_out_future_completes_committed_cleanup() {
-    // Once credential deletion starts, dropping the caller's future must not
-    // abandon the session teardown or the opted-in watchlist cleanup.
     let credential = Arc::new(MemoryCredential::default());
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    *credential.delete_entered.lock().expect("gate lock") = Some(entered_tx);
-    *credential.delete_gate.lock().expect("gate lock") = Some(release_rx);
-
-    let store = AuthStore::with_credential(credential.clone());
+    let (entered_rx, release_tx) = credential.arm_delete();
     let session = test_session("ada", "https://media.example.test");
-    let key = SavedProfileKey::for_session(&session);
-    store
-        .save_session(jellypilot_auth::SensitiveSavedSession::from_saved_session(
-            session.clone(),
-        ))
-        .await
-        .expect("save session");
+    let key = save_fixture_session(&credential, &session).await;
 
     let (sdk, dir) = test_sdk_with(None, credential);
     sdk.adopt_test_session(session);
-    let token = sdk.new_operation_token().expect("token");
-    sdk.watchlist_add(token, test_item("movie-1"))
+    sdk.watchlist_add(sdk.new_operation_token().unwrap(), test_item("movie-1"))
         .await
-        .expect("add");
+        .unwrap();
 
     let mut sign_out = Box::pin(sdk.sign_out(key.as_str().to_owned(), true));
     tokio::select! {
@@ -807,23 +797,20 @@ async fn dropped_sign_out_future_completes_committed_cleanup() {
     drop(sign_out);
     release_tx.send(()).expect("release deletion");
 
-    // The committed transaction finishes on its own thread; poll the
-    // observable end states instead of joining it.
+    let scope = ProfileScope::new(
+        MediaServerProvider::Jellyfin,
+        "https://media.example.test",
+        "ada",
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let session_ended = sdk.active_profile().is_none();
-        let watchlist_cleared = WatchlistStore::load_in_dir(dir.path().to_path_buf())
-            .expect("watchlist store")
-            .records_for(
-                &ProfileScope::new(
-                    MediaServerProvider::Jellyfin,
-                    "https://media.example.test",
-                    "ada",
-                )
-                .expect("scope"),
-            )
+        let ended = sdk.active_profile().is_none();
+        let cleared = WatchlistStore::load_in_dir(dir.path().to_path_buf())
+            .unwrap()
+            .records_for(&scope)
             .is_empty();
-        if session_ended && watchlist_cleared {
+        if ended && cleared {
             break;
         }
         assert!(
@@ -865,15 +852,8 @@ async fn sign_out_reports_watchlist_failure_after_commit() {
     // The credential deletion commits; a failing watchlist cleanup is
     // reported on the outcome instead of failing the sign-out.
     let credential = Arc::new(MemoryCredential::default());
-    let store = AuthStore::with_credential(credential.clone());
     let session = test_session("ada", "https://media.example.test");
-    let key = SavedProfileKey::for_session(&session);
-    store
-        .save_session(jellypilot_auth::SensitiveSavedSession::from_saved_session(
-            session.clone(),
-        ))
-        .await
-        .expect("save session");
+    let key = save_fixture_session(&credential, &session).await;
 
     let (sdk, dir) = test_sdk_with(None, credential);
     sdk.adopt_test_session(session);
@@ -1044,53 +1024,13 @@ async fn delegated_watchlist_cleanup_retries_in_its_real_store_after_waiter_drop
 }
 
 #[tokio::test]
-async fn image_target_rejects_replaced_scope() {
-    let (sdk, _dir) = test_sdk();
-    sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
-    let token = sdk.new_operation_token().expect("token");
-    let scope = token.scope_ref().expect("scope");
-    assert!(sdk.is_scope_active(&scope));
-
-    sdk.adopt_test_session(test_session("grace", "https://media.example.test"));
-
-    assert!(!sdk.is_scope_active(&scope));
-    let error = sdk
-        .image_target(&scope, "image-1".to_owned(), None)
-        .expect_err("a replaced scope must not resolve images");
-    assert_eq!(error, SdkError::Stale);
-}
-
-#[tokio::test]
 async fn close_during_committed_deletion_preserves_teardown() {
-    // Once credential deletion starts, close() must not disconnect the
-    // session or skip platform teardown: the committed transaction owns
-    // cleanup until it settles.
-    struct Count(AtomicUsize);
-    #[async_trait::async_trait]
-    impl SdkHooks for Count {
-        async fn before_profile_handoff(&self) -> bool {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            true
-        }
-    }
-
     let credential = Arc::new(MemoryCredential::default());
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    *credential.delete_entered.lock().expect("gate lock") = Some(entered_tx);
-    *credential.delete_gate.lock().expect("gate lock") = Some(release_rx);
-
-    let store = AuthStore::with_credential(credential.clone());
+    let (entered_rx, release_tx) = credential.arm_delete();
     let session = test_session("ada", "https://media.example.test");
-    let key = SavedProfileKey::for_session(&session);
-    store
-        .save_session(jellypilot_auth::SensitiveSavedSession::from_saved_session(
-            session.clone(),
-        ))
-        .await
-        .expect("save session");
+    let key = save_fixture_session(&credential, &session).await;
 
-    let hooks = Arc::new(Count(AtomicUsize::new(0)));
+    let hooks = Arc::new(CountHook::default());
     let (sdk, _dir) = test_sdk_with(Some(hooks.clone()), credential.clone());
     sdk.adopt_test_session(session);
 
@@ -1101,13 +1041,9 @@ async fn close_during_committed_deletion_preserves_teardown() {
     }
     assert!(sdk.content_mutations_blocked());
     assert_eq!(
-        sdk.watchlist_add(
-            sdk.new_operation_token()
-                .expect("cleanup scope remains active"),
-            test_item("movie-1"),
-        )
-        .await
-        .expect_err("deletion in progress must already block writes"),
+        sdk.watchlist_add(sdk.new_operation_token().unwrap(), test_item("movie-1"))
+            .await
+            .expect_err("deletion in progress must already block writes"),
         SdkError::OperationInProgress
     );
 
@@ -1115,56 +1051,17 @@ async fn close_during_committed_deletion_preserves_teardown() {
     release_tx.send(()).expect("release deletion");
 
     let outcome = sign_out.await.expect("committed sign-out completes");
-    assert!(outcome.remaining.is_empty());
-    assert!(
-        outcome.teardown_error.is_none(),
-        "close must not skip the teardown hook: {:?}",
-        outcome.teardown_error
-    );
-    assert_eq!(
-        hooks.0.load(Ordering::SeqCst),
-        1,
-        "platform teardown must run once despite close"
-    );
-    assert!(
-        credential.secret.lock().expect("secret lock").is_none(),
-        "the committed deletion must have run"
-    );
-    assert!(sdk.active_profile().is_none());
+    assert!(outcome.remaining.is_empty() && outcome.teardown_error.is_none());
+    assert_eq!(hooks.0.load(Ordering::SeqCst), 1);
+    assert!(credential.secret.lock().unwrap().is_none() && sdk.active_profile().is_none());
 }
 
 #[tokio::test]
 async fn close_during_handoff_hook_defers_session_teardown() {
-    // A hook running when close() lands still observes the active profile:
-    // close defers the disconnect to the transaction's cleanup guard.
-    struct Gate {
-        entered: tokio::sync::Notify,
-        release: tokio::sync::Notify,
-        sdk: Mutex<Option<Arc<Sdk>>>,
-        observed_active: AtomicBool,
-    }
-    #[async_trait::async_trait]
-    impl SdkHooks for Gate {
-        async fn before_profile_handoff(&self) -> bool {
-            self.entered.notify_one();
-            self.release.notified().await;
-            if let Some(sdk) = self.sdk.lock().expect("sdk lock").as_ref() {
-                self.observed_active
-                    .store(sdk.active_profile().is_some(), Ordering::SeqCst);
-            }
-            true
-        }
-    }
-
-    let gate = Arc::new(Gate {
-        entered: tokio::sync::Notify::new(),
-        release: tokio::sync::Notify::new(),
-        sdk: Mutex::new(None),
-        observed_active: AtomicBool::new(false),
-    });
+    let gate = GateHook::new(true);
     let (sdk, _dir) = test_sdk_with_hooks(Some(gate.clone()));
     let sdk = Arc::new(sdk);
-    *gate.sdk.lock().expect("sdk lock") = Some(Arc::clone(&sdk));
+    *gate.sdk.lock().unwrap() = Some(Arc::clone(&sdk));
     sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
 
     let mut disconnect = Box::pin(sdk.disconnect());
@@ -1177,24 +1074,14 @@ async fn close_during_handoff_hook_defers_session_teardown() {
     gate.release.notify_one();
 
     disconnect.await.expect("disconnect completes");
-    assert!(
-        gate.observed_active.load(Ordering::SeqCst),
-        "the hook must still see the active profile after close"
-    );
+    assert!(gate.observed_active.load(Ordering::SeqCst));
     assert!(sdk.active_profile().is_none());
 }
 
 #[tokio::test]
 async fn close_after_adoption_reports_committed_activation() {
-    // The swap commits before persistence is awaited; a close during the
-    // credential write must not turn the committed activation into
-    // Err(Closed).
     let credential = Arc::new(MemoryCredential::default());
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    *credential.write_entered.lock().expect("gate lock") = Some(entered_tx);
-    *credential.write_gate.lock().expect("gate lock") = Some(release_rx);
-
+    let (entered_rx, release_tx) = credential.arm_write();
     let (sdk, dir) = test_sdk_with(None, credential);
     sdk.adopt_test_session(test_session("ada", "https://media.example.test"));
     let candidate = test_candidate("grace", "https://media.example.test", dir.path());
@@ -1212,34 +1099,15 @@ async fn close_after_adoption_reports_committed_activation() {
         .await
         .expect("a committed activation reports its outcome");
     assert_eq!(outcome.profile.user_id, "grace");
-    assert!(outcome.persistence_warning.is_none());
-    assert!(
-        sdk.active_profile().is_none(),
-        "the closed session is cleared once the transaction settles"
-    );
+    assert!(outcome.persistence_warning.is_none() && sdk.active_profile().is_none());
 }
 
 #[tokio::test]
 async fn sign_out_beginning_after_close_skips_deletion() {
-    // close() lands after sign_out is admitted but before the transaction
-    // begins: it must not delete credentials.
     let credential = Arc::new(MemoryCredential::default());
-    let store = AuthStore::with_credential(credential.clone());
     let session = test_session("ada", "https://media.example.test");
-    let key = SavedProfileKey::for_session(&session);
-    store
-        .save_session(jellypilot_auth::SensitiveSavedSession::from_saved_session(
-            session.clone(),
-        ))
-        .await
-        .expect("save session");
-
-    // Arm the read gate after setup so the first gated read is sign_out's
-    // saved-profile snapshot.
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    *credential.read_entered.lock().expect("gate lock") = Some(entered_tx);
-    *credential.read_gate.lock().expect("gate lock") = Some(release_rx);
+    let key = save_fixture_session(&credential, &session).await;
+    let (entered_rx, release_tx) = credential.arm_read();
 
     let (sdk, _dir) = test_sdk_with(None, credential.clone());
     sdk.adopt_test_session(session);
@@ -1253,14 +1121,11 @@ async fn sign_out_beginning_after_close_skips_deletion() {
     sdk.close();
     release_tx.send(()).expect("release read");
 
-    let error = sign_out
-        .await
-        .expect_err("closed SDK rejects the transaction");
-    assert_eq!(error, SdkError::Closed);
-    assert!(
-        credential.secret.lock().expect("secret lock").is_some(),
-        "a transaction beginning after close must not delete credentials"
+    assert_eq!(
+        sign_out.await.expect_err("closed SDK rejects"),
+        SdkError::Closed
     );
+    assert!(credential.secret.lock().unwrap().is_some());
 }
 
 /// Terminal-outcome recorder for Quick Connect tests.
@@ -1306,75 +1171,64 @@ async fn await_terminal(probe: &QuickConnectProbe) {
 }
 
 #[tokio::test]
-async fn quick_connect_cancel_and_drop_delivers_terminal_once() {
-    // cancel() followed by an immediate drop aborts the task; the terminal
-    // owner still delivers exactly one outcome.
-    let (sdk, _dir) = test_sdk();
-    let probe = Arc::new(QuickConnectProbe::default());
-    let (server_url, _listener) = hanging_server();
-    let session = sdk
-        .start_quick_connect(MediaServerProvider::Jellyfin, server_url, probe.clone())
-        .expect("start quick connect");
+async fn quick_connect_cancellation_and_close_deliver_terminal_once() {
+    enum Trigger {
+        CancelAndDrop,
+        CloseOwnedRuntime,
+        CloseEmbedderHandle,
+    }
+    for trigger in [
+        Trigger::CancelAndDrop,
+        Trigger::CloseOwnedRuntime,
+        Trigger::CloseEmbedderHandle,
+    ] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (sdk, _owned_dir) = match trigger {
+            Trigger::CloseEmbedderHandle => (
+                Sdk::with_handle(
+                    SdkConfig {
+                        storage_dir: dir.path().to_path_buf(),
+                        device_name: "sdk-test".to_owned(),
+                    },
+                    AuthStore::with_credential(Arc::new(MemoryCredential::default())),
+                    None,
+                    tokio::runtime::Handle::current(),
+                ),
+                None,
+            ),
+            Trigger::CancelAndDrop | Trigger::CloseOwnedRuntime => {
+                let (sdk, owned) = test_sdk();
+                (sdk, Some(owned))
+            }
+        };
+        let probe = Arc::new(QuickConnectProbe::default());
+        let (server_url, _listener) = hanging_server();
+        let session = sdk
+            .start_quick_connect(MediaServerProvider::Jellyfin, server_url, probe.clone())
+            .expect("start quick connect");
 
-    session.cancel();
-    drop(session);
-
-    await_terminal(&probe).await;
-    assert_eq!(
-        probe.outcomes(),
-        vec!["QuickConnectOutcome::Cancelled".to_owned()]
-    );
-}
-
-#[tokio::test]
-async fn quick_connect_close_delivers_terminal_once() {
-    // Closing the SDK cancels the flow and shuts down its runtime; the
-    // listener still receives exactly one terminal outcome.
-    let (sdk, _dir) = test_sdk();
-    let probe = Arc::new(QuickConnectProbe::default());
-    let (server_url, _listener) = hanging_server();
-    let session = sdk
-        .start_quick_connect(MediaServerProvider::Jellyfin, server_url, probe.clone())
-        .expect("start quick connect");
-
-    sdk.close();
-
-    await_terminal(&probe).await;
-    assert_eq!(
-        probe.outcomes(),
-        vec!["QuickConnectOutcome::Cancelled".to_owned()]
-    );
-    drop(session);
-}
-
-#[tokio::test]
-async fn quick_connect_with_handle_close_cancels_flow() {
-    // An embedder-owned runtime survives close(); the flow is cancelled
-    // through the SDK's shutdown token instead of task destruction.
-    let dir = tempfile::tempdir().expect("temp dir");
-    let sdk = Sdk::with_handle(
-        SdkConfig {
-            storage_dir: dir.path().to_path_buf(),
-            device_name: "sdk-test".to_owned(),
-        },
-        AuthStore::with_credential(Arc::new(MemoryCredential::default())),
-        None,
-        tokio::runtime::Handle::current(),
-    );
-    let probe = Arc::new(QuickConnectProbe::default());
-    let (server_url, _listener) = hanging_server();
-    let session = sdk
-        .start_quick_connect(MediaServerProvider::Jellyfin, server_url, probe.clone())
-        .expect("start quick connect");
-
-    sdk.close();
-
-    await_terminal(&probe).await;
-    assert_eq!(
-        probe.outcomes(),
-        vec!["QuickConnectOutcome::Cancelled".to_owned()]
-    );
-    drop(session);
+        match trigger {
+            Trigger::CancelAndDrop => {
+                session.cancel();
+                drop(session);
+            }
+            Trigger::CloseOwnedRuntime | Trigger::CloseEmbedderHandle => {
+                sdk.close();
+                await_terminal(&probe).await;
+                drop(session);
+                assert_eq!(
+                    probe.outcomes(),
+                    vec!["QuickConnectOutcome::Cancelled".to_owned()]
+                );
+                continue;
+            }
+        }
+        await_terminal(&probe).await;
+        assert_eq!(
+            probe.outcomes(),
+            vec!["QuickConnectOutcome::Cancelled".to_owned()]
+        );
+    }
 }
 
 #[tokio::test]
@@ -1441,14 +1295,6 @@ async fn quick_connect_terminal_releases_permit_for_reentry() {
         Some("grace".to_owned())
     );
     drop(session);
-}
-
-#[tokio::test]
-async fn scope_ref_without_active_profile_is_typed() {
-    let (sdk, _dir) = test_sdk();
-    let token = sdk.new_operation_token().expect("token");
-    let error = token.scope_ref().expect_err("no active profile");
-    assert_eq!(error, SdkError::NoActiveProfile);
 }
 
 struct HttpRequest<Body> {
@@ -1550,6 +1396,22 @@ async fn next_user_data_request(
         .reply
 }
 
+fn spawn_favorite(
+    sdk: &Arc<Sdk>,
+    item_id: &'static str,
+) -> tokio::task::JoinHandle<Result<jellypilot_media_server::VideoUserDataUpdate, SdkError>> {
+    let sdk = Arc::clone(sdk);
+    let token = sdk.new_operation_token().expect("token");
+    tokio::spawn(async move {
+        sdk.update_user_data(
+            token,
+            item_id.to_owned(),
+            jellypilot_media_server::VideoUserDataAction::Favorite,
+        )
+        .await
+    })
+}
+
 #[tokio::test]
 async fn item_writes_share_admission_without_blocking_independent_items() {
     use jellypilot_media_server::VideoUserDataAction;
@@ -1558,166 +1420,90 @@ async fn item_writes_share_admission_without_blocking_independent_items() {
     let (sdk, _dir) = test_sdk();
     sdk.adopt_test_session(test_session("ada", &server));
     let sdk = Arc::new(sdk);
-    let first = {
-        let sdk = Arc::clone(&sdk);
-        let token = sdk.new_operation_token().expect("first token");
-        tokio::spawn(async move {
-            sdk.update_user_data(token, "movie-a".to_owned(), VideoUserDataAction::Favorite)
-                .await
-        })
-    };
+    let first = spawn_favorite(&sdk, "movie-a");
     let first_reply = next_user_data_request(&mut requests).await;
 
     let conflict = tokio::time::timeout(
         Duration::from_secs(10),
         sdk.update_user_data(
-            sdk.new_operation_token().expect("conflicting token"),
+            sdk.new_operation_token().unwrap(),
             "movie-a".to_owned(),
             VideoUserDataAction::MarkPlayed,
         ),
     )
     .await
-    .expect("same-item conflict must fail without waiting for the server");
+    .unwrap();
     assert_eq!(
         conflict.expect_err("same item must be busy"),
         SdkError::OperationInProgress
     );
     let local_conflict = tokio::time::timeout(
         Duration::from_secs(10),
-        sdk.watchlist_add(
-            sdk.new_operation_token().expect("watchlist token"),
-            test_item("movie-a"),
-        ),
+        sdk.watchlist_add(sdk.new_operation_token().unwrap(), test_item("movie-a")),
     )
     .await
-    .expect("local conflict must fail without waiting for the server");
+    .unwrap();
     assert_eq!(
-        local_conflict.expect_err("local and server writes share admission"),
+        local_conflict.expect_err("local and server share admission"),
         SdkError::OperationInProgress
     );
 
-    let independent = {
-        let sdk = Arc::clone(&sdk);
-        let token = sdk.new_operation_token().expect("independent token");
-        tokio::spawn(async move {
-            sdk.update_user_data(token, "movie-b".to_owned(), VideoUserDataAction::Favorite)
-                .await
-        })
-    };
+    let independent = spawn_favorite(&sdk, "movie-b");
     next_user_data_request(&mut requests)
         .await
         .send(r#"{"Key":"fixture-item","IsFavorite":true,"Played":false}"#)
-        .expect("independent request still waiting");
-    let accepted = independent
-        .await
-        .expect("independent task")
-        .expect("confirmed write");
-    assert!(accepted.favorite && accepted.item_id == "movie-b");
-    assert!(!first.is_finished(), "the first write remains in flight");
+        .unwrap();
+    let accepted = independent.await.unwrap().unwrap();
+    assert!(accepted.favorite && accepted.item_id == "movie-b" && !first.is_finished());
 
     first_reply
         .send(r#"{"Key":"fixture-item","IsFavorite":true,"Played":false}"#)
-        .expect("first request still waiting");
-    let accepted = first.await.expect("first task").expect("confirmed write");
+        .unwrap();
+    let accepted = first.await.unwrap().unwrap();
     assert!(accepted.favorite && accepted.item_id == "movie-a");
 }
 
 #[tokio::test]
-async fn unconfirmed_server_write_releases_admission_for_retry() {
-    use jellypilot_media_server::VideoUserDataAction;
-
+async fn server_item_writes_release_unconfirmed_and_reject_replaced_scope() {
     let (server, mut requests, _server_task) = controlled_http_server().await;
     let (sdk, _dir) = test_sdk();
     sdk.adopt_test_session(test_session("ada", &server));
     let sdk = Arc::new(sdk);
-    let rejected = {
-        let sdk = Arc::clone(&sdk);
-        let token = sdk.new_operation_token().expect("first token");
-        tokio::spawn(async move {
-            sdk.update_user_data(token, "movie-a".to_owned(), VideoUserDataAction::Favorite)
-                .await
-        })
-    };
+
+    // Unconfirmed response fails and releases admission for immediate retry.
+    let rejected = spawn_favorite(&sdk, "movie-a");
     next_user_data_request(&mut requests)
         .await
         .send(r#"{"Key":"fixture-item","IsFavorite":false,"Played":false}"#)
-        .expect("request still waiting");
-    assert!(
-        matches!(
-            rejected.await.expect("first task"),
-            Err(SdkError::Request(_))
-        ),
-        "a successful response must confirm the requested flag"
-    );
-
-    let retry = {
-        let sdk = Arc::clone(&sdk);
-        let token = sdk.new_operation_token().expect("retry token");
-        tokio::spawn(async move {
-            sdk.update_user_data(token, "movie-a".to_owned(), VideoUserDataAction::Favorite)
-                .await
-        })
-    };
+        .unwrap();
+    assert!(matches!(rejected.await.unwrap(), Err(SdkError::Request(_))));
+    let retry = spawn_favorite(&sdk, "movie-a");
     next_user_data_request(&mut requests)
         .await
         .send(r#"{"Key":"fixture-item","IsFavorite":true,"Played":false}"#)
-        .expect("retry still waiting");
-    assert!(
-        retry
-            .await
-            .expect("retry task")
-            .expect("retry confirmed")
-            .favorite
-    );
-}
+        .unwrap();
+    assert!(retry.await.unwrap().unwrap().favorite);
 
-#[tokio::test]
-async fn replaced_scope_cannot_accept_a_pending_item_write() {
-    use jellypilot_media_server::VideoUserDataAction;
-
-    let (server, mut requests, _server_task) = controlled_http_server().await;
-    let (sdk, _dir) = test_sdk();
-    sdk.adopt_test_session(test_session("ada", &server));
-    let sdk = Arc::new(sdk);
-    let departed = {
-        let sdk = Arc::clone(&sdk);
-        let token = sdk.new_operation_token().expect("old token");
-        tokio::spawn(async move {
-            sdk.update_user_data(token, "movie-a".to_owned(), VideoUserDataAction::Favorite)
-                .await
-        })
-    };
+    // Scope replacement invalidates an in-flight write while allowing the new scope to write.
+    let departed = spawn_favorite(&sdk, "movie-a");
     let old_reply = next_user_data_request(&mut requests).await;
     sdk.adopt_test_session(test_session("grace", &server));
     let _ = old_reply.send(r#"{"Key":"fixture-item","IsFavorite":true,"Played":false}"#);
     let outcome = tokio::time::timeout(Duration::from_secs(10), departed)
         .await
-        .expect("old write should settle")
-        .expect("old task");
+        .unwrap()
+        .unwrap();
     assert!(matches!(
         outcome,
         Err(SdkError::Cancelled | SdkError::Stale)
     ));
 
-    let current = {
-        let sdk = Arc::clone(&sdk);
-        let token = sdk.new_operation_token().expect("current token");
-        tokio::spawn(async move {
-            sdk.update_user_data(token, "movie-a".to_owned(), VideoUserDataAction::Favorite)
-                .await
-        })
-    };
+    let current = spawn_favorite(&sdk, "movie-a");
     next_user_data_request(&mut requests)
         .await
         .send(r#"{"Key":"fixture-item","IsFavorite":true,"Played":false}"#)
-        .expect("current request still waiting");
-    assert!(
-        current
-            .await
-            .expect("current task")
-            .expect("current write confirmed")
-            .favorite
-    );
+        .unwrap();
+    assert!(current.await.unwrap().unwrap().favorite);
 }
 
 /// Watchlist storage whose real write runs inside `spawn_blocking`: the

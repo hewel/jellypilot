@@ -92,125 +92,158 @@ pub fn is_episode_item(item: &VideoLibraryItem) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn test_video_item(id: &str, name: &str, item_type: &str) -> VideoLibraryItem {
+    VideoLibraryItem {
+        community_rating: None,
+        episode_count: None,
+        last_played_date: None,
+        premiere_date: None,
+        id: id.to_owned(),
+        name: name.to_owned(),
+        item_type: item_type.to_owned(),
+        production_year: None,
+        runtime_seconds: None,
+        played: false,
+        favorite: false,
+        artwork_image_id: None,
+        backdrop_image_id: None,
+        logo_image_id: None,
+        series_poster_image_id: None,
+        season_number: None,
+        episode_thumb_image_id: None,
+        series_thumb_image_id: None,
+        series_backdrop_image_id: None,
+        episode_number: None,
+        series_id: None,
+        series_name: None,
+        resume_position_seconds: None,
+        played_percentage: None,
+        overview: None,
+        index_number_end: None,
+        season_poster_image_id: None,
+        end_year: None,
+        series_continuing: false,
+        unplayed_item_count: None,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn wide_logo_fits_the_reference_height_unchanged() {
-        let (width, height) = logo_display_size(600, 150, 96.0);
-        assert_eq!((width, height), (384.0, 96.0));
-    }
-
-    #[test]
-    fn narrow_logo_boosts_toward_the_area_target() {
-        let (width, height) = logo_display_size(90, 100, 96.0);
-        let boost = (2.0_f32 / 0.9).sqrt();
-        assert!((height - 96.0 * boost).abs() < 0.01);
-        assert!((width - 96.0 * boost * 0.9).abs() < 0.01);
-    }
-
-    #[test]
-    fn extremely_tall_logo_is_capped_at_one_and_a_half_heights() {
-        let (width, height) = logo_display_size(33, 100, 96.0);
-        assert_eq!(height, 144.0);
-        assert!((width - 144.0 * 0.33).abs() < 0.01);
-    }
-
-    #[test]
-    fn zero_intrinsic_size_signals_fallback() {
+    fn logo_display_size_scales_narrow_logos_monotonically_within_bounds() {
         assert_eq!(logo_display_size(0, 100, 96.0), (0.0, 96.0));
-    }
+        assert_eq!(logo_display_size(100, 0, 96.0), (0.0, 96.0));
+        assert_eq!(logo_display_size(600, 150, 96.0), (384.0, 96.0));
 
-    fn video_item(item_type: &str) -> VideoLibraryItem {
-        VideoLibraryItem {
-            community_rating: None,
-            episode_count: None,
-            last_played_date: None,
-            premiere_date: None,
-            id: "item-1".to_owned(),
-            name: "Item".to_owned(),
-            item_type: item_type.to_owned(),
-            production_year: None,
-            runtime_seconds: None,
-            played: false,
-            favorite: false,
-            artwork_image_id: None,
-            backdrop_image_id: None,
-            logo_image_id: None,
-            series_poster_image_id: None,
-            season_number: None,
-            episode_thumb_image_id: None,
-            series_thumb_image_id: None,
-            series_backdrop_image_id: None,
-            episode_number: None,
-            series_id: None,
-            series_name: None,
-            resume_position_seconds: None,
-            played_percentage: None,
-            overview: None,
-            index_number_end: None,
-            season_poster_image_id: None,
-            end_year: None,
-            series_continuing: false,
-            unplayed_item_count: None,
+        let (sq_w, sq_h) = logo_display_size(100, 100, 96.0);
+        let (nar_w, nar_h) = logo_display_size(90, 100, 96.0);
+        let (tall_w, tall_h) = logo_display_size(33, 100, 96.0);
+
+        assert!(sq_h > 96.0 && nar_h > sq_h && nar_h < 144.0);
+        assert_eq!(tall_h, 144.0);
+        for (w, h, ratio) in [
+            (sq_w, sq_h, 1.0_f32),
+            (nar_w, nar_h, 0.9),
+            (tall_w, tall_h, 0.33),
+        ] {
+            assert!((w / h - ratio).abs() < 1e-4);
         }
     }
 
     #[test]
-    fn card_title_selects_the_parent_series_for_episodes() {
-        let mut item = video_item("Episode");
-        item.name = "Pilot".to_owned();
-        item.series_name = Some("Series".to_owned());
-
-        assert_eq!(card_title(&item), "Series");
-    }
-
-    #[test]
-    fn card_title_falls_back_to_episode_name_when_series_name_is_missing() {
-        let mut item = video_item("Episode");
-        item.name = "Pilot".to_owned();
-
-        assert_eq!(card_title(&item), "Pilot");
-    }
-
-    #[test]
-    fn episode_codes_do_not_manufacture_missing_indexes() {
-        for (season_number, episode_number) in [(None, Some(2)), (Some(1), None), (None, None)] {
-            let mut item = video_item("Episode");
-            item.season_number = season_number;
-            item.episode_number = episode_number;
-
-            assert_eq!(
-                (episode_card_code(&item), episode_hero_code(&item)),
-                (None, None)
-            );
+    fn card_title_and_episode_codes_resolve_series_fallbacks_and_bounds() {
+        #[allow(clippy::too_many_arguments)]
+        fn check(
+            kind: &str,
+            name: &str,
+            series: Option<&str>,
+            season: Option<i32>,
+            ep: Option<i32>,
+            end: Option<u32>,
+            title: &str,
+            card: Option<&str>,
+            hero: Option<&str>,
+        ) {
+            let mut item = test_video_item("item-1", name, kind);
+            item.series_name = series.map(ToOwned::to_owned);
+            item.season_number = season;
+            item.episode_number = ep;
+            item.index_number_end = end;
+            assert_eq!(card_title(&item), title);
+            assert_eq!(episode_card_code(&item).as_deref(), card);
+            assert_eq!(episode_hero_code(&item).as_deref(), hero);
         }
-    }
 
-    #[test]
-    fn special_episode_code_does_not_require_an_episode_index() {
-        let mut item = video_item("Episode");
-        item.season_number = Some(0);
-
-        assert_eq!(episode_card_code(&item).as_deref(), Some("SP"));
-    }
-
-    #[test]
-    fn episode_code_preserves_the_server_range() {
-        let mut item = video_item("Episode");
-        item.season_number = Some(6);
-        item.episode_number = Some(1);
-        item.index_number_end = Some(2);
-
-        assert_eq!(episode_card_code(&item).as_deref(), Some("S6:E1-2"));
-    }
-
-    #[test]
-    fn card_title_keeps_the_movie_name_even_with_series_metadata() {
-        let mut item = video_item("Movie");
-        item.name = "Movie".to_owned();
-        item.series_name = Some("Unrelated series".to_owned());
-
-        assert_eq!(card_title(&item), "Movie");
+        check(
+            "Episode",
+            "Pilot",
+            Some("Series"),
+            Some(1),
+            Some(2),
+            None,
+            "Series",
+            Some("S1:E2"),
+            Some("S1 E2"),
+        );
+        check(
+            "Episode",
+            "Pilot",
+            None,
+            Some(0),
+            None,
+            None,
+            "Pilot",
+            Some("SP"),
+            None,
+        );
+        check(
+            "Episode",
+            "Part",
+            Some("Series"),
+            Some(6),
+            Some(1),
+            Some(2),
+            "Series",
+            Some("S6:E1-2"),
+            Some("S6 E1"),
+        );
+        check(
+            "Episode",
+            "NoS",
+            None,
+            None,
+            Some(2),
+            None,
+            "NoS",
+            None,
+            None,
+        );
+        check(
+            "Episode",
+            "NoE",
+            None,
+            Some(1),
+            None,
+            None,
+            "NoE",
+            None,
+            None,
+        );
+        check(
+            "Episode", "None", None, None, None, None, "None", None, None,
+        );
+        check(
+            "Movie",
+            "Movie",
+            Some("Unrelated"),
+            Some(1),
+            Some(1),
+            None,
+            "Movie",
+            None,
+            None,
+        );
     }
 }

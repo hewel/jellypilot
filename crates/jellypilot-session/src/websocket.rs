@@ -536,15 +536,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_delivery_preserves_supported_messages_and_skips_bad_messages() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+    async fn handle_message_decodes_supported_commands_skips_unknown_and_rejects_malformed() {
+        let (event_tx, mut event_rx) = mpsc::channel(12);
 
-        JellyfinWebSocket::handle_message(
-            r#"{"MessageType":"Play","Data":{"ItemIds":["item-1"],"PlayCommand":"PlayNow"}}"#,
-            &event_tx,
-        )
-        .await
-        .expect("play message handled");
         JellyfinWebSocket::handle_message(
             r#"{"MessageType":"Unsupported","Data":{"Name":"ignored"}}"#,
             &event_tx,
@@ -557,44 +551,6 @@ mod tests {
         )
         .await
         .is_err());
-        JellyfinWebSocket::handle_message(
-            r#"{"MessageType":"Playstate","Data":{"Command":"Pause"}}"#,
-            &event_tx,
-        )
-        .await
-        .expect("playstate message handled");
-        JellyfinWebSocket::handle_message(
-      r#"{"MessageType":"GeneralCommand","Data":{"Name":"SetVolume","Arguments":{"Volume":"50"}}}"#,
-      &event_tx,
-    )
-    .await
-    .expect("general command handled");
-
-        match next_event(&mut event_rx).await {
-            JellyfinWebSocketEvent::Command(JellyfinCommand::Play(request)) => {
-                assert_eq!(request.item_ids, ["item-1"]);
-                assert_eq!(request.play_command, "PlayNow");
-            }
-            event => panic!("unexpected event: {event:?}"),
-        }
-        match next_event(&mut event_rx).await {
-            JellyfinWebSocketEvent::Command(JellyfinCommand::Playstate(request)) => {
-                assert_eq!(request.command, "Pause");
-            }
-            event => panic!("unexpected event: {event:?}"),
-        }
-        match next_event(&mut event_rx).await {
-            JellyfinWebSocketEvent::Command(JellyfinCommand::GeneralCommand(command)) => {
-                assert_eq!(command.name, "SetVolume");
-            }
-            event => panic!("unexpected event: {event:?}"),
-        }
-        assert!(event_rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn emby_remote_control_commands_decode_to_provider_neutral_commands() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
 
         for message in [
             r#"{"MessageType":"Play","Data":{"ItemIds":["movie-1"],"PlayCommand":"PlayNow","StartPositionTicks":50000000,"AudioStreamIndex":1,"SubtitleStreamIndex":2}}"#,
@@ -608,7 +564,7 @@ mod tests {
         ] {
             JellyfinWebSocket::handle_message(message, &event_tx)
                 .await
-                .expect("Emby command should decode");
+                .expect("command should decode");
         }
 
         match next_event(&mut event_rx).await {
@@ -621,16 +577,19 @@ mod tests {
             }
             event => panic!("unexpected event: {event:?}"),
         }
-
-        for expected in ["Pause", "Seek", "Stop"] {
+        for (expected_command, expected_seek) in [
+            ("Pause", None),
+            ("Seek", Some(1_200_000_000)),
+            ("Stop", None),
+        ] {
             match next_event(&mut event_rx).await {
                 JellyfinWebSocketEvent::Command(JellyfinCommand::Playstate(request)) => {
-                    assert_eq!(request.command, expected);
+                    assert_eq!(request.command, expected_command);
+                    assert_eq!(request.seek_position_ticks, expected_seek);
                 }
                 event => panic!("unexpected event: {event:?}"),
             }
         }
-
         for expected in [
             "SetVolume",
             "ToggleMute",
@@ -644,7 +603,6 @@ mod tests {
                 event => panic!("unexpected event: {event:?}"),
             }
         }
-
         assert!(event_rx.try_recv().is_err());
     }
 

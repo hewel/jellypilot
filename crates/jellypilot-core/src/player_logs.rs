@@ -204,6 +204,14 @@ pub fn global() -> &'static Arc<PlayerLogs> {
 mod tests {
     use super::*;
 
+    fn retained_record_bytes(snapshot: &str) -> usize {
+        snapshot
+            .lines()
+            .filter(|line| !line.starts_with("[player "))
+            .map(|line| line.len() + 1)
+            .sum()
+    }
+
     #[test]
     fn capture_is_opt_in_and_disabling_preserves_existing_evidence() {
         let logs = PlayerLogs::new(4096);
@@ -223,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn secrets_are_removed_before_entering_the_buffer() {
+    fn secrets_and_interleaved_header_continuations_never_enter_snapshot() {
         let logs = PlayerLogs::new(16 * 1024);
         logs.set_enabled(true);
         for message in [
@@ -247,64 +255,48 @@ mod tests {
             "AO: [pipewire] 48000Hz 5.1(side) 6ch floatp",
         );
         logs.record(1, "cplayer", "info", "VO: [gpu-next] 3840x2160 vaapi[p010]");
-        let capture = logs.capture.lock().expect("capture lock");
-        let retained = capture.lines.iter().cloned().collect::<String>();
 
-        assert!(
-            !retained.contains("-secret"),
-            "secrets must never reach retained memory"
-        );
-        assert!(retained.contains("Bearer [REDACTED] accepted"));
-        assert!(retained.contains("[ao/pipewire] [v] starting audio playback"));
-        assert!(retained.contains("AO: [pipewire] 48000Hz 5.1(side) 6ch floatp"));
-        assert!(retained.contains("VO: [gpu-next] 3840x2160 vaapi[p010]"));
-    }
-
-    #[test]
-    fn overflowing_capture_keeps_recent_whole_records_and_reports_loss() {
-        let logs = PlayerLogs::new(256);
-        logs.set_enabled(true);
-        for index in 0..30 {
-            logs.record(1, "ad", "v", &format!("audio frame {index}"));
-        }
-        let snapshot = logs.snapshot();
-
-        assert!(snapshot.contains("player log truncated"));
-        assert!(!snapshot.contains("audio frame 0\n"));
-        assert!(snapshot.contains("audio frame 29\n"));
-        assert!(logs.capture.lock().expect("capture lock").bytes <= 256);
-    }
-
-    #[test]
-    fn separate_header_continuations_never_enter_capture_even_with_interleaved_events() {
-        let logs = PlayerLogs::new(4096);
-        logs.set_enabled(true);
+        // Interleaved indented continuation events from another module must also be stripped.
         logs.record(1, "ffmpeg", "v", "X-Private-Authentication: first-secret");
         logs.record(2, "demux", "v", "refresh seek to 1870.0");
         logs.record(1, "ffmpeg", "v", "  continuation-secret");
         logs.record(1, "ffmpeg", "v", "\tsecond-secret");
         logs.record(1, "cplayer", "v", "delaying audio start 22.6");
-        logs.record(1, "cplayer", "v", "starting audio playback");
-        let capture = logs.capture.lock().expect("capture lock");
-        let retained = capture.lines.iter().cloned().collect::<String>();
 
-        assert!(!retained.contains("-secret"));
-        assert!(retained.contains("refresh seek to 1870.0"));
-        assert!(retained.contains("delaying audio start 22.6"));
-        assert!(retained.contains("starting audio playback"));
+        let snapshot = logs.snapshot();
+        assert!(
+            !snapshot.contains("-secret"),
+            "secrets must never appear in captured output"
+        );
+        assert!(snapshot.contains("Bearer [REDACTED] accepted"));
+        assert!(snapshot.contains("[ao/pipewire] [v] starting audio playback"));
+        assert!(snapshot.contains("AO: [pipewire] 48000Hz 5.1(side) 6ch floatp"));
+        assert!(snapshot.contains("VO: [gpu-next] 3840x2160 vaapi[p010]"));
+        assert!(snapshot.contains("refresh seek to 1870.0"));
+        assert!(snapshot.contains("delaying audio start 22.6"));
     }
 
     #[test]
-    fn oversized_unicode_message_is_omitted_without_losing_following_records() {
-        let logs = PlayerLogs::new(1024);
+    fn bounded_capture_evicts_old_records_and_omits_oversized_unicode() {
+        let logs = PlayerLogs::new(256);
         logs.set_enabled(true);
-        logs.record(1, "ffmpeg", "debug", &"secret字".repeat(MAX_MESSAGE_BYTES));
-        logs.record(1, "ad", "v", "delaying audio start 22.6");
-        let snapshot = logs.snapshot();
+        for index in 0..30 {
+            logs.record(1, "ad", "v", &format!("audio frame {index}"));
+        }
+        let overflow_snapshot = logs.snapshot();
+        assert!(overflow_snapshot.contains("player log truncated"));
+        assert!(!overflow_snapshot.contains("audio frame 0\n"));
+        assert!(overflow_snapshot.contains("audio frame 29\n"));
+        assert!(retained_record_bytes(&overflow_snapshot) <= 256);
 
-        assert!(snapshot.contains("1 oversized messages omitted"));
-        assert!(!snapshot.contains("secret字"));
-        assert!(snapshot.contains("delaying audio start 22.6"));
-        assert!(logs.capture.lock().expect("capture lock").bytes <= 1024);
+        let bounded = PlayerLogs::new(1024);
+        bounded.set_enabled(true);
+        bounded.record(1, "ffmpeg", "debug", &"secret字".repeat(MAX_MESSAGE_BYTES));
+        bounded.record(1, "ad", "v", "delaying audio start 22.6");
+        let unicode_snapshot = bounded.snapshot();
+        assert!(unicode_snapshot.contains("1 oversized messages omitted"));
+        assert!(!unicode_snapshot.contains("secret字"));
+        assert!(unicode_snapshot.contains("delaying audio start 22.6"));
+        assert!(retained_record_bytes(&unicode_snapshot) <= 1024);
     }
 }

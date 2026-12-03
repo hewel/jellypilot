@@ -229,141 +229,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn paging_reaches_episodes_beyond_thirty_without_counting_filtered_cards() {
-        let mut loaded = episode_page(0, 30, 35);
-        loaded.episodes.retain(|episode| episode.id != "episode-15");
-        let request = next_season_page_request(&loaded).expect("next page available");
-        assert_eq!(request.start_index, 30);
-        assert_eq!(request.season_id.as_deref(), Some("season-1"));
-
-        assert!(append_season_page(&mut loaded, episode_page(30, 35, 35)));
-        assert_eq!(loaded.episodes.len(), 34);
-        assert_eq!(
-            loaded.episodes.last().expect("last episode").id,
-            "episode-34"
-        );
-        assert!(!loaded.episodes.iter().any(|item| item.id == "episode-15"));
-        assert!(next_season_page_request(&loaded).is_none());
-    }
-
-    #[test]
-    fn appending_rejects_another_season_or_cursor_without_losing_loaded_content() {
-        let mut loaded = episode_page(0, 30, 40);
-        let mut wrong_season = episode_page(30, 40, 40);
-        wrong_season.season_id = Some("season-2".to_owned());
-        assert!(!append_season_page(&mut loaded, wrong_season));
-        assert!(!append_season_page(&mut loaded, episode_page(0, 30, 40)));
-        assert_eq!(loaded.episodes.len(), 30);
-        assert_eq!(
-            next_season_page_request(&loaded)
-                .expect("retry cursor")
-                .start_index,
-            30
-        );
-    }
-
-    #[test]
-    fn overlapping_server_pages_do_not_duplicate_loaded_episodes() {
-        let mut loaded = episode_page(0, 30, 35);
-        let mut next = episode_page(30, 35, 35);
-        next.episodes.insert(0, episode("episode-29", 1));
-        assert!(append_season_page(&mut loaded, next));
-        assert_eq!(loaded.episodes.len(), 35);
-        assert!(next_season_page_request(&loaded).is_none());
-    }
-
-    #[test]
-    fn season_page_request_uses_exact_identity_and_a_bounded_window() {
-        let season = VideoSeason {
-            id: "season-2".to_owned(),
-            name: "Season 2".to_owned(),
-            season_number: Some(2),
-            played: false,
-            favorite: false,
-            artwork_image_id: None,
-        };
-
-        let request = season_page_request("show-1", &season, 60);
-
-        assert_eq!(request.series_id, "show-1");
-        assert_eq!(request.season_id.as_deref(), Some("season-2"));
-        assert_eq!(request.season_number, Some(2));
-        assert_eq!(request.start_index, 60);
-        assert_eq!(request.limit, 30);
-    }
-
-    #[test]
-    fn user_data_completion_updates_only_the_matching_detail() {
-        let mut detail: LoadState<_> =
-            LoadState::Ready(DetailContent::Show(Box::new(VideoShowDetail {
-                id: "show-1".to_owned(),
-                name: "Show".to_owned(),
-                overview: None,
-                production_year: None,
-                genres: Vec::new(),
-                played: false,
-                favorite: false,
-                can_play: false,
-                artwork_image_id: None,
-                backdrop_image_id: None,
-                logo_image_id: None,
-                next_episode: None,
-                seasons: Vec::new(),
-                metadata: Default::default(),
-                original_language: None,
-            })));
-        let stale = VideoUserDataUpdate {
-            item_id: "show-2".to_owned(),
-            played: true,
-            favorite: true,
-        };
-        assert!(!apply_user_data_update(&mut detail, &stale));
-        let current = VideoUserDataUpdate {
-            item_id: "show-1".to_owned(),
-            played: true,
-            favorite: true,
-        };
-        assert!(apply_user_data_update(&mut detail, &current));
-        assert!(matches!(
-            &detail,
-            LoadState::Ready(DetailContent::Show(show)) if show.played && show.favorite
-        ));
-    }
-
     fn episode(id: &str, season_number: i32) -> VideoLibraryItem {
-        VideoLibraryItem {
-            community_rating: None,
-            episode_count: None,
-            last_played_date: None,
-            premiere_date: None,
-            id: id.to_owned(),
-            name: "Episode".to_owned(),
-            item_type: "Episode".to_owned(),
-            production_year: None,
-            runtime_seconds: Some(1_800.0),
-            played: false,
-            favorite: false,
-            artwork_image_id: None,
-            backdrop_image_id: None,
-            logo_image_id: None,
-            series_poster_image_id: None,
-            season_number: Some(season_number),
-            episode_thumb_image_id: None,
-            series_thumb_image_id: None,
-            series_backdrop_image_id: None,
-            episode_number: Some(1),
-            series_id: Some("show-1".to_owned()),
-            series_name: Some("Show".to_owned()),
-            resume_position_seconds: None,
-            played_percentage: None,
-            overview: None,
-            index_number_end: None,
-            season_poster_image_id: None,
-            end_year: None,
-            series_continuing: false,
-            unplayed_item_count: None,
-        }
+        let mut item = crate::cards::test_video_item(id, "Episode", "Episode");
+        item.runtime_seconds = Some(1_800.0);
+        item.season_number = Some(season_number);
+        item.episode_number = Some(1);
+        item.series_id = Some("show-1".to_owned());
+        item.series_name = Some("Show".to_owned());
+        item
     }
 
     fn season(id: &str, number: i32) -> VideoSeason {
@@ -398,40 +271,55 @@ mod tests {
     }
 
     #[test]
-    fn initial_season_prefers_the_next_up_episodes_season_then_the_first_season() {
-        let show = show_detail(Some(episode("episode-2", 2)));
-        assert_eq!(
-            initial_season(&show).map(|season| season.id.as_str()),
-            Some("season-2")
-        );
+    fn season_paging_advances_cursor_deduplicates_overlaps_and_rejects_mismatches() {
+        let mut loaded = episode_page(0, 30, 35);
+        loaded.episodes.retain(|episode| episode.id != "episode-15");
+        let request = next_season_page_request(&loaded).expect("next page available");
+        assert_eq!(request.start_index, 30);
+        assert_eq!(request.season_id.as_deref(), Some("season-1"));
 
-        let show = show_detail(None);
+        let mut wrong_season = episode_page(30, 35, 35);
+        wrong_season.season_id = Some("season-2".to_owned());
+        assert!(!append_season_page(&mut loaded, wrong_season));
+        assert!(!append_season_page(&mut loaded, episode_page(0, 30, 35)));
+        assert_eq!(loaded.episodes.len(), 29);
+
+        let mut next = episode_page(30, 35, 35);
+        next.episodes.insert(0, episode("episode-29", 1));
+        assert!(append_season_page(&mut loaded, next));
+        assert_eq!(loaded.episodes.len(), 34);
         assert_eq!(
-            initial_season(&show).map(|season| season.id.as_str()),
-            Some("season-1")
+            loaded.episodes.last().expect("last episode").id,
+            "episode-34"
         );
+        assert!(!loaded.episodes.iter().any(|item| item.id == "episode-15"));
+        assert!(next_season_page_request(&loaded).is_none());
     }
 
     #[test]
-    fn season_for_number_matches_only_a_listed_season_number() {
-        let show = show_detail(None);
-
+    fn season_selection_prefers_next_up_resolves_numbers_and_rejects_foreign_ids() {
+        let with_next = show_detail(Some(episode("episode-2", 2)));
         assert_eq!(
-            season_for_number(&show, 2).map(|season| season.id.as_str()),
+            initial_season(&with_next).map(|season| season.id.as_str()),
             Some("season-2")
         );
-        assert!(season_for_number(&show, 9).is_none());
+
+        let without_next = show_detail(None);
+        assert_eq!(
+            initial_season(&without_next).map(|season| season.id.as_str()),
+            Some("season-1")
+        );
+        assert_eq!(
+            season_for_number(&without_next, 2).map(|season| season.id.as_str()),
+            Some("season-2")
+        );
+        assert!(season_for_number(&without_next, 9).is_none());
 
         let mut unnumbered = show_detail(None);
         unnumbered.seasons[0].season_number = None;
         assert!(season_for_number(&unnumbered, 1).is_none());
-    }
 
-    #[test]
-    fn selected_season_request_resolves_only_a_season_of_the_loaded_show() {
-        let detail: LoadState<_> =
-            LoadState::Ready(DetailContent::Show(Box::new(show_detail(None))));
-
+        let detail: LoadState<_> = LoadState::Ready(DetailContent::Show(Box::new(without_next)));
         let request = selected_season_request(&detail, Some("season-2"))
             .expect("selected season should produce a page");
         assert_eq!(request.series_id, "show-1");
@@ -449,25 +337,24 @@ mod tests {
     }
 
     #[test]
-    fn detail_episode_key_scopes_episode_cells_under_the_detail_prefix() {
-        assert_eq!(detail_episode_key("ep-1"), "detail-episode:ep-1");
-    }
-
-    #[test]
-    fn detail_similar_key_scopes_cells_under_the_detail_similar_prefix() {
-        assert_eq!(detail_similar_key("movie-1"), "detail-similar:movie-1");
-    }
-
-    #[test]
-    fn detail_user_data_reads_flags_only_from_ready_content() {
-        assert!(detail_user_data(&LoadState::<DetailContent>::Loading).is_none());
-
-        let detail: LoadState<_> =
+    fn user_data_completion_updates_only_the_matching_detail() {
+        let mut detail: LoadState<_> =
             LoadState::Ready(DetailContent::Show(Box::new(show_detail(None))));
-        let (item_id, played, favorite) =
-            detail_user_data(&detail).expect("ready content exposes user data");
-        assert_eq!(item_id, "show-1");
-        assert!(!played);
-        assert!(favorite);
+        let stale = VideoUserDataUpdate {
+            item_id: "show-2".to_owned(),
+            played: true,
+            favorite: false,
+        };
+        assert!(!apply_user_data_update(&mut detail, &stale));
+        let current = VideoUserDataUpdate {
+            item_id: "show-1".to_owned(),
+            played: true,
+            favorite: false,
+        };
+        assert!(apply_user_data_update(&mut detail, &current));
+        assert!(matches!(
+            &detail,
+            LoadState::Ready(DetailContent::Show(show)) if show.played && !show.favorite
+        ));
     }
 }

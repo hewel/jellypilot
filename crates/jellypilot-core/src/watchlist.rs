@@ -499,47 +499,12 @@ mod tests {
     }
 
     fn scope(provider: MediaServerProvider, server_url: &str, user_id: &str) -> ProfileScope {
-        ProfileScope::new(provider, server_url, user_id).expect("profile scope should be valid")
-    }
-
-    fn item(id: &str, name: &str, item_type: &str) -> VideoLibraryItem {
-        VideoLibraryItem {
-            community_rating: None,
-            episode_count: None,
-            last_played_date: None,
-            premiere_date: None,
-            id: id.to_owned(),
-            name: name.to_owned(),
-            item_type: item_type.to_owned(),
-            production_year: None,
-            runtime_seconds: None,
-            played: false,
-            favorite: false,
-            artwork_image_id: None,
-            backdrop_image_id: None,
-            logo_image_id: None,
-            series_poster_image_id: None,
-            episode_thumb_image_id: None,
-            series_thumb_image_id: None,
-            series_backdrop_image_id: None,
-            season_poster_image_id: None,
-            season_number: None,
-            episode_number: None,
-            index_number_end: None,
-            series_id: None,
-            series_name: None,
-            end_year: None,
-            series_continuing: false,
-            unplayed_item_count: None,
-            resume_position_seconds: None,
-            played_percentage: None,
-            overview: None,
-        }
+        ProfileScope::new(provider, server_url, user_id).unwrap()
     }
 
     fn record(scope: ProfileScope, id: &str, added_at: u64) -> WatchlistRecord {
-        WatchlistRecord::from_item(scope, &item(id, id, "Movie"), added_at)
-            .expect("watchlist record should be valid")
+        let item = crate::cards::test_video_item(id, id, "Movie");
+        WatchlistRecord::from_item(scope, &item, added_at).unwrap()
     }
 
     fn clean(path: &Path) {
@@ -549,190 +514,117 @@ mod tests {
     }
 
     #[test]
-    fn profile_scope_normalizes_identity_without_merging_distinct_accounts() {
+    fn scope_normalization_ordering_idempotency_and_episode_metadata_survive_reload() {
         let normalized = scope(
             MediaServerProvider::Jellyfin,
             " https://example.test/base/// ",
             " user-1 ",
         );
-        let other_provider = scope(
-            MediaServerProvider::Emby,
-            "https://example.test/base",
-            "user-1",
+        assert_eq!(
+            (normalized.server_url(), normalized.user_id()),
+            ("https://example.test/base", "user-1")
         );
-        let other_user = scope(
-            MediaServerProvider::Jellyfin,
-            "https://example.test/base",
-            "user-2",
+        assert_ne!(
+            normalized,
+            scope(
+                MediaServerProvider::Emby,
+                "https://example.test/base",
+                "user-1"
+            )
         );
-
-        assert_eq!(normalized.server_url(), "https://example.test/base");
-        assert_eq!(normalized.user_id(), "user-1");
-        assert_ne!(normalized, other_provider);
-        assert_ne!(normalized, other_user);
-    }
-
-    #[test]
-    fn missing_file_loads_an_empty_store() {
-        let path = test_path("missing");
-        clean(&path);
-        let store = WatchlistStore::load_at(path.clone()).expect("missing watchlist should load");
-
-        assert!(store
-            .records_for(&scope(
+        assert_ne!(
+            normalized,
+            scope(
                 MediaServerProvider::Jellyfin,
-                "https://one.test",
-                "user"
-            ))
-            .is_empty());
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn add_is_idempotent_and_records_are_newest_first_after_reload() {
-        let path = test_path("add-order");
-        clean(&path);
-        let profile = scope(MediaServerProvider::Jellyfin, "https://one.test", "user");
-        let mut store = WatchlistStore::load_at(path.clone()).expect("store should load");
-
-        assert!(store
-            .add(record(profile.clone(), "older", 10))
-            .expect("older record should save"));
-        assert!(store
-            .add(record(profile.clone(), "newer", 20))
-            .expect("newer record should save"));
-        assert!(!store
-            .add(record(profile.clone(), "older", 30))
-            .expect("duplicate add should be a no-op"));
-
-        let reloaded = WatchlistStore::load_at(path.clone()).expect("saved store should reload");
-        assert_eq!(
-            reloaded
-                .records_for(&profile)
-                .iter()
-                .map(WatchlistRecord::item_id)
-                .collect::<Vec<_>>(),
-            vec!["newer", "older"]
+                "https://example.test/base",
+                "user-2"
+            )
         );
-        assert_eq!(reloaded.records_for(&profile)[1].added_at_unix_millis(), 10);
-        clean(&path);
-    }
 
-    #[test]
-    fn matching_item_ids_remain_isolated_by_profile_scope() {
-        let path = test_path("scope-isolation");
+        let path = test_path("order-and-metadata");
         clean(&path);
-        let first = scope(MediaServerProvider::Jellyfin, "https://one.test", "user");
-        let second = scope(MediaServerProvider::Jellyfin, "https://two.test", "user");
-        let mut store = WatchlistStore::load_at(path.clone()).expect("store should load");
+        let mut store = WatchlistStore::load_at(path.clone()).unwrap();
+        assert!(store.records_for(&normalized).is_empty() && !path.exists());
+        assert!(store.add(record(normalized.clone(), "older", 10)).unwrap());
+        assert!(store.add(record(normalized.clone(), "newer", 20)).unwrap());
+        assert!(!store.add(record(normalized.clone(), "older", 30)).unwrap());
 
-        store
-            .add(record(first.clone(), "same-id", 10))
-            .expect("first account should save");
-        store
-            .add(record(second.clone(), "same-id", 20))
-            .expect("second account should save");
-        store
-            .remove(&first, "same-id")
-            .expect("first account should remove");
-
-        assert!(!store.contains(&first, "same-id"));
-        assert!(store.contains(&second, "same-id"));
-        clean(&path);
-    }
-
-    #[test]
-    fn remove_scope_preserves_every_other_profile() {
-        let path = test_path("scope-cleanup");
-        clean(&path);
-        let selected = scope(MediaServerProvider::Emby, "https://one.test", "user-1");
-        let retained = scope(MediaServerProvider::Emby, "https://one.test", "user-2");
-        let mut store = WatchlistStore::load_at(path.clone()).expect("store should load");
-        store
-            .add(record(selected.clone(), "one", 10))
-            .expect("selected record should save");
-        store
-            .add(record(selected.clone(), "two", 20))
-            .expect("selected record should save");
-        store
-            .add(record(retained.clone(), "three", 30))
-            .expect("retained record should save");
-
-        assert_eq!(
-            store
-                .remove_scope(&selected)
-                .expect("selected scope should clear"),
-            2
-        );
-        assert!(store.records_for(&selected).is_empty());
-        assert_eq!(store.records_for(&retained).len(), 1);
-        clean(&path);
-    }
-
-    #[test]
-    fn episode_fallback_metadata_survives_serialization() {
-        let path = test_path("episode-fallback");
-        clean(&path);
-        let profile = scope(MediaServerProvider::Jellyfin, "https://one.test", "user");
-        let mut episode = item("episode", "Pilot", "Episode");
+        let mut episode = crate::cards::test_video_item("episode", "Pilot", "Episode");
         episode.series_name = Some("Example Show".to_owned());
         episode.season_number = Some(1);
         episode.episode_number = Some(2);
-        let mut store = WatchlistStore::load_at(path.clone()).expect("store should load");
         store
-            .add(
-                WatchlistRecord::from_item(profile.clone(), &episode, 10)
-                    .expect("episode should map"),
-            )
-            .expect("episode should save");
+            .add(WatchlistRecord::from_item(normalized.clone(), &episode, 15).unwrap())
+            .unwrap();
 
-        let reloaded = WatchlistStore::load_at(path.clone()).expect("store should reload");
-        let saved = &reloaded.records_for(&profile)[0];
-        assert_eq!(saved.name(), "Pilot");
-        assert_eq!(saved.item_type(), "Episode");
-        assert_eq!(saved.series_name(), Some("Example Show"));
-        assert_eq!(saved.season_number(), Some(1));
-        assert_eq!(saved.episode_number(), Some(2));
-        clean(&path);
-    }
-
-    #[test]
-    fn unsupported_version_is_rejected_without_rewriting_the_file() {
-        let path = test_path("unsupported-version");
-        clean(&path);
-        let contents = r#"{"version":2,"records":[]}"#;
-        fs::write(&path, contents).expect("fixture should write");
-
-        let error = WatchlistStore::load_at(path.clone())
-            .err()
-            .expect("unknown version should fail");
-
-        assert!(matches!(error, WatchlistError::UnsupportedVersion(2)));
+        let reloaded = WatchlistStore::load_at(path.clone()).unwrap();
+        let records = reloaded.records_for(&normalized);
+        let ids: Vec<_> = records.iter().map(WatchlistRecord::item_id).collect();
+        assert_eq!(ids, vec!["newer", "episode", "older"]);
+        assert_eq!(records[2].added_at_unix_millis(), 10);
         assert_eq!(
-            fs::read_to_string(&path).expect("fixture should remain"),
-            contents
+            (
+                records[1].series_name(),
+                records[1].season_number(),
+                records[1].episode_number()
+            ),
+            (Some("Example Show"), Some(1), Some(2))
         );
         clean(&path);
     }
 
     #[test]
-    fn failed_atomic_write_preserves_memory_and_existing_file() {
-        let path = test_path("atomic-failure");
+    fn scope_isolation_and_remove_scope_preserve_other_profiles() {
+        let path = test_path("scope-isolation");
+        clean(&path);
+        let first = scope(MediaServerProvider::Jellyfin, "https://one.test", "user-1");
+        let second = scope(MediaServerProvider::Jellyfin, "https://two.test", "user-1");
+        let third = scope(MediaServerProvider::Emby, "https://one.test", "user-2");
+        let mut store = WatchlistStore::load_at(path.clone()).unwrap();
+        for (s, id, ts) in [
+            (&first, "same-id", 10),
+            (&first, "extra", 15),
+            (&second, "same-id", 20),
+            (&third, "three", 30),
+        ] {
+            store.add(record(s.clone(), id, ts)).unwrap();
+        }
+        store.remove(&first, "same-id").unwrap();
+        assert!(!store.contains(&first, "same-id") && store.contains(&second, "same-id"));
+        assert_eq!(store.remove_scope(&first).unwrap(), 1);
+        assert!(store.records_for(&first).is_empty());
+        assert_eq!(
+            (
+                store.records_for(&second).len(),
+                store.records_for(&third).len()
+            ),
+            (1, 1)
+        );
+        clean(&path);
+    }
+
+    #[test]
+    fn unsupported_version_and_failed_atomic_write_preserve_existing_state() {
+        let path = test_path("errors");
         clean(&path);
         let profile = scope(MediaServerProvider::Jellyfin, "https://one.test", "user");
-        let mut store = WatchlistStore::load_at(path.clone()).expect("store should load");
-        store
-            .add(record(profile.clone(), "original", 10))
-            .expect("original record should save");
-        let original_file = fs::read_to_string(&path).expect("original file should exist");
-        fs::create_dir(temporary_path(&path)).expect("blocking temp directory should exist");
+        let mut store = WatchlistStore::load_at(path.clone()).unwrap();
+        store.add(record(profile.clone(), "original", 10)).unwrap();
+        let original_file = fs::read_to_string(&path).unwrap();
 
+        fs::create_dir(temporary_path(&path)).unwrap();
         assert!(store.add(record(profile.clone(), "candidate", 20)).is_err());
         assert!(!store.contains(&profile, "candidate"));
-        assert_eq!(
-            fs::read_to_string(&path).expect("original file should remain"),
-            original_file
-        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original_file);
+        fs::remove_dir(temporary_path(&path)).unwrap();
+
+        let unsupported = r#"{"version":2,"records":[]}"#;
+        fs::write(&path, unsupported).unwrap();
+        assert!(matches!(
+            WatchlistStore::load_at(path.clone()),
+            Err(WatchlistError::UnsupportedVersion(2))
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), unsupported);
         clean(&path);
     }
 }

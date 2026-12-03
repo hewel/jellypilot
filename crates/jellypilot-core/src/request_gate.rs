@@ -267,240 +267,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn login_completion_after_disconnect_is_rejected() {
-        let mut gate = RequestGate::default();
-        let login = gate.begin_login();
-        gate.disconnect();
-
-        assert!(!gate.finish_login(login));
-    }
-
-    #[test]
-    fn earlier_login_completion_after_relogin_is_rejected() {
-        let mut gate = RequestGate::default();
-        let earlier = gate.begin_login();
-        let current = gate.begin_login();
-
-        assert!(!gate.finish_login(earlier));
-        assert!(gate.finish_login(current));
-    }
-
-    #[test]
-    fn login_progress_is_current_only_for_the_active_login_generation() {
-        let mut gate = RequestGate::default();
-        let earlier = gate.begin_login();
-        let current = gate.begin_login();
-
-        assert!(!gate.is_current_login(earlier));
-        assert!(gate.is_current_login(current));
-
-        gate.disconnect();
-        assert!(!gate.is_current_login(current));
-    }
-
-    #[test]
-    fn detail_completion_after_navigation_is_rejected() {
-        let mut gate = RequestGate::default();
-        let detail = gate.begin_detail();
-        gate.navigate();
-
-        assert!(!gate.finish_detail(detail));
-    }
-
-    #[test]
-    fn earlier_detail_completion_after_new_selection_is_rejected() {
-        let mut gate = RequestGate::default();
-        let earlier = gate.begin_detail();
-        let current = gate.begin_detail();
-
-        assert!(!gate.finish_detail(earlier));
-        assert!(gate.finish_detail(current));
-    }
-
-    #[test]
-    fn earlier_home_completion_after_retry_is_rejected() {
-        let mut gate = RequestGate::default();
-        let earlier = gate.begin_home();
-        let current = gate.begin_home();
-
-        assert!(!gate.finish_home(earlier));
-        assert!(gate.finish_home(current));
-    }
-
-    #[test]
-    fn home_completion_after_disconnect_is_rejected() {
-        let mut gate = RequestGate::default();
-        let home = gate.begin_home();
-        gate.disconnect();
-
-        assert!(!gate.finish_home(home));
-    }
-
-    #[test]
-    fn detail_token_can_gate_a_nested_season_request() {
-        let mut gate = RequestGate::default();
-        let show = gate.begin_detail();
-        assert!(gate.finish_detail(show));
-
-        let season = gate.begin_detail();
-        assert!(gate.finish_detail(season));
-    }
-
-    #[test]
-    fn detail_aux_kinds_are_isolated() {
-        let mut gate = RequestGate::default();
-        gate.set_detail_item(Some("item-1".to_owned()));
-        let streams = gate
-            .begin_detail_aux(DetailAuxKind::Streams)
-            .expect("streams aux requires a detail item");
-        let recommendations = gate
-            .begin_detail_aux(DetailAuxKind::Recommendations)
-            .expect("recommendations aux requires a detail item");
-
-        assert!(gate.finish_detail_aux(streams));
-        assert!(gate.finish_detail_aux(recommendations));
-    }
-
-    #[test]
-    fn detail_aux_item_mismatch_is_rejected() {
-        let mut gate = RequestGate::default();
-        gate.set_detail_item(Some("item-1".to_owned()));
-        let token = gate
-            .begin_detail_aux(DetailAuxKind::Streams)
-            .expect("streams aux requires a detail item");
-        gate.set_detail_item(Some("item-2".to_owned()));
-
-        assert!(!gate.finish_detail_aux(token));
-    }
-
-    #[test]
-    fn navigate_rejects_detail_aux_after_reopening_the_same_item() {
-        let mut gate = RequestGate::default();
-        gate.set_detail_item(Some("item-1".to_owned()));
-        let similar = gate
-            .begin_detail_aux(DetailAuxKind::SimilarItems)
-            .expect("similar-items aux requires a detail item");
-        let season_neighbors = gate
-            .begin_detail_aux(DetailAuxKind::SeasonNeighbors)
-            .expect("season-neighbor aux requires a detail item");
-        gate.navigate();
-        gate.set_detail_item(Some("item-1".to_owned()));
-
-        assert!(!gate.finish_detail_aux(similar));
-        assert!(!gate.finish_detail_aux(season_neighbors));
-    }
-
-    #[test]
-    fn season_back_keeps_displayed_detail_aux_valid() {
-        let mut gate = RequestGate::default();
-        gate.set_detail_item(Some("show-1".to_owned()));
-        gate.begin_detail();
-        let streams = gate
-            .begin_detail_aux(DetailAuxKind::Streams)
-            .expect("streams aux requires a detail item");
-
-        gate.cancel_detail_loads();
-
-        assert!(gate.finish_detail_aux(streams));
-        assert!(gate.begin_detail_aux(DetailAuxKind::SimilarItems).is_some());
-    }
-
-    #[test]
-    fn season_paging_does_not_invalidate_detail_aux() {
-        let mut gate = RequestGate::default();
-        gate.set_detail_item(Some("show-1".to_owned()));
-        gate.begin_detail();
-        let recommendations = gate
-            .begin_detail_aux(DetailAuxKind::Recommendations)
-            .expect("recommendations aux requires a detail item");
-
-        gate.begin_detail();
-
-        assert!(gate.finish_detail_aux(recommendations));
-    }
-
-    #[test]
-    fn same_kind_aux_is_latest_wins() {
-        let mut gate = RequestGate::default();
-        gate.set_detail_item(Some("show-1".to_owned()));
-        let earlier = gate
-            .begin_detail_aux(DetailAuxKind::Streams)
-            .expect("streams aux requires a detail item");
-        let current = gate
-            .begin_detail_aux(DetailAuxKind::Streams)
-            .expect("streams aux requires a detail item");
-
-        assert!(!gate.finish_detail_aux(earlier));
-        assert!(gate.finish_detail_aux(current));
-    }
-
-    #[test]
-    fn invalidate_detail_aux_rejects_outstanding_token() {
-        let mut gate = RequestGate::default();
-        gate.set_detail_item(Some("show-1".to_owned()));
-        let similar = gate
-            .begin_detail_aux(DetailAuxKind::SimilarItems)
-            .expect("similar-items aux requires a detail item");
-        gate.invalidate_detail_aux(DetailAuxKind::SimilarItems);
-
-        assert!(!gate.finish_detail_aux(similar));
-    }
-
-    #[test]
-    fn disconnect_invalidates_session_families_but_not_remote_or_image_cache() {
-        let mut gate = RequestGate::default();
-        let login = gate.begin_login();
-        let session = gate.current_session();
-        let home = gate.begin_home();
-        let detail = gate.begin_detail();
-        gate.set_detail_item(Some("item-1".to_owned()));
-        let aux = gate
-            .begin_detail_aux(DetailAuxKind::SeasonNeighbors)
-            .expect("season-neighbor aux requires a detail item");
-        let remote = gate.begin_remote();
-        let play = gate.begin_remote_play();
-        let image = gate.begin_image_cache();
-
-        gate.disconnect();
-
-        assert!(!gate.is_current_session(session));
-        assert!(!gate.finish_login(login));
-        assert!(!gate.finish_home(home));
-        assert!(!gate.finish_detail(detail));
-        assert!(!gate.finish_detail_aux(aux));
-        assert!(gate.is_current_remote(remote));
-        assert!(gate.is_current_remote_play(play));
-        assert!(gate.finish_image_cache(image));
-    }
-
-    #[test]
-    fn begin_remote_invalidates_outstanding_play_tokens() {
-        let mut gate = RequestGate::default();
-        let remote = gate.begin_remote();
-        let play = gate.begin_remote_play();
-        assert!(gate.is_current_remote(remote));
-        assert!(gate.is_current_remote_play(play));
-
-        let next_remote = gate.begin_remote();
-        assert!(!gate.is_current_remote(remote));
-        assert!(!gate.is_current_remote_play(play));
-        assert!(gate.is_current_remote(next_remote));
-
-        let next_play = gate.begin_remote_play();
-        assert!(gate.is_current_remote_play(next_play));
-    }
-
-    #[test]
-    fn earlier_image_cache_completion_after_retry_is_rejected() {
-        let mut gate = RequestGate::default();
-        let earlier = gate.begin_image_cache();
-        let current = gate.begin_image_cache();
-
-        assert!(!gate.finish_image_cache(earlier));
-        assert!(gate.finish_image_cache(current));
-    }
-
-    #[test]
     fn stateful_property_preserves_session_remote_and_aux_invariants() {
         use crate::prop_test::{check_stateful, Rng};
 
@@ -629,6 +395,7 @@ mod tests {
                             }
                         }
                         Action::Disconnect => {
+                            let prior_session = gate.current_session();
                             gate.disconnect();
                             session += 1;
                             active_login = None;
@@ -636,6 +403,11 @@ mod tests {
                             active_detail = None;
                             detail_item = None;
                             aux_live = [false; 4];
+                            if gate.is_current_session(prior_session) {
+                                return Err(format!(
+                                    "step {step}: prior session stayed current after disconnect"
+                                ));
+                            }
                             for old in &logins {
                                 if gate.is_current_login(*old) {
                                     return Err(format!(

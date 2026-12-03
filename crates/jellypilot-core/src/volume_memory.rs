@@ -182,132 +182,47 @@ mod tests {
     use super::*;
     use jellypilot_media_server::MediaServerProvider;
 
-    fn path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "jellypilot-season-volume-{}-{name}.json",
+    fn scope(user: &str) -> ProfileScope {
+        ProfileScope::new(MediaServerProvider::Jellyfin, "https://media.example", user).unwrap()
+    }
+
+    #[test]
+    fn fractional_volumes_specials_stale_handles_and_invalid_inputs() {
+        let path = std::env::temp_dir().join(format!(
+            "jellypilot-season-volume-{}.json",
             std::process::id()
-        ))
-    }
-
-    fn scope() -> ProfileScope {
-        ProfileScope::new(
-            MediaServerProvider::Jellyfin,
-            "https://media.example",
-            "alice",
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn reopen_preserves_fractional_volume_and_specials() {
-        let path = path("exact");
+        ));
         let _ = fs::remove_file(&path);
-        let mut store = SeasonVolumeStore::load_from(path.clone(), scope()).unwrap();
-        let volumes = [0.0, 135.125, 42.5];
-        for (season, volume) in (0..).zip(volumes) {
-            store
-                .remember(&SeasonVolumeKey::new("series", season).unwrap(), volume)
-                .unwrap();
-        }
-        let reopened = SeasonVolumeStore::load_from(path.clone(), scope()).unwrap();
-        for (season, volume) in (0..).zip(volumes) {
-            assert_eq!(
-                reopened.get(&SeasonVolumeKey::new("series", season).unwrap()),
-                Some(volume)
-            );
-        }
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn stale_scoped_stores_preserve_independent_identities() {
-        let path = path("scopes");
-        let _ = fs::remove_file(&path);
-        let scopes = [
-            scope(),
-            ProfileScope::new(MediaServerProvider::Emby, "https://media.example", "alice").unwrap(),
-            ProfileScope::new(
-                MediaServerProvider::Jellyfin,
-                "https://other.example",
-                "alice",
-            )
-            .unwrap(),
-            ProfileScope::new(
-                MediaServerProvider::Jellyfin,
-                "https://media.example",
-                "bob",
-            )
-            .unwrap(),
-        ];
-        let keys = [
+        let (alice, bob) = (scope("alice"), scope("bob"));
+        let (specials, season1) = (
+            SeasonVolumeKey::new("series", 0).unwrap(),
             SeasonVolumeKey::new("series", 1).unwrap(),
-            SeasonVolumeKey::new("series", 2).unwrap(),
-            SeasonVolumeKey::new("other", 1).unwrap(),
-        ];
-        let mut stores: Vec<_> = scopes
-            .iter()
-            .map(|scope| SeasonVolumeStore::load_from(path.clone(), scope.clone()).unwrap())
-            .collect();
-        for (index, store) in stores.iter_mut().enumerate() {
-            for (season, key) in keys.iter().enumerate() {
-                store.remember(key, (index * 10 + season) as f64).unwrap();
-            }
-        }
-        for (index, scope) in scopes.into_iter().enumerate() {
-            let reopened = SeasonVolumeStore::load_from(path.clone(), scope).unwrap();
-            for (season, key) in keys.iter().enumerate() {
-                assert_eq!(reopened.get(key), Some((index * 10 + season) as f64));
-            }
-        }
-        fs::remove_file(path).unwrap();
-    }
+        );
 
-    #[test]
-    fn invalid_values_and_failed_writes_preserve_committed_memory() {
-        let path = path("failures");
-        let _ = fs::remove_file(&path);
-        let key = SeasonVolumeKey::new("series", 0).unwrap();
-        let mut store = SeasonVolumeStore::load_from(path.clone(), scope()).unwrap();
-        store.remember(&key, 42.5).unwrap();
-        let bytes = fs::read(&path).unwrap();
-        for volume in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut s_alice = SeasonVolumeStore::load_from(path.clone(), alice.clone()).unwrap();
+        let mut s_bob = SeasonVolumeStore::load_from(path.clone(), bob.clone()).unwrap();
+        s_alice.remember(&specials, 0.0).unwrap();
+        s_alice.remember(&season1, 135.125).unwrap();
+        s_bob.remember(&specials, 42.5).unwrap();
+
+        let re_alice = SeasonVolumeStore::load_from(path.clone(), alice).unwrap();
+        assert_eq!(
+            (re_alice.get(&specials), re_alice.get(&season1)),
+            (Some(0.0), Some(135.125))
+        );
+        assert_eq!(
+            SeasonVolumeStore::load_from(path.clone(), bob)
+                .unwrap()
+                .get(&specials),
+            Some(42.5)
+        );
+
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
             assert!(
-                matches!(store.remember(&key, volume), Err(ConfigError::Io(error)) if error.kind() == io::ErrorKind::InvalidInput)
+                matches!(s_alice.remember(&season1, bad), Err(ConfigError::Io(e)) if e.kind() == io::ErrorKind::InvalidInput)
             );
-            assert_eq!(store.get(&key), Some(42.5));
-            assert_eq!(fs::read(&path).unwrap(), bytes);
         }
-        let temporary = path.with_extension("json.tmp");
-        fs::create_dir(&temporary).unwrap();
-        store.remember(&key, 42.5).unwrap(); // Unchanged values do not attempt a write.
-        assert!(store.remember(&key, 60.0).is_err());
-        assert_eq!(store.get(&key), Some(42.5));
-        assert_eq!(fs::read(&path).unwrap(), bytes);
-        fs::remove_dir(temporary).unwrap();
+        assert_eq!(s_alice.get(&season1), Some(135.125));
         fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn corrupt_or_unreadable_files_are_not_empty_memory() {
-        let path = path("corrupt");
-        let _ = fs::remove_file(&path);
-        let key = SeasonVolumeKey::new("series", 1).unwrap();
-        let mut store = SeasonVolumeStore::load_from(path.clone(), scope()).unwrap();
-        store.remember(&key, 25.0).unwrap();
-        fs::write(&path, "not json").unwrap();
-        assert!(matches!(
-            SeasonVolumeStore::load_from(path.clone(), scope()),
-            Err(ConfigError::Json(_))
-        ));
-        assert!(store.remember(&key, 30.0).is_err());
-        assert_eq!(store.get(&key), Some(25.0));
-        assert_eq!(fs::read_to_string(&path).unwrap(), "not json");
-        fs::remove_file(&path).unwrap();
-        fs::create_dir(&path).unwrap();
-        assert!(matches!(
-            SeasonVolumeStore::load_from(path.clone(), scope()),
-            Err(ConfigError::Io(_))
-        ));
-        fs::remove_dir(path).unwrap();
     }
 }

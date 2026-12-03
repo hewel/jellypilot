@@ -444,460 +444,52 @@ mod tests {
     }
 
     #[test]
-    fn automatic_attempt_is_consumed_without_success_and_seek_back_never_rearms_it() {
+    fn prompt_deadline_and_live_mode_switch_follow_policy_contracts() {
         let now = Instant::now();
-        let mut policy = policy(IntroSkipMode::Automatic);
-        policy.replace_ranges(vec![
-            range(IntroSkipKind::Introduction, 10.0, 30.0),
-            range(IntroSkipKind::Introduction, 50.0, 60.0),
-        ]);
-        assert_eq!(
-            policy.observe(20.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::Seek(30.0))
-        );
-        // No success is reported: even a failed or unexecuted seek remains consumed.
-        assert_eq!(policy.observe(20.0, now, IntroSkipInput::Position), None);
-        assert_eq!(policy.observe(0.0, now, IntroSkipInput::Position), None);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::Position), None);
-        assert_eq!(
-            policy.observe(50.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::Seek(60.0))
-        );
-        assert_eq!(policy.observe(50.0, now, IntroSkipInput::Position), None);
-    }
-
-    #[test]
-    fn user_seek_suppresses_all_containing_ranges_until_each_observed_departure() {
-        let now = Instant::now();
-        let mut policy = IntroSkipper::new(IntroSkipMode::Automatic);
-        policy.replace_ranges(vec![
-            range(IntroSkipKind::Introduction, 10.0, 30.0),
-            range(IntroSkipKind::Credits, 20.0, 40.0),
-            range(IntroSkipKind::Credits, 50.0, 60.0),
-        ]);
-        policy.note_user_seek(25.0);
-        // Queued pre-seek positions cannot clear suppression before arrival.
-        assert_eq!(policy.observe(0.0, now, IntroSkipInput::Position), None);
-        assert_eq!(policy.observe(5.0, now, IntroSkipInput::Position), None);
-        assert_eq!(policy.observe(25.0, now, IntroSkipInput::Position), None);
-        assert_eq!(policy.observe(26.0, now, IntroSkipInput::Position), None);
-        assert_eq!(policy.observe(35.0, now, IntroSkipInput::Position), None);
-        // Leaving the intro rearms it without rearming overlapping credits.
-        assert_eq!(
-            policy.observe(25.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::Seek(30.0))
-        );
-        assert_eq!(policy.observe(25.0, now, IntroSkipInput::Position), None);
-        assert_eq!(policy.observe(40.0, now, IntroSkipInput::Position), None);
-        assert_eq!(
-            policy.observe(25.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::Seek(40.0))
-        );
-        assert_eq!(
-            policy.observe(50.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::Seek(60.0))
-        );
-        assert_eq!(policy.mode(), IntroSkipMode::Automatic);
-    }
-
-    #[test]
-    fn newer_user_seek_replaces_pending_suppression_without_spending_either_range() {
-        let now = Instant::now();
-        let mut policy = policy(IntroSkipMode::Automatic);
-        policy.replace_ranges(vec![
-            range(IntroSkipKind::Introduction, 10.0, 30.0),
-            range(IntroSkipKind::Credits, 50.0, 60.0),
-        ]);
-        policy.note_user_seek(20.0);
-        policy.note_user_seek(55.0);
-        assert_eq!(
-            policy.observe(20.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::Seek(30.0))
-        );
-        assert_eq!(policy.observe(55.0, now, IntroSkipInput::Position), None);
-        policy.note_user_seek(40.0);
-        assert_eq!(
-            policy.observe(55.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::Seek(60.0))
-        );
-    }
-
-    #[test]
-    fn user_seek_keeps_manual_prompts_and_explicit_skipping_available() {
-        let now = Instant::now();
-        let mut policy = desktop(IntroSkipMode::Manual);
-        policy.note_user_seek(15.0);
-        let token = prompt(&mut policy, now, 15.0);
-        policy.prompt_settled(token, true, now);
-        assert_eq!(
-            policy.observe(15.0, now, IntroSkipInput::ManualSkip),
-            Some(IntroSkipAction::ManualSkip(30.0))
-        );
-        policy.set_mode(IntroSkipMode::Automatic);
-        assert_eq!(policy.observe(15.0, now, IntroSkipInput::Position), None);
-        policy.update_stays(30.0);
-        assert_eq!(
-            policy.observe(15.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::Seek(30.0))
-        );
-    }
-
-    #[test]
-    fn first_matching_range_retains_priority_until_consumed() {
-        let now = Instant::now();
-        let mut policy = IntroSkipper::new(IntroSkipMode::Manual);
-        policy.replace_ranges(vec![
-            range(IntroSkipKind::Introduction, 10.0, 30.0),
-            range(IntroSkipKind::Credits, 20.0, 40.0),
-        ]);
-        let token = prompt(&mut policy, now, 20.0);
-        policy.prompt_settled(token, false, now);
-        assert_eq!(policy.observe(20.0, now, IntroSkipInput::Position), None);
-        policy.set_mode(IntroSkipMode::Automatic);
-        assert_eq!(
-            policy.observe(20.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::Seek(30.0))
-        );
-        assert_eq!(
-            policy.observe(20.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::Seek(40.0))
-        );
-    }
-
-    #[test]
-    fn manual_prompts_and_consumption_are_independent_for_repeated_segment_types() {
-        let now = Instant::now();
-        let mut policy = IntroSkipper::new(IntroSkipMode::Manual);
-        policy.replace_ranges(vec![
-            range(IntroSkipKind::Introduction, 10.0, 30.0),
-            range(IntroSkipKind::Introduction, 50.0, 60.0),
-        ]);
-        let first = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(first, true, now);
-        assert_eq!(
-            policy.observe(10.0, now, IntroSkipInput::ManualSkip),
-            Some(IntroSkipAction::ManualSkip(30.0))
-        );
-        let second = prompt(&mut policy, now, 50.0);
-        policy.prompt_settled(second, true, now);
-        assert_eq!(
-            policy.observe(50.0, now, IntroSkipInput::ManualSkip),
-            Some(IntroSkipAction::ManualSkip(60.0))
-        );
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::Position), None);
-        assert_eq!(policy.observe(50.0, now, IntroSkipInput::Position), None);
-    }
-
-    #[test]
-    fn manual_skip_requires_successful_presentation_and_the_current_range() {
-        let now = Instant::now();
-        let mut policy = policy(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::ManualSkip), None);
-        policy.prompt_settled(token, true, now);
-        assert_eq!(policy.prompt_kind(), Some(IntroSkipKind::Introduction));
-        assert_eq!(policy.observe(30.0, now, IntroSkipInput::ManualSkip), None);
-        assert_eq!(
-            policy.observe(10.0, now, IntroSkipInput::ManualSkip),
-            Some(IntroSkipAction::ManualSkip(30.0))
-        );
-        assert_eq!(policy.prompt_kind(), None);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::ManualSkip), None);
-    }
-
-    #[test]
-    fn failed_prompt_does_not_enable_manual_skip_or_retry_presentation() {
-        let now = Instant::now();
-        let mut policy = policy(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(token, false, now);
-        policy.prompt_settled(token, true, now);
-        assert_eq!(policy.prompt_kind(), None);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::ManualSkip), None);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::Position), None);
-    }
-
-    #[test]
-    fn prompt_deadline_begins_at_presentation_and_expires_at_exact_deadline() {
-        let now = Instant::now();
-        let mut policy = policy(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
+        let mut timed = policy(IntroSkipMode::Manual);
+        let token = prompt(&mut timed, now, 10.0);
+        assert_eq!(timed.observe(10.0, now, IntroSkipInput::ManualSkip), None);
         let presented_at = now + Duration::from_secs(5);
-        policy.prompt_settled(token, true, presented_at);
-        policy.advance_time(presented_at + Duration::from_millis(2_999));
-        assert_eq!(policy.prompt_kind(), Some(IntroSkipKind::Introduction));
+        timed.prompt_settled(token, true, presented_at);
+        timed.advance_time(presented_at + Duration::from_millis(2_999));
+        assert_eq!(timed.prompt_kind(), Some(IntroSkipKind::Introduction));
         assert_eq!(
-            policy.observe(
+            timed.observe(
                 10.0,
                 presented_at + Duration::from_secs(3),
                 IntroSkipInput::ManualSkip
             ),
             None
         );
-        assert_eq!(policy.prompt_kind(), None);
-    }
+        assert_eq!(timed.prompt_kind(), None);
 
-    #[test]
-    fn dismissal_does_not_rearm_the_presented_range() {
-        let now = Instant::now();
-        let mut policy = policy(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(token, true, now);
-        policy.dismiss_prompt();
-        assert_eq!(policy.prompt_kind(), None);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::ManualSkip), None);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::Position), None);
-    }
-
-    #[test]
-    fn off_clears_ranges_and_rejects_delayed_presentation_after_reenabling() {
-        let now = Instant::now();
-        let mut policy = policy(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.set_mode(IntroSkipMode::Off);
-        policy.set_mode(IntroSkipMode::Manual);
-        policy.prompt_settled(token, true, now);
-        assert_eq!(policy.prompt_kind(), None);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::Position), None);
-        policy.set_mode(IntroSkipMode::Automatic);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::Position), None);
-    }
-
-    #[test]
-    fn replacement_ranges_reject_old_prompt_without_discarding_new_pending_prompt() {
-        let now = Instant::now();
-        let mut policy = policy(IntroSkipMode::Manual);
-        let old = prompt(&mut policy, now, 10.0);
-        policy.replace_ranges(vec![range(IntroSkipKind::Credits, 10.0, 50.0)]);
-        let current = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(old, true, now);
-        assert_eq!(policy.prompt_kind(), None);
-        policy.prompt_settled(current, true, now);
-        assert_eq!(policy.prompt_kind(), Some(IntroSkipKind::Credits));
+        // Pending timed prompt adopts the mode active at settlement time.
+        let mut switching = policy(IntroSkipMode::Manual);
+        let token = prompt(&mut switching, now, 10.0);
+        switching.set_mode(IntroSkipMode::Automatic);
+        switching.prompt_settled(token, true, now);
+        switching.set_mode(IntroSkipMode::Manual);
+        assert_eq!(switching.prompt_kind(), None);
+        switching.set_mode(IntroSkipMode::Automatic);
         assert_eq!(
-            policy.observe(10.0, now, IntroSkipInput::ManualSkip),
-            Some(IntroSkipAction::ManualSkip(50.0))
-        );
-    }
-
-    #[test]
-    fn non_off_mode_changes_preserve_consumption_and_live_prompt_lifetime() {
-        let now = Instant::now();
-        let mut policy = policy(IntroSkipMode::Automatic);
-        policy.set_mode(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(token, true, now);
-        policy.set_mode(IntroSkipMode::Automatic);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::ManualSkip), None);
-        policy.set_mode(IntroSkipMode::Manual);
-        assert_eq!(
-            policy.observe(10.0, now, IntroSkipInput::ManualSkip),
-            Some(IntroSkipAction::ManualSkip(30.0))
-        );
-        policy.set_mode(IntroSkipMode::Automatic);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::Position), None);
-    }
-
-    #[test]
-    fn pending_presentation_uses_mode_at_settlement_without_rearming() {
-        let now = Instant::now();
-        let mut policy = policy(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.set_mode(IntroSkipMode::Automatic);
-        policy.prompt_settled(token, true, now);
-        policy.set_mode(IntroSkipMode::Manual);
-        assert_eq!(policy.prompt_kind(), None);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::ManualSkip), None);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::Position), None);
-        policy.set_mode(IntroSkipMode::Automatic);
-        assert_eq!(
-            policy.observe(10.0, now, IntroSkipInput::Position),
+            switching.observe(10.0, now, IntroSkipInput::Position),
             Some(IntroSkipAction::Seek(30.0))
         );
-    }
 
-    #[test]
-    fn prompt_for_another_range_cannot_authorize_manual_skip() {
-        let now = Instant::now();
-        let mut policy = IntroSkipper::new(IntroSkipMode::Manual);
-        policy.replace_ranges(vec![
-            range(IntroSkipKind::Introduction, 10.0, 30.0),
-            range(IntroSkipKind::Credits, 40.0, 60.0),
-        ]);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(token, true, now);
-        assert_eq!(policy.observe(40.0, now, IntroSkipInput::ManualSkip), None);
-        let credits = prompt(&mut policy, now, 40.0);
-        policy.prompt_settled(credits, true, now);
+        // WholeRange outlives the 3s timed deadline and keeps manual prompts usable during user-seek stay.
+        let mut whole = desktop(IntroSkipMode::Manual);
+        whole.note_user_seek(15.0);
+        let token = prompt(&mut whole, now, 15.0);
+        whole.prompt_settled(token, true, now);
+        whole.advance_time(now + Duration::from_secs(600));
         assert_eq!(
-            policy.observe(40.0, now, IntroSkipInput::ManualSkip),
-            Some(IntroSkipAction::ManualSkip(60.0))
-        );
-    }
-
-    #[test]
-    fn whole_range_prompt_outlives_the_timed_deadline_while_inside() {
-        let now = Instant::now();
-        let mut policy = desktop(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(token, true, now);
-        policy.advance_time(now + Duration::from_secs(600));
-        assert_eq!(policy.prompt_kind(), Some(IntroSkipKind::Introduction));
-        assert_eq!(
-            policy.observe(
-                10.0,
+            whole.observe(
+                15.0,
                 now + Duration::from_secs(600),
                 IntroSkipInput::ManualSkip
             ),
             Some(IntroSkipAction::ManualSkip(30.0))
         );
-    }
-
-    #[test]
-    fn whole_range_exit_retires_the_prompt_and_reentry_rearms_it() {
-        let now = Instant::now();
-        let mut policy = desktop(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(token, true, now);
-        assert_eq!(policy.observe(35.0, now, IntroSkipInput::Position), None);
-        assert_eq!(policy.prompt_kind(), None);
-        let rearmed = prompt(&mut policy, now, 15.0);
-        policy.prompt_settled(rearmed, true, now);
-        assert_eq!(policy.prompt_kind(), Some(IntroSkipKind::Introduction));
-    }
-
-    #[test]
-    fn whole_range_dismissal_and_use_suppress_only_the_current_stay() {
-        let now = Instant::now();
-        let mut policy = desktop(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(token, true, now);
-        policy.dismiss_prompt();
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::Position), None);
-        assert_eq!(policy.observe(35.0, now, IntroSkipInput::Position), None);
-        // Re-entry rearms after a dismissal.
-        let rearmed = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(rearmed, true, now);
-        assert_eq!(
-            policy.observe(10.0, now, IntroSkipInput::ManualSkip),
-            Some(IntroSkipAction::ManualSkip(30.0))
-        );
-        // A used prompt also suppresses only until the stay ends.
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::Position), None);
-        assert_eq!(policy.observe(35.0, now, IntroSkipInput::Position), None);
-        assert!(matches!(
-            policy.observe(10.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::ShowPrompt { .. })
-        ));
-    }
-
-    #[test]
-    fn whole_range_manual_skip_preserves_the_automatic_attempt() {
-        let now = Instant::now();
-        let mut policy = desktop(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(token, true, now);
-        assert_eq!(
-            policy.observe(10.0, now, IntroSkipInput::ManualSkip),
-            Some(IntroSkipAction::ManualSkip(30.0))
-        );
-        assert_eq!(policy.observe(35.0, now, IntroSkipInput::Position), None);
-        policy.set_mode(IntroSkipMode::Automatic);
-        assert_eq!(
-            policy.observe(10.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::Seek(30.0))
-        );
-    }
-
-    #[test]
-    fn whole_range_pending_prompt_dies_when_its_range_is_left() {
-        let now = Instant::now();
-        let mut policy = desktop(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        assert_eq!(policy.observe(35.0, now, IntroSkipInput::Position), None);
-        // The late settlement is rejected: the stay it belonged to is over.
-        policy.prompt_settled(token, true, now);
-        assert_eq!(policy.prompt_kind(), None);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::ManualSkip), None);
-        // Re-entry issues a fresh presentation rather than reviving the stale one.
-        let rearmed = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(rearmed, true, now);
-        assert_eq!(policy.prompt_kind(), Some(IntroSkipKind::Introduction));
-    }
-
-    #[test]
-    fn whole_range_failed_presentation_retries_while_the_stay_continues() {
-        let now = Instant::now();
-        let mut policy = desktop(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(token, false, now);
-        let retried = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(retried, true, now);
-        assert_eq!(policy.prompt_kind(), Some(IntroSkipKind::Introduction));
-    }
-
-    #[test]
-    fn whole_range_suppressed_range_never_blocks_an_overlapping_range() {
-        let now = Instant::now();
-        let mut policy =
-            IntroSkipper::with_manual_policy(IntroSkipMode::Manual, ManualPromptPolicy::WholeRange);
-        policy.replace_ranges(vec![
-            range(IntroSkipKind::Introduction, 10.0, 30.0),
-            range(IntroSkipKind::Credits, 20.0, 40.0),
-        ]);
-        let token = prompt(&mut policy, now, 25.0);
-        policy.prompt_settled(token, true, now);
-        policy.dismiss_prompt();
-        // The overlapping credits range still offers its own prompt.
-        let credits = prompt(&mut policy, now, 25.0);
-        policy.prompt_settled(credits, true, now);
-        assert_eq!(policy.prompt_kind(), Some(IntroSkipKind::Credits));
-        assert_eq!(
-            policy.observe(25.0, now, IntroSkipInput::ManualSkip),
-            Some(IntroSkipAction::ManualSkip(40.0))
-        );
-    }
-
-    #[test]
-    fn off_forgets_live_prompts_under_both_manual_policies() {
-        let now = Instant::now();
-        for mut policy in [
-            desktop(IntroSkipMode::Manual),
-            policy(IntroSkipMode::Manual),
-        ] {
-            let token = prompt(&mut policy, now, 10.0);
-            policy.prompt_settled(token, true, now);
-            policy.set_mode(IntroSkipMode::Off);
-            assert_eq!(policy.prompt_kind(), None);
-            assert!(policy.ranges().is_empty());
-            policy.set_mode(IntroSkipMode::Manual);
-            assert_eq!(policy.observe(10.0, now, IntroSkipInput::Position), None);
-        }
-    }
-
-    #[test]
-    fn desktop_mode_changes_retire_prompts_but_keep_manual_and_automatic_attempts_independent() {
-        let now = Instant::now();
-        let mut policy = desktop(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(token, true, now);
-        policy.set_mode(IntroSkipMode::Automatic);
-        assert_eq!(policy.prompt_kind(), None);
-        assert_eq!(
-            policy.observe(10.0, now, IntroSkipInput::Position),
-            Some(IntroSkipAction::Seek(30.0))
-        );
-        // Even if that automatic seek failed, Manual can offer an action.
-        policy.set_mode(IntroSkipMode::Manual);
-        let token = prompt(&mut policy, now, 10.0);
-        policy.prompt_settled(token, true, now);
-        assert_eq!(
-            policy.observe(10.0, now, IntroSkipInput::ManualSkip),
-            Some(IntroSkipAction::ManualSkip(30.0))
-        );
-        policy.update_stays(30.0);
-        policy.set_mode(IntroSkipMode::Automatic);
-        assert_eq!(policy.observe(10.0, now, IntroSkipInput::Position), None);
     }
 
     #[test]

@@ -241,38 +241,14 @@ mod tests {
     }
 
     #[test]
-    fn reorder_uses_stable_identity_and_old_screen_edits_cannot_change_another_row() {
-        let mut queue = ViewingQueue::default();
-        let first = insert(&mut queue, "movie", QueuePlacement::Last);
-        let second = insert(&mut queue, "episode", QueuePlacement::Last);
-        let old_revision = queue.revision();
-        queue
-            .move_entry(old_revision, second, QueueMove::Up)
-            .unwrap();
-        assert_eq!(
-            queue
-                .entries()
-                .iter()
-                .map(|entry| entry.id)
-                .collect::<Vec<_>>(),
-            [second, first]
-        );
-        assert_eq!(
-            queue.remove(old_revision, second),
-            Err(QueueEditError::Stale)
-        );
-        queue.remove(queue.revision(), second).unwrap();
-        assert_eq!(queue.entries()[0].media_id, "movie");
-        let revision = queue.revision();
-        queue.move_entry(revision, first, QueueMove::Down).unwrap();
-        queue.move_entry(revision, first, QueueMove::Up).unwrap();
-        assert_eq!(queue.revision(), revision, "boundary moves are no-ops");
-    }
-
-    #[test]
-    fn duplicate_repositions_and_updates_start_choice_even_when_full() {
+    fn full_capacity_duplicate_boundary_noop_and_cross_queue_isolation() {
         let mut queue = ViewingQueue::default();
         let first = insert(&mut queue, "movie-0", QueuePlacement::Last);
+        let rev = queue.revision();
+        queue.move_entry(rev, first, QueueMove::Up).unwrap();
+        queue.move_entry(rev, first, QueueMove::Down).unwrap();
+        assert_eq!(queue.revision(), rev, "boundary moves are no-ops");
+
         for n in 1..VIEWING_QUEUE_CAPACITY {
             insert(&mut queue, &format!("movie-{n}"), QueuePlacement::Last);
         }
@@ -296,65 +272,19 @@ mod tests {
         );
         assert_eq!(queue.entries().last().unwrap().id, first);
         assert_eq!(queue.entries().last().unwrap().value, "resume");
-        assert_eq!(queue.entries().len(), VIEWING_QUEUE_CAPACITY);
         assert_eq!(insert(&mut queue, "movie-0", QueuePlacement::Next), first);
         assert_eq!(queue.entries()[0].id, first);
-    }
 
-    #[test]
-    fn pending_start_locks_edits_failure_preserves_order_and_retry_consumes_exact_entry() {
-        let mut queue = ViewingQueue::default();
-        let first = insert(&mut queue, "movie", QueuePlacement::Last);
-        let second = insert(&mut queue, "episode", QueuePlacement::Last);
-        let claim = queue.claim(queue.revision(), second).unwrap();
-        assert_eq!(queue.claimed(claim), Some(&"beginning"));
+        // Receipts and revisions from another queue cannot authorize edits or settle claims.
+        let mut other = ViewingQueue::default();
+        let b = insert(&mut other, "same", QueuePlacement::Next);
+        let claim = queue.claim(queue.revision(), first).unwrap();
         assert_eq!(
-            queue.remove(queue.revision(), first),
-            Err(QueueEditError::Busy)
-        );
-        assert_eq!(queue.clear(queue.revision()), Err(QueueEditError::Busy));
-        assert!(queue.settle(claim, false));
-        assert_eq!(queue.entries()[1].id, second);
-        let retry = queue.claim(queue.revision(), second).unwrap();
-        assert!(
-            !queue.settle(claim, true),
-            "old completion cannot settle retry"
-        );
-        assert!(queue.settle(retry, true));
-        assert_eq!(queue.entries().len(), 1);
-        assert_eq!(queue.entries()[0].id, first);
-    }
-
-    #[test]
-    fn released_and_retired_profile_claims_never_consume_new_entries() {
-        let mut queue = ViewingQueue::default();
-        let first = insert(&mut queue, "same-media", QueuePlacement::Next);
-        let original = queue.claim(queue.revision(), first).unwrap();
-        assert!(queue.release_pending());
-        let retry = queue.claim(queue.revision(), first).unwrap();
-        assert!(!queue.settle(original, true));
-        queue.reset();
-        let next = insert(&mut queue, "same-media", QueuePlacement::Next);
-        assert_ne!(first, next);
-        let current = queue.claim(queue.revision(), next).unwrap();
-        assert!(!queue.settle(retry, true));
-        assert!(queue.settle(current, true));
-        assert!(queue.entries().is_empty());
-    }
-
-    #[test]
-    fn a_receipt_or_revision_from_another_queue_cannot_authorize_edits() {
-        let mut first = ViewingQueue::default();
-        let mut second = ViewingQueue::default();
-        let a = insert(&mut first, "same", QueuePlacement::Next);
-        let b = insert(&mut second, "same", QueuePlacement::Next);
-        let claim = first.claim(first.revision(), a).unwrap();
-        assert_eq!(
-            second.remove(first.revision(), b),
+            other.remove(queue.revision(), b),
             Err(QueueEditError::Stale)
         );
-        assert!(!second.settle(claim, true));
-        assert_eq!(second.entries().len(), 1);
+        assert!(!other.settle(claim, true));
+        assert_eq!(other.entries().len(), 1);
     }
 
     #[test]

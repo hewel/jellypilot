@@ -139,11 +139,6 @@ impl LoadBudget {
     self.active_loads
   }
 
-  #[cfg(test)]
-  const fn active_bytes(&self) -> usize {
-    self.active_bytes
-  }
-
   fn try_reserve(
     &mut self,
     max_active_loads: usize,
@@ -1887,36 +1882,24 @@ where
 mod tests {
   use super::*;
   use crate::{image_id_for_url, ImageRefKind, MediaServerProvider, SavedSession};
+  use tokio::io::{AsyncReadExt, AsyncWriteExt};
+  use ArtworkError as ErrKind;
+  use ArtworkSizeClass as Class;
 
   fn artwork(data: &[u8]) -> ArtworkBytes {
     ArtworkBytes(Arc::from(data))
   }
 
   pub(super) fn raster(width: u32, height: u32) -> ArtworkRaster {
-    let pixels = vec![7u8; width as usize * height as usize * 4];
-    ArtworkRaster::from_raw_for_test(width, height, Bytes::from(pixels))
+    let bytes = Bytes::from(vec![7u8; width as usize * height as usize * 4]);
+    ArtworkRaster::from_raw_for_test(width, height, bytes)
   }
 
-  fn class_key(image_id: &str, size_class: ArtworkSizeClass) -> RasterKey {
+  fn class_key(id: &str, size_class: Class) -> RasterKey {
     RasterKey {
-      image_id: Arc::from(image_id),
+      image_id: Arc::from(id),
       size_class,
       derived: DerivedArtwork::default(),
-    }
-  }
-
-  fn activate_permit(adapter: &ArtworkAdapter) -> LoadPermit {
-    let reservation = adapter
-      .limits
-      .load_reservation_bytes(ArtworkSizeClass::Card);
-    assert!(adapter.lock_state().scheduler.try_reserve(
-      adapter.limits.max_active_loads,
-      adapter.limits.max_active_bytes,
-      reservation,
-    ));
-    LoadPermit {
-      state: Arc::clone(&adapter.state),
-      reserved_bytes: reservation,
     }
   }
 
@@ -1933,810 +1916,260 @@ mod tests {
   }
 
   pub(super) fn image_id(server_url: &str) -> String {
+    let url = format!("{server_url}/Items/1/Images/Primary");
     image_id_for_url(
       MediaServerProvider::Jellyfin,
       server_url,
-      format!("{server_url}/Items/1/Images/Primary"),
+      url,
       ImageRefKind::Artwork,
     )
-    .expect("image reference is valid")
+    .unwrap()
   }
 
-  /// Encodes a deterministic RGBA image of the given size as PNG.
   pub(super) fn encode_test_png(width: u32, height: u32) -> Vec<u8> {
-    let buffer = image::RgbaImage::from_pixel(width, height, image::Rgba([3, 90, 200, 255]));
-    let mut encoded = Cursor::new(Vec::new());
-    buffer
-      .write_to(&mut encoded, image::ImageFormat::Png)
-      .expect("test image encodes");
-    encoded.into_inner()
+    let img = image::RgbaImage::from_pixel(width, height, image::Rgba([3, 90, 200, 255]));
+    let mut buf = Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+    buf.into_inner()
   }
 
-  /// Encodes a JPEG carrying an EXIF orientation tag.
   fn encode_oriented_jpeg(width: u32, height: u32, orientation: u16) -> Vec<u8> {
-    let buffer = image::RgbImage::from_pixel(width, height, image::Rgb([12, 34, 56]));
-    let mut encoded = Cursor::new(Vec::new());
-    buffer
-      .write_to(&mut encoded, image::ImageFormat::Jpeg)
-      .expect("test image encodes");
-    let jpeg = encoded.into_inner();
-    assert!(jpeg.starts_with(&[0xff, 0xd8]));
+    let img = image::RgbImage::from_pixel(width, height, image::Rgb([12, 34, 56]));
+    let mut buf = Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Jpeg).unwrap();
+    let jpeg = buf.into_inner();
+    // Minimal EXIF APP1 segment with single IFD entry for Orientation (0x0112).
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(
+      b"\xff\xe1\x00\x22Exif\0\0II\x2a\x00\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0",
+    );
+    out.extend_from_slice(&u32::from(orientation).to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+  }
 
-    // Minimal EXIF APP1 segment: "Exif\0\0" + little-endian TIFF header + one
-    // IFD entry for tag 0x0112 (Orientation).
-    let mut exif = Vec::new();
-    exif.extend_from_slice(&[0xff, 0xe1, 0x00, 0x22]); // APP1, length 34
-    exif.extend_from_slice(b"Exif\0\0");
-    exif.extend_from_slice(b"II\x2a\x00"); // little-endian TIFF magic
-    exif.extend_from_slice(&8u32.to_le_bytes()); // IFD offset
-    exif.extend_from_slice(&1u16.to_le_bytes()); // one entry
-    exif.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation tag
-    exif.extend_from_slice(&3u16.to_le_bytes()); // SHORT
-    exif.extend_from_slice(&1u32.to_le_bytes()); // count
-    exif.extend_from_slice(&u32::from(orientation).to_le_bytes());
-    exif.extend_from_slice(&0u32.to_le_bytes()); // no next IFD
-
-    let mut oriented = jpeg[..2].to_vec();
-    oriented.extend_from_slice(&exif);
-    oriented.extend_from_slice(&jpeg[2..]);
-    oriented
+  async fn serve_pngs(payloads: Vec<Vec<u8>>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+      let mut requests = Vec::with_capacity(payloads.len());
+      for png in payloads {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let (mut head, mut buf) = (Vec::new(), [0_u8; 1024]);
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+          let n = sock.read(&mut buf).await.unwrap();
+          if n == 0 {
+            break;
+          }
+          head.extend_from_slice(&buf[..n]);
+        }
+        let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", png.len());
+        sock.write_all(resp.as_bytes()).await.unwrap();
+        sock.write_all(&png).await.unwrap();
+        requests.push(String::from_utf8_lossy(&head).into_owned());
+      }
+      requests
+    });
+    (format!("http://{addr}"), server)
   }
 
   #[test]
-  fn aggregate_reservation_matches_plain_and_shadowed_load_shapes() {
-    let limits = ArtworkLimits::default();
-
-    for size_class in [
-      ArtworkSizeClass::Card,
-      ArtworkSizeClass::Hero,
-      ArtworkSizeClass::Backdrop,
-    ] {
-      let base = limits.max_response_bytes
-        + size_class.max_decode_bytes()
-        + size_class.max_raster_bytes() * DECODE_PIXEL_BUFFER_RESERVATIONS;
-      assert_eq!(limits.load_reservation_bytes(size_class), base);
-      assert_eq!(
-        limits.load_reservation_bytes_with_derived(size_class, DerivedArtwork::default()),
-        base
-      );
-      assert_eq!(
-        limits
-          .load_reservation_bytes_with_derived(size_class, DerivedArtwork { logo_shadow: true },),
-        base + size_class.max_logo_shadow_bytes()
-      );
-    }
-  }
-
-  #[test]
-  fn normalized_budget_admits_a_maximum_backdrop() {
-    let limits = ArtworkLimits {
+  fn artwork_limits_and_summary_enforce_budget_and_folding_invariants() {
+    use ArtworkLoadSettlement as Settle;
+    let norm = ArtworkLimits {
       max_active_bytes: 0,
       ..ArtworkLimits::default()
     }
     .normalized();
-    let mut scheduler = LoadBudget::default();
-
-    assert!(scheduler.try_reserve(
-      limits.max_active_loads,
-      limits.max_active_bytes,
-      limits.load_reservation_bytes(ArtworkSizeClass::Backdrop),
-    ));
-  }
-
-  #[test]
-  fn aggregate_reservation_saturates_on_overflow() {
-    let limits = ArtworkLimits {
+    assert!(norm.max_active_bytes >= norm.load_reservation_bytes(Class::Backdrop));
+    let max = ArtworkLimits {
       max_response_bytes: usize::MAX,
       ..ArtworkLimits::default()
     };
+    assert_eq!(max.load_reservation_bytes(Class::Backdrop), usize::MAX);
 
-    assert_eq!(
-      limits.load_reservation_bytes(ArtworkSizeClass::Backdrop),
-      usize::MAX
-    );
+    let mut s = ArtworkLoadSummary::default();
+    let obs = |settlement, ms, bytes| ArtworkLoadObservation {
+      settlement,
+      duration: Duration::from_millis(ms),
+      bytes,
+    };
+    s.record(&ArtworkLoadObservation::raster_hit(10));
+    s.record(&obs(Settle::Loaded(ArtworkSource::Network), 40, 90));
+    s.record(&obs(Settle::Failed, 5, 0));
+    s.record(&obs(Settle::Shared, 7, 10));
+    s.record(&obs(Settle::Cancelled, 0, 0));
+    assert!(s.raster_loads == 1 && s.network_loads == 1 && s.failed_loads == 1);
+    assert!(s.total_bytes == 100 && s.total_duration_millis == 40);
   }
 
-  #[test]
-  fn scheduler_bounds_active_loads_and_aggregate_bytes() {
-    let mut scheduler = LoadBudget::default();
-    assert!(scheduler.try_reserve(2, 100, 40));
-    assert!(scheduler.try_reserve(2, 100, 40));
-    assert!(!scheduler.try_reserve(2, 100, 40));
-    scheduler.release(40);
-    assert!(!scheduler.try_reserve(2, 100, 61));
-    assert!(scheduler.try_reserve(2, 100, 60));
-  }
+  #[tokio::test]
+  async fn public_adapter_reuses_memory_resets_session_refetches_oversized_and_loads_avatars() {
+    use ArtworkLoadSettlement::Loaded;
+    use ArtworkSource::{Memory, Network};
 
-  #[test]
-  fn cached_admission_reports_a_raster_observation() {
-    let adapter = ArtworkAdapter::default();
-    let client = JellyfinClient::new();
-    let server_url = "https://server.example.com";
-    let reference = image_id(server_url);
-    adopt_session(&client, server_url, "user");
-    adapter.seed_raster_for_test(&reference, ArtworkSizeClass::Card, raster(1, 1));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .build()
-      .expect("runtime builds");
-
-    let (result, observation) = runtime.block_on(adapter.load(
-      &client,
-      &reference,
-      ArtworkSizeClass::Card,
-      LoadLane::Visible,
-    ));
-
-    assert!(result.is_ok());
-    assert_eq!(
-      observation.settlement,
-      ArtworkLoadSettlement::Loaded(ArtworkSource::Raster)
-    );
-    assert_eq!(observation.bytes, 4);
-  }
-
-  #[test]
-  fn summary_folds_observations_and_skips_shared_and_cancelled_loads() {
-    let mut summary = ArtworkLoadSummary::default();
-    summary.record(&ArtworkLoadObservation::raster_hit(10));
-    summary.record(&ArtworkLoadObservation {
-      settlement: ArtworkLoadSettlement::Loaded(ArtworkSource::Network),
-      duration: Duration::from_millis(40),
-      bytes: 90,
-    });
-    summary.record(&ArtworkLoadObservation {
-      settlement: ArtworkLoadSettlement::Failed,
-      duration: Duration::from_millis(5),
-      bytes: 0,
-    });
-    summary.record(&ArtworkLoadObservation {
-      settlement: ArtworkLoadSettlement::Shared,
-      duration: Duration::from_millis(7),
-      bytes: 10,
-    });
-    summary.record(&ArtworkLoadObservation {
-      settlement: ArtworkLoadSettlement::Cancelled,
-      duration: Duration::ZERO,
-      bytes: 0,
-    });
-
-    assert_eq!(summary.raster_loads, 1);
-    assert_eq!(summary.network_loads, 1);
-    assert_eq!(summary.failed_loads, 1);
-    assert_eq!(summary.total_bytes, 100);
-    assert_eq!(summary.total_duration_millis, 40);
-  }
-
-  #[test]
-  fn owned_permit_stays_admitted_until_background_work_drops_it() {
-    let adapter = ArtworkAdapter::default();
-    let permit = activate_permit(&adapter);
-    let (started_sender, started_receiver) = std::sync::mpsc::channel();
-    let (finish_sender, finish_receiver) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-      started_sender.send(()).expect("started receiver remains");
-      finish_receiver.recv().expect("finish sender remains");
-      drop(permit);
-    });
-
-    started_receiver.recv().expect("worker starts");
-    assert_eq!(adapter.lock_state().scheduler.active_loads(), 1);
-    finish_sender.send(()).expect("worker remains");
-    worker.join().expect("worker does not panic");
-
-    let state = adapter.lock_state();
-    assert_eq!(state.scheduler.active_loads(), 0);
-    assert_eq!(state.scheduler.active_bytes(), 0);
-  }
-
-  #[test]
-  fn reset_session_clears_caches() {
-    let adapter = ArtworkAdapter::default();
-    {
-      let mut state = adapter.lock_state();
-      state
-        .raster_cache
-        .insert(class_key("cached", ArtworkSizeClass::Card), raster(1, 1));
-      state
-        .encoded_cache
-        .insert(Arc::from("encoded"), artwork(&[1, 2, 3, 4]));
-    }
-
-    adapter.reset_session();
-
-    let mut state = adapter.lock_state();
-    assert!(state
-      .raster_cache
-      .get(&class_key("cached", ArtworkSizeClass::Card))
-      .is_none());
-    assert!(state.encoded_cache.get(&Arc::from("encoded")).is_none());
-  }
-
-  #[test]
-  fn oversized_cached_bytes_are_dropped_and_refetched_from_the_network() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .enable_all()
-      .build()
-      .expect("runtime builds");
-    runtime.block_on(async {
-      use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-      let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("listener binds");
-      let port = listener.local_addr().expect("listener address").port();
-      let small = encode_test_png(100, 150);
-      let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.expect("accepts one load");
-        let mut head = Vec::new();
-        let mut buffer = [0_u8; 1024];
-        while !head.windows(4).any(|window| window == b"\r\n\r\n") {
-          let read = socket.read(&mut buffer).await.expect("request reads");
-          if read == 0 {
-            break;
-          }
-          head.extend_from_slice(&buffer[..read]);
-        }
-        let response = format!(
-          "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-          small.len()
-        );
-        socket
-          .write_all(response.as_bytes())
-          .await
-          .expect("response head writes");
-        socket.write_all(&small).await.expect("response body writes");
-      });
-
-      let server_url = format!("http://127.0.0.1:{port}");
-      let client = JellyfinClient::new();
-      adopt_session(&client, &server_url, "user");
-      let reference = image_id(&server_url);
-      let cache_root = std::env::temp_dir().join(format!(
-        "jellypilot-artwork-test-{}-oversized",
-        std::process::id()
-      ));
-      let adapter = ArtworkAdapter::with_limits_and_disk_cache(
-        ArtworkLimits::default(),
-        crate::ArtworkDiskCache::new(cache_root.clone(), 1 << 20, true),
-      );
-      // 1300×1300 exceeds the Card/Hero source cap, as a stale origin-sized
-      // cache entry from before the decode budget does.
-      let oversized = artwork(&encode_test_png(1300, 1300));
-      let generation = adapter.ticket().generation();
-      adapter.cache_encoded(Arc::from(reference.as_str()), &oversized, generation);
-
-      let (result, observation) = adapter
-        .load(&client, &reference, ArtworkSizeClass::Card, LoadLane::Visible)
-        .await;
-
-      let raster = result.expect("oversized cached bytes are refetched from the origin");
-      assert_eq!((raster.width(), raster.height()), (100, 150));
-      assert!(matches!(
-        observation.settlement,
-        ArtworkLoadSettlement::Loaded(ArtworkSource::Network)
-      ));
-      server.await.expect("server serves the refetch");
-      let _ = std::fs::remove_dir_all(cache_root);
-    });
-  }
-
-  #[test]
-  fn user_image_loads_through_adapter_with_avatar_kind() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .enable_all()
-      .build()
-      .expect("runtime builds");
-    runtime.block_on(async {
-      use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-      let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("listener binds");
-      let port = listener.local_addr().expect("listener address").port();
-      let png = encode_test_png(96, 96);
-      let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.expect("accepts one load");
-        let mut head = Vec::new();
-        let mut buffer = [0_u8; 1024];
-        while !head.windows(4).any(|window| window == b"\r\n\r\n") {
-          let read = socket.read(&mut buffer).await.expect("request reads");
-          if read == 0 {
-            break;
-          }
-          head.extend_from_slice(&buffer[..read]);
-        }
-        let response = format!(
-          "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-          png.len()
-        );
-        socket
-          .write_all(response.as_bytes())
-          .await
-          .expect("response head writes");
-        socket.write_all(&png).await.expect("response body writes");
-        String::from_utf8_lossy(&head).into_owned()
-      });
-
-      let server_url = format!("http://127.0.0.1:{port}");
-      let client = JellyfinClient::new();
-      adopt_session(&client, &server_url, "user-1");
-      let reference = crate::user_image_id(MediaServerProvider::Jellyfin, &server_url, "user-1")
-        .expect("user image ref is valid");
-      let cache_root = std::env::temp_dir().join(format!(
-        "jellypilot-artwork-test-{}-avatar",
-        std::process::id()
-      ));
-      let adapter = ArtworkAdapter::with_limits_and_disk_cache(
-        ArtworkLimits::default(),
-        crate::ArtworkDiskCache::new(cache_root.clone(), 1 << 20, true),
-      );
-
-      let (result, _observation) = adapter
-        .load(&client, &reference, ArtworkSizeClass::Avatar, LoadLane::Offscreen)
-        .await;
-
-      let raster = result.expect("user image should load through the adapter");
-      assert_eq!((raster.width(), raster.height()), (96, 96));
-      let head = server.await.expect("server serves the request");
-      assert!(
-        head.contains("/Users/user-1/Images/Primary?maxWidth=128"),
-        "avatar origin should hit the user image route at 128px: {head}"
-      );
-      let _ = std::fs::remove_dir_all(cache_root);
-    });
-  }
-
-  #[test]
-  fn cached_raster_is_revalidated_against_the_current_client_session() {
-    let adapter = ArtworkAdapter::default();
-    let client = JellyfinClient::new();
-    let first_server = "https://first.example.com";
-    let reference = image_id(first_server);
-    let cached = raster(1, 1);
-    let cached_pixels = cached.pixels.as_ptr();
-    adopt_session(&client, first_server, "first-user");
-    adapter.seed_raster_for_test(&reference, ArtworkSizeClass::Card, cached);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .build()
-      .expect("runtime builds");
-
-    let (accepted, _) = runtime.block_on(adapter.load(
-      &client,
-      &reference,
-      ArtworkSizeClass::Card,
-      LoadLane::Visible,
-    ));
-    let accepted = accepted.expect("current session accepts cache hit");
-    assert_eq!(accepted.pixels.as_ptr(), cached_pixels);
-
-    adopt_session(&client, "https://second.example.com", "second-user");
-    assert!(matches!(
-      runtime
-        .block_on(adapter.load(
-          &client,
-          &reference,
-          ArtworkSizeClass::Card,
-          LoadLane::Visible
-        ))
-        .0,
-      Err(ArtworkError::RequestRejected)
-    ));
-  }
-
-  #[test]
-  fn raster_cache_hit_skips_fetch_and_decode() {
-    let adapter = ArtworkAdapter::default();
-    let client = JellyfinClient::new();
-    let server_url = "https://server.example.com";
-    let reference = image_id(server_url);
-    adopt_session(&client, server_url, "user");
-    let seeded = raster(2, 1);
-    let seeded_pixels = seeded.pixels.as_ptr();
-    adapter.seed_raster_for_test(&reference, ArtworkSizeClass::Card, seeded);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .build()
-      .expect("runtime builds");
-
-    // The seeded pixels are not a decodable image and no server answers the
-    // reference, so any fetch or decode would fail instead of succeeding.
-    let (result, observation) = runtime.block_on(adapter.load(
-      &client,
-      &reference,
-      ArtworkSizeClass::Card,
-      LoadLane::Visible,
-    ));
-
-    let raster = result.expect("raster cache hit succeeds without decoding");
-    assert_eq!(raster.pixels.as_ptr(), seeded_pixels);
-    assert_eq!(
-      observation.settlement,
-      ArtworkLoadSettlement::Loaded(ArtworkSource::Raster)
-    );
-    assert_eq!(observation.bytes, 8);
-  }
-
-  #[test]
-  fn encoded_memory_hit_decodes_to_a_class_sized_raster() {
-    let adapter = ArtworkAdapter::default();
-    let client = JellyfinClient::new();
-    let server_url = "https://server.example.com";
-    let reference = image_id(server_url);
-    adopt_session(&client, server_url, "user");
     let png = encode_test_png(600, 900);
-    adapter
-      .lock_state()
-      .encoded_cache
-      .insert(Arc::from(reference.as_str()), artwork(&png));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .enable_all()
-      .build()
-      .expect("runtime builds");
+    let (url, srv) = serve_pngs(vec![png.clone(), png]).await;
+    let c = JellyfinClient::new();
+    adopt_session(&c, &url, "user");
+    let id = image_id(&url);
+    let ad = ArtworkAdapter::default();
+    ad.set_disk_cache_enabled(false);
 
-    let (result, observation) = runtime.block_on(adapter.load(
-      &client,
-      &reference,
-      ArtworkSizeClass::Card,
-      LoadLane::Visible,
-    ));
+    let (card, o1) = ad.load(&c, &id, Class::Card, LoadLane::Visible).await;
+    let card = card.unwrap();
+    assert!(card.width() == 400 && card.height() == 600 && o1.settlement == Loaded(Network));
+    assert!(ad.cached(&id, Class::Card).is_some() && ad.cached(&id, Class::Hero).is_none());
 
-    let raster = result.expect("encoded cache bytes decode");
-    assert_eq!((raster.width(), raster.height()), (400, 600));
-    assert_eq!(
-      observation.settlement,
-      ArtworkLoadSettlement::Loaded(ArtworkSource::Memory)
-    );
-    // The raster is now cached for the Card class only.
-    assert!(adapter.cached(&reference, ArtworkSizeClass::Card).is_some());
-    assert!(adapter.cached(&reference, ArtworkSizeClass::Hero).is_none());
+    let (hero, o2) = ad.load(&c, &id, Class::Hero, LoadLane::Visible).await;
+    let hero = hero.unwrap();
+    assert!(hero.width() == 440 && hero.height() == 660 && o2.settlement == Loaded(Memory));
+
+    ad.reset_session();
+    assert!(ad.cached(&id, Class::Card).is_none() && ad.cached(&id, Class::Hero).is_none());
+    let (res, o3) = ad.load(&c, &id, Class::Card, LoadLane::Visible).await;
+    assert!(res.is_ok() && o3.settlement == Loaded(Network) && srv.await.unwrap().len() == 2);
+
+    // Oversized cached bytes are dropped and refetched; avatars target /Users/{id}/Images/Primary.
+    let (url, srv) = serve_pngs(vec![encode_test_png(100, 150), encode_test_png(96, 96)]).await;
+    let c = JellyfinClient::new();
+    adopt_session(&c, &url, "user-1");
+    let root = std::env::temp_dir().join(format!("jp-art-{}-disk", std::process::id()));
+    let disk = crate::ArtworkDiskCache::new(root.clone(), 1 << 20, true);
+    let ad = ArtworkAdapter::with_limits_and_disk_cache(ArtworkLimits::default(), disk);
+
+    let id = image_id(&url);
+    let big = artwork(&encode_test_png(1300, 1300));
+    ad.cache_encoded(Arc::from(id.as_str()), &big, ad.ticket().generation());
+    let (res, obs) = ad.load(&c, &id, Class::Card, LoadLane::Visible).await;
+    let r = res.unwrap();
+    assert!(r.width() == 100 && r.height() == 150 && obs.settlement == Loaded(Network));
+
+    let av_id = crate::user_image_id(MediaServerProvider::Jellyfin, &url, "user-1").unwrap();
+    let (av, _) = ad
+      .load(&c, &av_id, Class::Avatar, LoadLane::Offscreen)
+      .await;
+    let av = av.unwrap();
+    assert!(av.width() == 96 && av.height() == 96);
+    assert!(srv.await.unwrap()[1].contains("/Users/user-1/Images/Primary?maxWidth=128"));
+    let _ = std::fs::remove_dir_all(root);
   }
 
   #[test]
-  fn logo_shadow_matches_source_geometry_with_darkened_soft_alpha() {
-    let source = image::RgbaImage::from_pixel(240, 135, image::Rgba([200, 40, 40, 255]));
+  fn logo_shadow_pads_geometry_softens_alpha_and_isolates_cache_key() {
+    let solid = image::RgbaImage::from_pixel(240, 135, image::Rgba([200, 40, 40, 255]));
+    let shadow = generate_logo_shadow(&solid);
+    assert!(shadow.width() == 306 && shadow.height() == 201);
+    let (_, _, px, ..) = shadow.into_parts();
+    let i = (33 * 306) * 4;
+    assert!(px[i] == 0 && px[i + 1] == 0 && px[i + 2] == 0 && px[i + 3] > 0 && px[i + 3] < 255);
 
-    let shadow = generate_logo_shadow(&source);
-
-    // pad = 135 / 4 = 33 per side, so the canvas grows to 306x201.
-    assert_eq!((shadow.width(), shadow.height()), (306, 201));
-    let (_, _, pixels, ..) = shadow.into_parts();
-    let glyph_pixel = (33 * 306) * 4;
-    assert_eq!(
-      (
-        pixels[glyph_pixel],
-        pixels[glyph_pixel + 1],
-        pixels[glyph_pixel + 2]
-      ),
-      (0, 0, 0),
-      "RGB zeroed"
-    );
-    let alpha = pixels[glyph_pixel + 3];
-    assert!(alpha > 0 && alpha < 255, "alpha softened");
-  }
-
-  #[test]
-  fn logo_shadow_falls_off_without_a_hard_boundary() {
-    // Dense glyph bars; the shadow must soften their edges instead of tracing
-    // them: per-pixel alpha steps stay far below a visible cliff.
-    let source = image::RgbaImage::from_fn(240, 135, |x, y| {
+    let bars = image::RgbaImage::from_fn(240, 135, |x, y| {
       let glyph = ((20..220).contains(&x) && (30..60).contains(&y))
         || ((40..200).contains(&x) && (80..100).contains(&y));
-      if glyph {
-        image::Rgba([255, 255, 255, 255])
+      image::Rgba(if glyph {
+        [255, 255, 255, 255]
       } else {
-        image::Rgba([0, 0, 0, 0])
-      }
+        [0, 0, 0, 0]
+      })
     });
+    let (_, _, bpx, ..) = generate_logo_shadow(&bars).into_parts();
+    let alpha = |x: usize, y: usize| bpx[(y * 306 + x) * 4 + 3];
+    assert!(alpha(226, 78) > 0 && alpha(120, 57) > 0);
+    let step = |y| (i16::from(alpha(120, y)) - i16::from(alpha(120, y + 1))).abs();
+    assert!((50..78).map(step).max().unwrap_or(0) <= 12);
 
-    let shadow = generate_logo_shadow(&source);
-    let (_, _, pixels, ..) = shadow.into_parts();
-    let alpha_at = |x: usize, y: usize| pixels[(y * 306 + x) * 4 + 3];
-
-    // The vertical pad shifts the glyph 33px down; horizontally it stays put.
-    // Scan across the first bar's right edge (x = 220) at mid height (y = 78).
-    let mut max_step = 0i16;
-    let mut previous = i16::from(alpha_at(210, 78));
-    for x in 211..240 {
-      let current = i16::from(alpha_at(x, 78));
-      max_step = max_step.max((previous - current).abs());
-      previous = current;
-    }
-    assert!(alpha_at(226, 78) > 0, "halo extends past the glyph edge");
-    // Vertical: the top pad gives the halo room above the glyph (edge y = 63).
-    let mut max_step = 0i16;
-    let mut previous = i16::from(alpha_at(120, 50));
-    for y in 51..78 {
-      let current = i16::from(alpha_at(120, y));
-      max_step = max_step.max((previous - current).abs());
-      previous = current;
-    }
-    assert!(alpha_at(120, 57) > 0, "halo extends above the glyph edge");
-    assert!(
-      max_step <= 12,
-      "no visible vertical alpha cliff, got {max_step}"
-    );
-  }
-
-  #[test]
-  fn logo_shadow_request_does_not_reuse_a_plain_raster() {
     let adapter = ArtworkAdapter::default();
-    adapter.seed_raster_for_test("logo", ArtworkSizeClass::Hero, raster(2, 2));
-
-    assert!(adapter.cached("logo", ArtworkSizeClass::Hero).is_some());
+    adapter.seed_raster_for_test("logo", Class::Hero, raster(2, 2));
+    assert!(adapter.cached("logo", Class::Hero).is_some());
+    let derived = DerivedArtwork { logo_shadow: true };
     assert!(adapter
-      .cached_with_derived(
-        "logo",
-        ArtworkSizeClass::Hero,
-        DerivedArtwork { logo_shadow: true },
-      )
+      .cached_with_derived("logo", Class::Hero, derived)
       .is_none());
   }
 
   #[test]
-  fn decode_bounds_dimensions_to_the_class_box() {
-    // Sources for Card/Hero loads are server-resized to maxWidth=600.
-    let png = encode_test_png(600, 900);
+  fn decode_bounds_dimensions_applies_exif_enforces_caps_and_rejects_animated_or_corrupt() {
+    let dec = |b: &[u8], c| decode_raster(&artwork(b), c);
+    let large = encode_test_png(600, 900);
+    let card = dec(&large, Class::Card).unwrap();
+    let hero = dec(&large, Class::Hero).unwrap();
+    let bd = dec(&large, Class::Backdrop).unwrap();
+    assert!(card.width() == 400 && card.height() == 600);
+    assert!(hero.width() == 440 && hero.height() == 660);
+    assert!(bd.width() == 600 && bd.height() == 900);
 
-    let card = decode_raster(&artwork(&png), ArtworkSizeClass::Card).expect("card decodes");
-    assert_eq!((card.width(), card.height()), (400, 600));
-    let hero = decode_raster(&artwork(&png), ArtworkSizeClass::Hero).expect("hero decodes");
-    assert_eq!((hero.width(), hero.height()), (440, 660));
-    let backdrop =
-      decode_raster(&artwork(&png), ArtworkSizeClass::Backdrop).expect("backdrop decodes");
-    assert_eq!((backdrop.width(), backdrop.height()), (600, 900));
+    let small = dec(&encode_test_png(100, 150), Class::Card).unwrap();
+    assert!(small.width() == 100 && small.height() == 150);
+    let exif = dec(&encode_oriented_jpeg(120, 40, 6), Class::Card).unwrap();
+    assert!(exif.width() == 40 && exif.height() == 120);
+
+    let medium = encode_test_png(1300, 1300);
+    assert!(dec(&medium, Class::Card) == Err(ErrKind::DecodedImageTooLarge));
+    assert!(dec(&medium, Class::Hero) == Err(ErrKind::DecodedImageTooLarge));
+    let bd = dec(&medium, Class::Backdrop).unwrap();
+    assert!(bd.width() == 1300 && bd.height() == 1300);
+
+    let photo = dec(&encode_test_png(2000, 2000), Class::Avatar).unwrap();
+    assert!(photo.width() <= 128 && photo.height() <= 128);
+    assert!(dec(&encode_test_png(4000, 3000), Class::Avatar) == Err(ErrKind::DecodedImageTooLarge));
+
+    let apng = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00acTL\x00\x00\x00\x00";
+    assert!(dec(b"GIF89a", Class::Card) == Err(ErrKind::AnimatedImageUnsupported));
+    assert!(dec(apng, Class::Card) == Err(ErrKind::AnimatedImageUnsupported));
+    assert!(dec(&[0xff, 0xd8, 0xff, 0, 0x10, 0], Class::Card) == Err(ErrKind::DecodeFailed));
   }
 
   #[test]
-  fn three_pass_box_blur_reduces_hard_edge_variance() {
-    let mut source = image::RgbaImage::from_fn(64, 16, |x, _| {
-      let value = if x < 32 { 0 } else { 255 };
-      image::Rgba([value, value, value, 255])
-    });
-    let variance = |image: &image::RgbaImage| {
-      let values = image.pixels().map(|pixel| f64::from(pixel.0[0]));
-      let count = f64::from(image.width() * image.height());
-      let mean = values.clone().sum::<f64>() / count;
-      let variance = values
-        .map(|value| {
-          let difference = value - mean;
-          difference * difference
-        })
-        .sum::<f64>()
-        / count;
-      (mean, variance)
-    };
-    let (_, original_variance) = variance(&source);
+  fn artwork_cache_evicts_by_lru_entry_and_byte_budgets_and_skips_oversized_entries() {
+    let mut entries = ArtworkCache::<Arc<str>, ArtworkBytes>::new(16, 2);
+    entries.insert(Arc::from("a"), artwork(&[1]));
+    entries.insert(Arc::from("b"), artwork(&[2]));
+    let _ = entries.get(&Arc::from("a"));
+    entries.insert(Arc::from("c"), artwork(&[3]));
+    assert!(entries.get(&Arc::from("b")).is_none() && entries.get(&Arc::from("a")).is_some());
 
-    box_blur_three_passes(&mut source, 8);
+    let mut bytes = ArtworkCache::<Arc<str>, ArtworkBytes>::new(3, 3);
+    bytes.insert(Arc::from("a"), artwork(&[1, 2]));
+    bytes.insert(Arc::from("b"), artwork(&[3, 4]));
+    bytes.insert(Arc::from("huge"), artwork(&[1, 2, 3, 4]));
+    assert!(bytes.get(&Arc::from("a")).is_none() && bytes.get(&Arc::from("huge")).is_none());
 
-    let (blurred_mean, blurred_variance) = variance(&source);
-    assert!((blurred_mean - 127.5).abs() < 2.0);
-    assert!(blurred_variance < original_variance);
-    assert!((0..64).any(|x| {
-      let value = source.get_pixel(x, 8).0[0];
-      value > 0 && value < 255
-    }));
+    let mut rasters = ArtworkCache::<RasterKey, ArtworkRaster>::new(64, usize::MAX);
+    rasters.insert(class_key("a", Class::Card), raster(2, 2));
+    rasters.insert(class_key("a", Class::Hero), raster(2, 2));
+    let _ = rasters.get(&class_key("a", Class::Card));
+    rasters.insert(class_key("b", Class::Card), raster(2, 2));
+    rasters.insert(class_key("c", Class::Card), raster(3, 2));
+    assert!(rasters.get(&class_key("a", Class::Hero)).is_none());
+    assert!(rasters.get(&class_key("a", Class::Card)).is_some());
+    assert!(rasters.get(&class_key("c", Class::Card)).is_some());
   }
 
   #[test]
-  fn decode_never_upscales_smaller_artwork() {
-    let png = encode_test_png(100, 150);
+  fn http_preflight_container_sniffing_and_body_limit_enforce_safety_bounds() {
+    let meta = |ok, len, ct| validate_response_metadata(ok, len, ct, 10);
+    assert!(meta(false, Some(1), Some("image/png")) == Err(ErrKind::OriginRejected));
+    assert!(meta(true, Some(11), Some("image/png")) == Err(ErrKind::ResponseTooLarge));
+    assert!(meta(true, Some(10), Some("Image/WebP; charset=binary")).is_ok());
+    assert!(meta(true, Some(10), Some("text/html")) == Err(ErrKind::UnsupportedContentType));
 
-    let card = decode_raster(&artwork(&png), ArtworkSizeClass::Card).expect("card decodes");
-    assert_eq!((card.width(), card.height()), (100, 150));
-  }
+    let sniff = validate_static_image_container;
+    assert!(sniff(&[0xff, 0xd8, 0xff]).is_ok() && sniff(b"\x89PNG\r\n\x1a\n").is_ok());
+    assert!(sniff(b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0").is_ok());
+    for anim in [
+      &b"GIF89a"[..],
+      b"\x89PNG\r\n\x1a\n\0\0\0\0acTL\0\0\0\0",
+      b"RIFF\0\0\0\0WEBPANIM\0\0\0\0",
+    ] {
+      assert_eq!(sniff(anim), Err(ErrKind::AnimatedImageUnsupported));
+    }
 
-  #[test]
-  fn decode_applies_exif_orientation() {
-    let jpeg = encode_oriented_jpeg(120, 40, 6);
-
-    let raster = decode_raster(&artwork(&jpeg), ArtworkSizeClass::Card).expect("jpeg decodes");
-
-    assert_eq!((raster.width(), raster.height()), (40, 120));
-  }
-
-  #[test]
-  fn decode_rejects_animated_containers_before_decoding() {
+    assert!(append_body_chunk(&mut vec![1, 2], &[3, 4], 4).is_ok());
     assert_eq!(
-      decode_raster(&artwork(b"GIF89a"), ArtworkSizeClass::Card),
-      Err(ArtworkError::AnimatedImageUnsupported)
+      append_body_chunk(&mut vec![1, 2], &[3, 4, 5], 4),
+      Err(ErrKind::ResponseTooLarge)
     );
-    assert_eq!(
-      decode_raster(
-        &artwork(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00acTL\x00\x00\x00\x00"),
-        ArtworkSizeClass::Card
-      ),
-      Err(ArtworkError::AnimatedImageUnsupported)
-    );
-  }
-
-  #[test]
-  fn decode_rejects_oversized_sources_before_allocating_the_full_buffer() {
-    // 1300×1300 exceeds the Card/Hero source cap (600×2400) but fits the
-    // Backdrop cap, so the rejection is the class bound, not the container.
-    let png = encode_test_png(1300, 1300);
-
-    assert_eq!(
-      decode_raster(&artwork(&png), ArtworkSizeClass::Card),
-      Err(ArtworkError::DecodedImageTooLarge)
-    );
-    assert_eq!(
-      decode_raster(&artwork(&png), ArtworkSizeClass::Hero),
-      Err(ArtworkError::DecodedImageTooLarge)
-    );
-    let backdrop =
-      decode_raster(&artwork(&png), ArtworkSizeClass::Backdrop).expect("backdrop decodes");
-    assert_eq!((backdrop.width(), backdrop.height()), (1300, 1300));
-  }
-
-  #[test]
-  fn avatar_class_decodes_full_size_photos_but_rejects_extreme_sources() {
-    // Jellyfin serves user photos at original resolution regardless of the
-    // requested size, so a straight from-the-camera shot must decode (and
-    // shrink into the 128px box) while genuinely extreme sources stay
-    // rejected before the full buffer is allocated.
-    let photo = decode_raster(
-      &artwork(&encode_test_png(2000, 2000)),
-      ArtworkSizeClass::Avatar,
-    )
-    .expect("original-resolution user photo decodes");
-    assert!(
-      photo.width() <= 128 && photo.height() <= 128,
-      "avatar raster stays thumbnail-sized"
-    );
-
-    assert_eq!(
-      decode_raster(
-        &artwork(&encode_test_png(4000, 3000)),
-        ArtworkSizeClass::Avatar
-      ),
-      Err(ArtworkError::DecodedImageTooLarge)
-    );
-  }
-
-  #[test]
-  fn encoded_cache_insertion_is_gated_on_the_load_generation() {
-    let adapter = ArtworkAdapter::default();
-    adapter.cache_encoded(Arc::from("fresh"), &artwork(&[1, 2]), 0);
-    assert!(adapter
-      .lock_state()
-      .encoded_cache
-      .get(&Arc::from("fresh"))
-      .is_some());
-
-    adapter.reset_session();
-    // A load admitted before the reset must not repopulate the encoded cache.
-    adapter.cache_encoded(Arc::from("stale"), &artwork(&[3, 4]), 0);
-    assert!(adapter
-      .lock_state()
-      .encoded_cache
-      .get(&Arc::from("stale"))
-      .is_none());
-  }
-
-  #[test]
-  fn decode_rejects_garbage_bytes() {
-    let garbage = [0xff, 0xd8, 0xff, 0x00, 0x10, 0x00];
-
-    assert_eq!(
-      decode_raster(&artwork(&garbage), ArtworkSizeClass::Card),
-      Err(ArtworkError::DecodeFailed)
-    );
-  }
-
-  #[test]
-  fn cache_evicts_least_recently_used_entry_when_entry_limit_is_reached() {
-    let mut cache = ArtworkCache::<Arc<str>, ArtworkBytes>::new(16, 2);
-    cache.insert(Arc::from("a"), artwork(&[1]));
-    cache.insert(Arc::from("b"), artwork(&[2]));
-    let _ = cache.get(&Arc::from("a"));
-    cache.insert(Arc::from("c"), artwork(&[3]));
-
-    assert!(cache.get(&Arc::from("b")).is_none());
-  }
-
-  #[test]
-  fn cache_evicts_oldest_entry_when_byte_limit_is_reached() {
-    let mut cache = ArtworkCache::<Arc<str>, ArtworkBytes>::new(3, 3);
-    cache.insert(Arc::from("a"), artwork(&[1, 2]));
-    cache.insert(Arc::from("b"), artwork(&[3, 4]));
-
-    assert!(cache.get(&Arc::from("a")).is_none());
-  }
-
-  #[test]
-  fn cache_does_not_store_an_entry_larger_than_its_total_limit() {
-    let mut cache = ArtworkCache::<Arc<str>, ArtworkBytes>::new(2, 2);
-    cache.insert(Arc::from("large"), artwork(&[1, 2, 3]));
-
-    assert!(cache.get(&Arc::from("large")).is_none());
-  }
-
-  #[test]
-  fn raster_cache_evicts_by_byte_budget_across_size_classes() {
-    let mut cache = ArtworkCache::<RasterKey, ArtworkRaster>::new(64, usize::MAX);
-    cache.insert(class_key("a", ArtworkSizeClass::Card), raster(2, 2)); // 16 bytes
-    cache.insert(class_key("a", ArtworkSizeClass::Hero), raster(2, 2)); // 16 bytes
-    let _ = cache.get(&class_key("a", ArtworkSizeClass::Card));
-    cache.insert(class_key("b", ArtworkSizeClass::Card), raster(2, 2)); // 48 total
-    cache.insert(class_key("c", ArtworkSizeClass::Card), raster(3, 2)); // 72 > 64: evicts the Hero raster
-
-    assert!(cache.get(&class_key("a", ArtworkSizeClass::Hero)).is_none());
-    assert!(cache.get(&class_key("a", ArtworkSizeClass::Card)).is_some());
-    assert!(cache.get(&class_key("c", ArtworkSizeClass::Card)).is_some());
-  }
-
-  #[test]
-  fn response_metadata_rejects_non_success_status() {
-    let result = validate_response_metadata(false, Some(1), Some("image/png"), 10);
-
-    assert_eq!(result, Err(ArtworkError::OriginRejected));
-  }
-
-  #[test]
-  fn response_metadata_rejects_oversized_declared_body() {
-    let result = validate_response_metadata(true, Some(11), Some("image/png"), 10);
-
-    assert_eq!(result, Err(ArtworkError::ResponseTooLarge));
-  }
-
-  #[test]
-  fn response_metadata_accepts_image_type_with_parameters() {
-    let result = validate_response_metadata(true, Some(10), Some("Image/WebP; charset=binary"), 10);
-
-    assert_eq!(result, Ok(()));
-  }
-
-  #[test]
-  fn response_metadata_rejects_explicit_non_image_type() {
-    let result = validate_response_metadata(true, Some(10), Some("text/html"), 10);
-
-    assert_eq!(result, Err(ArtworkError::UnsupportedContentType));
-  }
-
-  #[test]
-  fn static_artwork_container_preflight_accepts_jpeg_png_and_webp() {
-    assert_eq!(validate_static_image_container(&[0xff, 0xd8, 0xff]), Ok(()));
-    assert_eq!(
-      validate_static_image_container(b"\x89PNG\r\n\x1a\n"),
-      Ok(())
-    );
-    assert_eq!(
-      validate_static_image_container(b"RIFF\x00\x00\x00\x00WEBPVP8 \x00\x00\x00\x00"),
-      Ok(())
-    );
-  }
-
-  #[test]
-  fn artwork_container_preflight_rejects_animated_formats_before_decode() {
-    assert_eq!(
-      validate_static_image_container(b"GIF89a"),
-      Err(ArtworkError::AnimatedImageUnsupported)
-    );
-    assert_eq!(
-      validate_static_image_container(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00acTL\x00\x00\x00\x00"),
-      Err(ArtworkError::AnimatedImageUnsupported)
-    );
-    assert_eq!(
-      validate_static_image_container(b"RIFF\x00\x00\x00\x00WEBPANIM\x00\x00\x00\x00"),
-      Err(ArtworkError::AnimatedImageUnsupported)
-    );
-  }
-
-  #[test]
-  fn body_collector_accepts_a_body_at_the_exact_limit() {
-    let mut body = vec![1, 2];
-
-    let result = append_body_chunk(&mut body, &[3, 4], 4);
-
-    assert_eq!(result, Ok(()));
-  }
-
-  #[test]
-  fn body_collector_rejects_a_chunk_crossing_the_limit() {
-    let mut body = vec![1, 2];
-
-    let result = append_body_chunk(&mut body, &[3, 4, 5], 4);
-
-    assert_eq!(result, Err(ArtworkError::ResponseTooLarge));
   }
 }

@@ -68,6 +68,10 @@ pub struct JellyfinClient {
   filter_catalog: Arc<library_filters::Cache>,
 }
 
+#[cfg(test)]
+#[path = "client/fake_server.rs"]
+mod fake_server;
+
 #[path = "client/library_filters.rs"]
 mod library_filters;
 
@@ -7122,5318 +7126,1123 @@ impl Default for JellyfinClient {
 
 #[cfg(test)]
 mod tests {
+  use super::fake_server::{
+    CapturedRequest, FakeMediaServer, FakeResponse, OffOriginTarget, EPISODE_3_ID, EPISODE_ID,
+    MOVIES_LIB_ID, MOVIE_ID, SEASON_ID, SERIES_ID, SHOWS_LIB_ID, TMDB_EPISODE_ID, TMDB_MOVIE_ID,
+    USER_ID,
+  };
   use super::*;
-  use crate::image_ref::decode_image_id;
+  use crate::image_ref::ImageRefError;
+  use serde_json::Value as Json;
+  use std::sync::atomic::{AtomicUsize, Ordering};
   use std::sync::Arc;
-  use tokio::io::{AsyncReadExt, AsyncWriteExt};
-  use tokio::net::TcpListener;
+  use std::time::Duration;
+  use MediaServerProvider::{Emby, Jellyfin};
 
-  type RequestLog = Arc<parking_lot::Mutex<Vec<String>>>;
+  const BOTH: [MediaServerProvider; 2] = [Jellyfin, Emby];
 
-  struct OffOriginRedirectProbe {
-    server_url: String,
-    target_url: String,
-    origin_task: tokio::task::JoinHandle<String>,
-    target_task: tokio::task::JoinHandle<bool>,
+  fn strs<'a, T>(items: &'a [T], f: impl Fn(&'a T) -> &'a str) -> Vec<&'a str> {
+    items.iter().map(f).collect()
   }
 
-  fn assert_chrome_jellypilot_user_agent(request: &str) {
-    let request = request.to_ascii_lowercase();
-    assert!(request.contains("user-agent: mozilla/5.0"));
-    assert!(request.contains("applewebkit/537.36"));
-    assert!(request.contains("chrome/"));
-    assert!(request.contains("safari/537.36"));
-    assert!(request.contains("jellypilot/"));
-  }
-
-  fn assert_image_ref_url(image_id: Option<&String>, expected_url: &str) {
-    let image_id = image_id.expect("image id should be present");
-    let payload = decode_image_id(image_id).expect("image id should decode");
-    assert_eq!(payload.remote_url, expected_url);
-  }
-
-  #[test]
-  fn jellyfin_episode_home_mapping_keeps_primary_and_exposes_fallback_artwork() {
-    let server_url = "https://media.example.com";
-    let episode_id = "00000000000000000000000000000011";
-    let series_id = "00000000000000000000000000000012";
-    let backdrop_id = "00000000000000000000000000000015";
-    let item = serde_json::from_value::<jellyfin_api::models::BaseItemDto>(serde_json::json!({
-      "Id": episode_id,
-      "Name": "Episode",
-      "Type": "Episode",
-      "SeriesId": series_id,
-      "ImageTags": {
-        "Primary": "episode-primary",
-        "Thumb": "episode-thumb"
-      },
-      "SeriesThumbImageTag": "series-thumb",
-      "ParentThumbItemId": "00000000000000000000000000000016",
-      "ParentBackdropItemId": backdrop_id,
-      "ParentBackdropImageTags": ["series-backdrop"]
-    }))
-    .expect("episode DTO should deserialize");
-
-    let mapped = map_video_home_item(server_url, item, jellyfin_api::models::ImageType::Thumb)
-      .expect("episode should map");
-
-    assert_image_ref_url(
-      mapped.artwork_image_id.as_ref(),
-      &format!("{server_url}/Items/{episode_id}/Images/Primary?tag=episode-primary"),
-    );
-    assert_image_ref_url(
-      mapped.episode_thumb_image_id.as_ref(),
-      &format!("{server_url}/Items/{episode_id}/Images/Thumb?tag=episode-thumb"),
-    );
-    assert_image_ref_url(
-      mapped.series_thumb_image_id.as_ref(),
-      &format!("{server_url}/Items/{series_id}/Images/Thumb?tag=series-thumb"),
-    );
-    assert_image_ref_url(
-      mapped.series_backdrop_image_id.as_ref(),
-      &format!("{server_url}/Items/{backdrop_id}/Images/Backdrop/0?tag=series-backdrop"),
-    );
-  }
-
-  #[test]
-  fn jellyfin_latest_mapping_preserves_grouped_series_episode_and_movie_metadata() {
-    let server_url = "https://media.example.com";
-    let series_id = "00000000000000000000000000000021";
-    let episode_id = "00000000000000000000000000000022";
-    let season_id = "00000000000000000000000000000023";
-    let items =
-      serde_json::from_value::<Vec<jellyfin_api::models::BaseItemDto>>(serde_json::json!([
-        {
-          "Id": series_id,
-          "Name": "Grouped Show",
-          "Type": "Series",
-          "ChildCount": 3,
-          "ProductionYear": 2018,
-          "EndDate": "2024-06-01T00:00:00Z",
-          "Status": "Continuing",
-          "ImageTags": {"Primary": "series-primary"},
-          "UserData": {"Key": "fixture-item", "UnplayedItemCount": 7}
-        },
-        {
-          "Id": episode_id,
-          "Name": "Two Parts",
-          "Type": "Episode",
-          "SeriesId": series_id,
-          "SeriesPrimaryImageTag": "series-primary",
-          "ParentPrimaryImageItemId": season_id,
-          "ParentPrimaryImageTag": "season-primary",
-          "ParentIndexNumber": 6,
-          "IndexNumber": 1,
-          "IndexNumberEnd": 2,
-          "ImageTags": {"Primary": "episode-primary"}
-        },
-        {
-          "Id": "00000000000000000000000000000024",
-          "Name": "Latest Movie",
-          "Type": "Movie",
-          "ProductionYear": 2025,
-          "ImageTags": {"Primary": "movie-primary"}
-        }
-      ]))
-      .expect("latest DTO list should deserialize");
-
-    let mapped = map_latest_video_items(server_url, items);
-
-    assert_eq!(
-      mapped
-        .iter()
-        .map(|item| item.item_type.as_str())
-        .collect::<Vec<_>>(),
-      vec!["Series", "Episode", "Movie"]
-    );
-    assert_eq!(mapped[0].production_year, Some(2018));
-    assert_eq!(mapped[0].end_year, Some(2024));
-    assert!(mapped[0].series_continuing);
-    assert_eq!(mapped[0].unplayed_item_count, Some(7));
-    assert_image_ref_url(
-      mapped[0].artwork_image_id.as_ref(),
-      &format!("{server_url}/Items/{series_id}/Images/Primary?tag=series-primary"),
-    );
-    assert_eq!(mapped[1].index_number_end, Some(2));
-    assert_image_ref_url(
-      mapped[1].season_poster_image_id.as_ref(),
-      &format!("{server_url}/Items/{season_id}/Images/Primary?tag=season-primary"),
-    );
-    assert_image_ref_url(
-      mapped[1].series_poster_image_id.as_ref(),
-      &format!("{server_url}/Items/{series_id}/Images/Primary?tag=series-primary"),
-    );
-  }
-
-  #[test]
-  fn emby_episode_home_mapping_uses_only_a_series_owned_parent_thumb() {
-    let server_url = "https://media.example.com/emby";
-    let episode_id = "episode-1";
-    let series_id = "series-1";
-    let item = serde_json::from_value::<emby_api::models::BaseItemDto>(serde_json::json!({
-      "Id": episode_id,
-      "Name": "Episode",
-      "Type": "Episode",
-      "SeriesId": series_id,
-      "ImageTags": {
-        "Primary": "episode-primary",
-        "Thumb": "episode-thumb"
-      },
-      "ParentThumbItemId": series_id,
-      "ParentThumbImageTag": "series-thumb",
-      "ParentBackdropItemId": series_id,
-      "ParentBackdropImageTags": ["series-backdrop"],
-      "PrimaryImageItemId": "season-1",
-      "PrimaryImageTag": "season-primary",
-    }))
-    .expect("episode DTO should deserialize");
-
-    let mapped = map_emby_video_home_item(server_url, item, "Thumb").expect("episode should map");
-
-    assert_image_ref_url(
-      mapped.artwork_image_id.as_ref(),
-      &format!("{server_url}/Items/{episode_id}/Images/Primary?tag=episode-primary"),
-    );
-    assert_image_ref_url(
-      mapped.episode_thumb_image_id.as_ref(),
-      &format!("{server_url}/Items/{episode_id}/Images/Thumb?tag=episode-thumb"),
-    );
-    assert_image_ref_url(
-      mapped.series_thumb_image_id.as_ref(),
-      &format!("{server_url}/Items/{series_id}/Images/Thumb?tag=series-thumb"),
-    );
-    assert_image_ref_url(
-      mapped.series_backdrop_image_id.as_ref(),
-      &format!("{server_url}/Items/{series_id}/Images/Backdrop/0?tag=series-backdrop"),
-    );
-    assert_image_ref_url(
-      mapped.season_poster_image_id.as_ref(),
-      &format!("{server_url}/Items/season-1/Images/Primary?tag=season-primary"),
-    );
-
-    let season_thumb_item =
-      serde_json::from_value::<emby_api::models::BaseItemDto>(serde_json::json!({
-        "Id": "episode-2",
-        "Name": "Episode",
-        "Type": "Episode",
-        "SeriesId": series_id,
-        "ParentThumbItemId": "season-1",
-        "ParentThumbImageTag": "season-thumb"
-      }))
-      .expect("episode DTO should deserialize");
-    let mapped = map_emby_video_home_item(server_url, season_thumb_item, "Primary")
-      .expect("episode should map");
-    assert!(mapped.series_thumb_image_id.is_none());
-  }
-
-  #[test]
-  fn emby_episode_inherited_primary_is_only_the_season_poster() {
-    let server_url = "https://media.example.com/emby";
-    let item = serde_json::from_value::<emby_api::models::BaseItemDto>(serde_json::json!({
-      "Id": "episode-1",
-      "Name": "Episode",
-      "Type": "Episode",
-      "PrimaryImageItemId": "season-1",
-      "PrimaryImageTag": "season-primary"
-    }))
-    .expect("episode DTO should deserialize");
-
-    let mapped = map_emby_video_home_item(server_url, item, "Primary").expect("episode should map");
-
-    assert!(mapped.artwork_image_id.is_none());
-    assert_image_ref_url(
-      mapped.season_poster_image_id.as_ref(),
-      &format!("{server_url}/Items/season-1/Images/Primary?tag=season-primary"),
-    );
-  }
-
-  #[test]
-  fn emby_latest_series_mapping_preserves_status_end_year_and_unplayed_count() {
-    let item = serde_json::from_value::<emby_api::models::BaseItemDto>(serde_json::json!({
-      "Id": "series-1",
-      "Name": "Grouped Show",
-      "Type": "Series",
-      "ChildCount": 2,
-      "ProductionYear": 2019,
-      "EndDate": "2023-04-02T00:00:00Z",
-      "Status": "Continuing",
-      "ImageTags": {"Primary": "series-primary"},
-      "UserData": {"UnplayedItemCount": 4}
-    }))
-    .expect("series DTO should deserialize");
-
-    let mapped = map_emby_video_home_item("https://media.example.com/emby", item, "Primary")
-      .expect("series should map");
-
-    assert_eq!(mapped.end_year, Some(2023));
-    assert!(mapped.series_continuing);
-    assert_eq!(mapped.unplayed_item_count, Some(4));
-  }
-
-  async fn serve_off_origin_redirect() -> OffOriginRedirectProbe {
-    let redirect_target = TcpListener::bind("127.0.0.1:0")
-      .await
-      .expect("redirect target should bind");
-    let target_addr = redirect_target
-      .local_addr()
-      .expect("redirect target should have address");
-    let target_url = format!("http://{target_addr}/capture");
-    let (redirect_sent_tx, redirect_sent_rx) = tokio::sync::oneshot::channel();
-    let target_task = tokio::spawn(async move {
-      let _ = redirect_sent_rx.await;
-      tokio::time::timeout(
-        std::time::Duration::from_millis(250),
-        redirect_target.accept(),
-      )
-      .await
-      .ok()
-      .and_then(Result::ok)
-      .is_some()
-    });
-
-    let redirect_origin = TcpListener::bind("127.0.0.1:0")
-      .await
-      .expect("redirect origin should bind");
-    let origin_addr = redirect_origin
-      .local_addr()
-      .expect("redirect origin should have address");
-    let origin_task = tokio::spawn(async move {
-      let (mut stream, _) = redirect_origin
-        .accept()
-        .await
-        .expect("redirect origin should accept");
-      let mut buffer = [0_u8; 4096];
-      let bytes_read = stream
-        .read(&mut buffer)
-        .await
-        .expect("redirect origin should read request");
-      let request = String::from_utf8_lossy(&buffer[..bytes_read]).into_owned();
-      let response_body = r#"{"Message":"redirect"}"#;
-      let response = format!(
-        "HTTP/1.1 302 Found\r\nlocation: http://{target_addr}/capture\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-        response_body.len(),
-        response_body
-      );
-      stream
-        .write_all(response.as_bytes())
-        .await
-        .expect("redirect origin should write response");
-      let _ = redirect_sent_tx.send(());
-      request
-    });
-
-    OffOriginRedirectProbe {
-      server_url: format!("http://{origin_addr}"),
-      target_url,
-      origin_task,
-      target_task,
+  fn assert_redacted(msg: &str, secrets: &[&str]) {
+    for s in secrets {
+      assert!(!msg.contains(s), "error leaked {s:?}: {msg}");
     }
   }
 
-  async fn assert_off_origin_redirect_blocked(
-    probe: OffOriginRedirectProbe,
-    error: JellyfinError,
-    expected_error: &str,
-    expected_token: &str,
-  ) {
-    let origin_request = probe
-      .origin_task
+  fn http_err<T>(res: Result<T, JellyfinError>) -> String {
+    match res {
+      Err(e @ JellyfinError::HttpError(_)) => e.to_string(),
+      other => panic!("expected HttpError, got ok={}", other.is_ok()),
+    }
+  }
+
+  fn auth_err<T>(res: Result<T, JellyfinError>) -> String {
+    match res {
+      Err(e @ JellyfinError::AuthFailed(_)) => e.to_string(),
+      other => panic!("expected AuthFailed, got ok={}", other.is_ok()),
+    }
+  }
+
+  fn creds(p: MediaServerProvider, server_url: String, password: &str) -> Credentials {
+    Credentials {
+      provider: p,
+      server_url,
+      username: "Ada".into(),
+      password: password.into(),
+    }
+  }
+
+  fn session(p: MediaServerProvider, url: &str, tok: &str, dev: Option<&str>) -> SavedSession {
+    SavedSession {
+      provider: p,
+      server_url: url.into(),
+      access_token: tok.into(),
+      user_id: USER_ID.into(),
+      user_name: "Ada".into(),
+      server_name: None,
+      device_id: dev.map(str::to_owned),
+    }
+  }
+
+  fn adopt(c: &JellyfinClient, p: MediaServerProvider, url: &str, tok: &str, dev: Option<&str>) {
+    c.login()
+      .adopt_validated_session(&session(p, url, tok, dev));
+  }
+
+  fn browse_req(
+    id: &str,
+    kind: VideoLibraryKind,
+    start: i32,
+    limit: i32,
+  ) -> VideoLibraryPageRequest {
+    VideoLibraryPageRequest {
+      library_id: id.into(),
+      collection_type: kind,
+      start_index: start,
+      limit,
+      sort: VideoLibrarySort::Title,
+      sort_direction: VideoLibrarySortDirection::Ascending,
+      played_filter: VideoLibraryPlayedFilter::All,
+      favorites_only: false,
+      filters: VideoLibraryFilters::default(),
+    }
+  }
+
+  fn season_page(start_index: i32, limit: i32) -> VideoSeasonEpisodesPageRequest {
+    VideoSeasonEpisodesPageRequest {
+      series_id: SERIES_ID.into(),
+      season_id: Some(SEASON_ID.into()),
+      season_number: Some(1),
+      start_index,
+      limit,
+    }
+  }
+
+  fn media_src(ds_url: Option<&str>, add_key: Option<bool>) -> MediaSource {
+    let raw =
+      r#"{"Id":"source-1","Protocol":"Http","Container":"mp4","SupportsDirectStream":true}"#;
+    let mut s: MediaSource = serde_json::from_str(raw).unwrap();
+    s.direct_stream_url = ds_url.map(str::to_owned);
+    s.add_api_key_to_direct_stream_url = add_key;
+    s
+  }
+
+  fn tmdb_store(name: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("jp-tmdb-{}-{name}.json", std::process::id()));
+    let _ = std::fs::remove_file(&p);
+    p
+  }
+
+  async fn tmdb_lang(c: &JellyfinClient, id: &str) -> Option<String> {
+    c.library()
+      .playback_audio_context(id)
       .await
-      .expect("redirect origin task should finish");
-    let target_was_contacted = probe
-      .target_task
-      .await
-      .expect("redirect target task should finish");
-    let error_message = error.to_string();
-
-    assert!(
-      origin_request
-        .to_ascii_lowercase()
-        .contains("authorization: mediabrowser "),
-      "the validated first hop should carry media-server authorization"
-    );
-    assert!(
-      origin_request.contains(expected_token),
-      "the validated first hop should carry the active token"
-    );
-    assert!(
-      !target_was_contacted,
-      "authenticated API transport must not follow redirects"
-    );
-    assert_eq!(error_message, expected_error);
-    assert!(!error_message.contains(expected_token));
-    assert!(!error_message.contains(&probe.target_url));
-  }
-
-  async fn serve_once(status: &'static str, response_body: &'static str) -> String {
-    serve_responses(vec![(status, response_body)]).await
-  }
-
-  async fn serve_request_then_disconnect() -> (String, tokio::task::JoinHandle<String>) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-      .await
-      .expect("disconnect server should bind");
-    let addr = listener
-      .local_addr()
-      .expect("disconnect server should have address");
-    let request_task = tokio::spawn(async move {
-      let (mut stream, _) = listener
-        .accept()
-        .await
-        .expect("disconnect server should accept");
-      let mut buffer = [0_u8; 4096];
-      let bytes_read = stream
-        .read(&mut buffer)
-        .await
-        .expect("disconnect server should read request");
-      String::from_utf8_lossy(&buffer[..bytes_read]).into_owned()
-    });
-
-    (format!("http://{addr}"), request_task)
-  }
-
-  async fn serve_responses(responses: Vec<(&'static str, &'static str)>) -> String {
-    serve_responses_with_requests(responses).await.0
-  }
-
-  async fn serve_responses_with_requests(
-    responses: Vec<(&'static str, &'static str)>,
-  ) -> (String, RequestLog) {
-    let responses = responses
-      .into_iter()
-      .map(|(status, body)| (status.to_string(), body.to_string()))
-      .collect();
-    serve_owned_responses_with_requests(responses).await
-  }
-
-  async fn serve_same_origin_discovery_redirect(
-    response_body: &'static str,
-  ) -> (String, RequestLog) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-      .await
-      .expect("discovery redirect server should bind");
-    let addr = listener
-      .local_addr()
-      .expect("discovery redirect server should have address");
-    let requests = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let captured_requests = Arc::clone(&requests);
-
-    tokio::spawn(async move {
-      for response_index in 0..2 {
-        let (mut stream, _) = listener
-          .accept()
-          .await
-          .expect("discovery redirect server should accept");
-        let mut buffer = [0_u8; 4096];
-        let bytes_read = stream
-          .read(&mut buffer)
-          .await
-          .expect("discovery redirect server should read request");
-        captured_requests
-          .lock()
-          .push(String::from_utf8_lossy(&buffer[..bytes_read]).into_owned());
-
-        let response = if response_index == 0 {
-          format!(
-            "HTTP/1.1 302 Found\r\nlocation: http://{addr}/canonical-system-info\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-          )
-        } else {
-          format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-            response_body.len(),
-            response_body
-          )
-        };
-        stream
-          .write_all(response.as_bytes())
-          .await
-          .expect("discovery redirect server should write response");
-      }
-    });
-
-    (format!("http://{addr}"), requests)
-  }
-
-  async fn serve_jellyfin_user_then_server_info_redirect(
-  ) -> (String, RequestLog, tokio::task::JoinHandle<bool>) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-      .await
-      .expect("restore redirect server should bind");
-    let addr = listener
-      .local_addr()
-      .expect("restore redirect server should have address");
-    let requests = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let captured_requests = Arc::clone(&requests);
-
-    let task = tokio::spawn(async move {
-      for response_index in 0..2 {
-        let (mut stream, _) = listener
-          .accept()
-          .await
-          .expect("restore redirect server should accept");
-        let mut buffer = [0_u8; 4096];
-        let bytes_read = stream
-          .read(&mut buffer)
-          .await
-          .expect("restore redirect server should read request");
-        captured_requests
-          .lock()
-          .push(String::from_utf8_lossy(&buffer[..bytes_read]).into_owned());
-
-        let response = if response_index == 0 {
-          let body = r#"{"Id":"00000000000000000000000000000001","Name":"Ada"}"#;
-          format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-            body.len(),
-            body
-          )
-        } else {
-          format!(
-            "HTTP/1.1 302 Found\r\nlocation: http://{addr}/canonical-system-info\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-          )
-        };
-        stream
-          .write_all(response.as_bytes())
-          .await
-          .expect("restore redirect server should write response");
-      }
-
-      tokio::time::timeout(std::time::Duration::from_millis(250), listener.accept())
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .is_some()
-    });
-
-    (format!("http://{addr}"), requests, task)
-  }
-
-  /// Models Jellyfin 12 with EnableLegacyAuthorization=false.
-  async fn serve_modern_jellyfin(request_count: usize) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-      for _ in 0..request_count {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        loop {
-          let mut buffer = [0; 4096];
-          let count = stream.read(&mut buffer).await.unwrap();
-          if count == 0 {
-            break;
-          }
-          request.extend_from_slice(&buffer[..count]);
-          if request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
-            break;
-          }
-        }
-        let request = String::from_utf8(request).unwrap();
-        let header_authenticated = request.lines().any(|line| {
-          line.split_once(':').is_some_and(|(name, value)| {
-            name.eq_ignore_ascii_case("Authorization")
-              && value.trim_start().starts_with("MediaBrowser ")
-              && value.contains("Token=\"token-1\"")
-          })
-        });
-        let target = request.split_whitespace().nth(1).unwrap();
-        let url = url::Url::parse(&format!("http://{addr}{target}")).unwrap();
-        let query_authenticated = url
-          .query_pairs()
-          .any(|(key, value)| key.eq_ignore_ascii_case("ApiKey") && value == "token-1");
-        let (status, body) = if header_authenticated || query_authenticated {
-          ("200 OK", r#"{"Name":"Ada"}"#)
-        } else {
-          ("401 Unauthorized", "{}")
-        };
-        let response = format!(
-          "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-          body.len()
-        );
-        stream.write_all(response.as_bytes()).await.unwrap();
-      }
-    });
-    format!("http://{addr}")
+      .unwrap()
+      .original_language
   }
 
   #[tokio::test]
-  async fn jellyfin_requests_work_with_legacy_authorization_disabled() {
-    let server_url = serve_modern_jellyfin(7).await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url.clone());
-    let configuration = client
-      .openapi_configuration(&server_url, Some("token-1"))
+  async fn auth_password_and_emby_discovery_establish_validated_sessions() {
+    let pw = "correct horse battery staple";
+    let jf = FakeMediaServer::start(Jellyfin).await;
+    let c = JellyfinClient::new();
+    let req = creds(Jellyfin, jf.url(), pw);
+    c.authenticate(&req).await.unwrap();
+    assert!(c.get_saved_session().unwrap().server_name.as_deref() == Some("Jellyfin Home"));
+    let reqs = jf.take_requests();
+    assert!(reqs[0].method == "POST" && reqs[0].path == "/Users/AuthenticateByName");
+    assert!(reqs[0].has_auth(Jellyfin, None) && reqs[0].body.contains(pw));
+    assert_eq!(reqs[1].path, "/System/Info/Public");
+
+    // Emby discovers /proxy/emby API base under reverse-proxy prefix.
+    let emby = FakeMediaServer::start(Emby).await;
+    emby.set_base_path("/proxy/emby");
+    let ec = JellyfinClient::new();
+    let req = creds(Emby, format!("{}/proxy", emby.origin_url()), pw);
+    ec.authenticate(&req).await.unwrap();
+    let s = ec.get_saved_session().unwrap();
+    assert!(s.provider == Emby && s.access_token == "emby-token");
+    assert!(s.server_url == format!("{}/proxy/emby", emby.origin_url()));
+    assert_eq!(s.server_name.as_deref(), Some("Emby Home"));
+    let cap = ec.connection_state().capabilities;
+    assert!(!cap.quick_connect && !cap.intro_skipper && cap.remote_control);
+    assert!(!cap.remote_control_available);
+    let reqs = emby.take_requests();
+    assert!(reqs.iter().all(CapturedRequest::has_chrome_ua));
+    assert!(reqs
+      .iter()
+      .any(|r| r.raw_path == "/proxy/System/Info/Public"));
+    assert!(reqs
+      .iter()
+      .any(|r| r.raw_path == "/proxy/emby/Users/AuthenticateByName"));
+
+    // Emby falls back to password auth + /emby/System/Info when /System/Info/Public returns 403.
+    let e403 = FakeMediaServer::start(Emby).await;
+    e403.set_base_path("/emby");
+    e403.set_override(|r| {
+      let blk =
+        r.raw_path.ends_with("/System/Info/Public") || r.raw_path == "/Users/AuthenticateByName";
+      blk.then(|| FakeResponse::Raw("403 Forbidden", "text/html", b"<h1>403</h1>".to_vec()))
+    });
+    let fb = JellyfinClient::new();
+    let req = creds(Emby, e403.origin_url(), pw);
+    fb.authenticate(&req).await.unwrap();
+    let s = fb.get_saved_session().unwrap();
+    assert!(s.server_url.ends_with("/emby") && s.server_name.as_deref() == Some("Emby Home"));
+    let reqs = e403.take_requests();
+    let info_ok = |r: &CapturedRequest| {
+      r.raw_path == "/emby/System/Info" && r.has_auth(Emby, Some("emby-token"))
+    };
+    assert!(reqs.iter().any(info_ok));
+
+    // Failure modes: missing base (404), bad password (401), missing AccessToken.
+    let fail = FakeMediaServer::start(Emby).await;
+    fail.set_base_path("/other");
+    http_err(c.authenticate(&creds(Emby, fail.origin_url(), "x")).await);
+    fail.set_base_path("");
+    auth_err(c.authenticate(&creds(Emby, fail.url(), "x")).await);
+    fail.set_override(|r| {
+      let b = format!(r#"{{"User":{{"Id":"{USER_ID}","Name":"Ada"}},"ServerId":"s"}}"#);
+      (r.path == "/Users/AuthenticateByName").then(|| FakeResponse::ok(b))
+    });
+    http_err(c.authenticate(&creds(Emby, fail.url(), pw)).await);
+  }
+
+  #[tokio::test]
+  async fn restore_session_validates_user_handles_errors_redacts_secrets_and_isolates_live_client()
+  {
+    for provider in BOTH {
+      let srv = FakeMediaServer::start(provider).await;
+      if provider == Emby {
+        srv.set_base_path("/emby");
+      }
+      srv.state.lock().user_name = "Grace".into();
+      let tok = srv.state.lock().access_token.clone();
+      let url = srv.url();
+      let raw = if provider == Jellyfin {
+        format!("  {url}///  ")
+      } else {
+        url.clone()
+      };
+
+      let c = JellyfinClient::new();
+      let mut s = session(provider, &raw, &tok, Some("saved-dev"));
+      s.user_name = "Stale".into();
+      c.restore_session(&s).await.unwrap();
+      let r = c.get_saved_session().unwrap();
+      assert!(r.provider == provider && r.server_url == url && r.user_name == "Grace");
+      assert_eq!(r.device_id.as_deref(), Some("saved-dev"));
+      if provider == Jellyfin {
+        assert_eq!(r.server_name.as_deref(), Some("Jellyfin Home"));
+      }
+      let reqs = srv.take_requests();
+      assert!(reqs[0].has_auth(provider, Some(&tok)));
+      assert_eq!(reqs[0].device_id().as_deref(), Some("saved-dev"));
+
+      srv.state.lock().user_id = "00000000000000000000000000000002".into();
+      let bad = session(provider, &url, "private-mismatch-token", None);
+      let msg = auth_err(c.restore_session(&bad).await);
+      assert_redacted(&msg, &["private-mismatch-token", &url]);
+      assert_eq!(c.get_saved_session().unwrap().access_token, tok);
+    }
+
+    let cred_url = "https://u:saved-pass@media.example.test/p";
+    let bad = session(Jellyfin, cred_url, "jf-priv", None);
+    let err = JellyfinClient::new()
+      .restore_session(&bad)
+      .await
+      .unwrap_err();
+    assert!(matches!(err, JellyfinError::InvalidUrl(_)));
+    let secrets = ["jf-priv", "saved-pass", "media.example.test"];
+    assert_redacted(&err.to_string(), &secrets);
+
+    let srv = FakeMediaServer::start(Jellyfin).await;
+    let url = srv.url();
+    for (code, is_auth) in [
+      ("401 Unauthorized", true),
+      ("403 Forbidden", true),
+      ("500 Internal Server Error", false),
+    ] {
+      srv.fail_all(code, r#"{"Message":"token-1 https://priv.test"}"#);
+      let c = JellyfinClient::new();
+      let s = session(Jellyfin, &url, "token-1", Some("d"));
+      let err = c.restore_session(&s).await.unwrap_err();
+      assert!(!c.is_connected() && matches!(err, JellyfinError::AuthFailed(_)) == is_auth);
+      assert_redacted(&err.to_string(), &["token-1", "priv.test"]);
+    }
+
+    let net = session(Jellyfin, "http://127.0.0.1:1/p", "net-tok", None);
+    let msg = http_err(JellyfinClient::new().restore_session(&net).await);
+    assert_redacted(&msg, &["net-tok", "127.0.0.1"]);
+
+    let live = srv.connect_client();
+    srv.fail_all("401 Unauthorized", r#"{"Message":"revoked"}"#);
+    let cs = session(Jellyfin, &url, "expired", Some("cand-dev"));
+    let cand = JellyfinClient::for_saved_profile(&cs);
+    assert_eq!(cand.device_id(), "cand-dev");
+    auth_err(cand.login().restore_session(&cs).await);
+    assert!(live.login().is_connected());
+    assert!(live.login().get_saved_session().unwrap().access_token == "token-1");
+  }
+
+  #[tokio::test]
+  async fn capabilities_session_validation_and_websocket_urls_match_provider_contracts() {
+    let kind = PlaybackEngineKind::ExternalMpv;
+    for provider in BOTH {
+      let (srv, c) = FakeMediaServer::connected(provider).await;
+      let dev = c.device_id();
+      let tok = srv.state.lock().access_token.clone();
+
+      c.report_capabilities_for_checked(kind).await.unwrap();
+      let req = &srv.take_requests()[0];
+      assert_eq!(req.path, "/Sessions/Capabilities/Full");
+      if provider == Emby {
+        let want = r#""SupportedCommands":["Play","Playstate","SetVolume","ToggleMute","ToggleFullscreen","SetAudioStreamIndex","SetSubtitleStreamIndex"]"#;
+        assert!(req.body.contains(want) && !req.body.contains("MoveUp"));
+        assert!(!req.body.contains("PlayNext") && !req.body.contains("PlayMediaSource"));
+      }
+
+      srv.fail_all("403 Forbidden", "{}");
+      http_err(c.report_capabilities_for_checked(kind).await);
+      srv.fail_all("500 Internal Server Error", "{}");
+      c.report_capabilities().await.unwrap();
+      srv.clear_override();
+      let _ = srv.take_requests();
+
+      c.validate_session().await.unwrap();
+      let cap = c.connection_state().capabilities;
+      assert!(cap.remote_control && cap.remote_control_available);
+      assert!(cap.remote_control_warning.is_none());
+      let req = &srv.take_requests()[0];
+      assert!(req.path == "/Sessions" && req.has_auth(provider, Some(&tok)));
+      assert_eq!(req.device_id().as_deref(), Some(dev.as_str()));
+
+      let (mc, rc) = (provider != Jellyfin, provider == Jellyfin);
+      srv.set_override(move |r| {
+        let d = r.device_id().unwrap_or_default();
+        let b = format!(r#"[{{"DeviceId":"{d}","DeviceName":"JellyPilot","Client":"JellyPilot","SupportsMediaControl":{mc},"SupportsRemoteControl":{rc}}}]"#);
+        (r.path == "/Sessions").then(|| FakeResponse::ok(b))
+      });
+      let res = c.validate_session().await;
+      assert!(matches!(res, Err(JellyfinError::SessionNotFound)));
+      let conn = c.connection_state();
+      assert!(c.is_connected() && conn.connected && !conn.capabilities.remote_control_available);
+      assert!(conn.capabilities.remote_control_warning.is_some());
+      assert_eq!(conn.capabilities.remote_control, provider == Jellyfin);
+    }
+
+    let emby = JellyfinClient::new();
+    let dev = emby.device_id();
+    let url = "https://media.example.test/emby";
+    adopt(&emby, Emby, url, "emby-token", Some(&dev));
+    let expected =
+      format!("wss://media.example.test/emby/socket?api_key=emby-token&deviceId={dev}");
+    assert_eq!(emby.websocket_url().unwrap(), expected);
+  }
+
+  #[tokio::test]
+  async fn jellyfin_legacy_authorization_disabled_works_for_api_and_resource_urls() {
+    let (srv, c) = FakeMediaServer::connected(Jellyfin).await;
+    srv.state.lock().strict_modern_jellyfin_auth = true;
+    let cfg = c
+      .openapi_configuration(&srv.url(), Some("token-1"))
       .unwrap();
-    let user = jellyfin_api::apis::user_api::get_current_user(&configuration)
+    let user = jellyfin_api::apis::user_api::get_current_user(&cfg)
       .await
       .unwrap();
     assert_eq!(user.name.flatten().as_deref(), Some("Ada"));
 
-    let value: serde_json::Value = client.get("/Items").await.unwrap();
-    assert_eq!(value["Name"], "Ada");
-    let value: serde_json::Value = client
-      .get_with_query("/Items", &[("Limit", "1".into())])
+    let empty = serde_json::json!({});
+    let q = [("Limit", "1".into())];
+    assert_eq!(c.get::<Json>("/Items").await.unwrap()["Name"], "Ada");
+    let gq = c.get_with_query::<Json>("/Items", &q).await.unwrap();
+    let del = c
+      .request_without_body::<Json>(Method::DELETE, "/Items/i")
       .await
       .unwrap();
-    assert_eq!(value["Name"], "Ada");
-    let value: serde_json::Value = client
-      .request_without_body(Method::DELETE, "/Items/item")
+    let post = c
+      .post::<Json, _>("/Items/i/PlaybackInfo", &empty)
       .await
       .unwrap();
-    assert_eq!(value["Name"], "Ada");
-    let value: serde_json::Value = client
-      .post("/Items/item/PlaybackInfo", &serde_json::json!({}))
-      .await
-      .unwrap();
-    assert_eq!(value["Name"], "Ada");
-    client
-      .post_empty("/Sessions/Playing", &serde_json::json!({}))
-      .await
-      .unwrap();
-    client
-      .report_capabilities_for_checked(PlaybackEngineKind::ExternalMpv)
-      .await
-      .unwrap();
-  }
+    assert!(gq["Name"] == "Ada" && del["Name"] == "Ada" && post["Name"] == "Ada");
+    c.post_empty("/Sessions/Playing", &empty).await.unwrap();
+    let kind = PlaybackEngineKind::ExternalMpv;
+    c.report_capabilities_for_checked(kind).await.unwrap();
 
-  #[tokio::test]
-  async fn jellyfin_resource_urls_work_with_legacy_authorization_disabled() {
-    let server_url = serve_modern_jellyfin(5).await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-    let mut source: MediaSource = serde_json::from_value(serde_json::json!({
-      "Id": "source", "Protocol": "File", "SupportsDirectPlay": true
-    }))
-    .unwrap();
-    let subtitle: MediaStream = serde_json::from_value(serde_json::json!({
-      "Index": 2, "Type": "Subtitle", "Codec": "srt", "IsExternal": true
-    }))
-    .unwrap();
+    let mut src = media_src(None, None);
+    src.id = "source".into();
+    src.protocol = "File".into();
+    src.supports_direct_play = true;
+    src.supports_direct_stream = false;
+    let sub: MediaStream =
+      serde_json::from_str(r#"{"Index":2,"Type":"Subtitle","Codec":"srt","IsExternal":true}"#)
+        .unwrap();
+    let ws = c.websocket_url().unwrap().replacen("ws://", "http://", 1);
     let mut urls = vec![
-      client.build_stream_url("item", &source).unwrap(),
-      client
-        .build_subtitle_url("item", "source", &subtitle)
-        .unwrap(),
-      client
-        .websocket_url()
-        .unwrap()
-        .replacen("ws://", "http://", 1),
+      c.build_stream_url("item", &src).unwrap(),
+      c.build_subtitle_url("item", "source", &sub).unwrap(),
+      ws,
     ];
-    source.supports_direct_play = false;
-    source.supports_direct_stream = true;
-    source.direct_stream_url =
-      Some("/Videos/item/stream?api_key=token-1&MediaSourceId=source".into());
-    urls.push(client.build_stream_url("item", &source).unwrap());
-    source.supports_direct_stream = false;
-    source.supports_transcoding = true;
-    source.transcoding_url = Some("/Videos/item/master.m3u8?ApiKey=token-1".into());
-    urls.push(client.build_stream_url("item", &source).unwrap());
+    src.supports_direct_play = false;
+    src.supports_direct_stream = true;
+    src.direct_stream_url = Some("/Videos/item/stream?api_key=token-1&MediaSourceId=source".into());
+    urls.push(c.build_stream_url("item", &src).unwrap());
+    src.supports_direct_stream = false;
+    src.supports_transcoding = true;
+    src.transcoding_url = Some("/Videos/item/master.m3u8?ApiKey=token-1".into());
+    urls.push(c.build_stream_url("item", &src).unwrap());
 
     for url in urls {
-      let response = reqwest::get(url).await.unwrap().error_for_status().unwrap();
-      let value: serde_json::Value = response.json().await.unwrap();
-      assert_eq!(value["Name"], "Ada");
+      let resp = reqwest::get(url).await.unwrap().error_for_status().unwrap();
+      assert_eq!(resp.json::<Json>().await.unwrap()["Name"], "Ada");
     }
   }
 
-  async fn serve_owned_responses_with_requests(
-    responses: Vec<(String, String)>,
-  ) -> (String, RequestLog) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-      .await
-      .expect("test server should bind");
-    let addr = listener.local_addr().expect("test server should have addr");
-    let requests = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let captured_requests = Arc::clone(&requests);
-
-    tokio::spawn(async move {
-      for (status, response_body) in responses {
-        let (mut stream, _) = listener.accept().await.expect("test server should accept");
-        let mut buffer = [0; 4096];
-        let bytes_read = stream
-          .read(&mut buffer)
-          .await
-          .expect("test server should read request");
-        let request = String::from_utf8_lossy(&buffer[..bytes_read]).into_owned();
-        captured_requests.lock().push(request);
-        let response = format!(
-          "HTTP/1.1 {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
-          status,
-          response_body.len(),
-          response_body
-        );
-        stream
-          .write_all(response.as_bytes())
-          .await
-          .expect("test server should write response");
-      }
-    });
-
-    (format!("http://{}", addr), requests)
-  }
-
-  async fn serve_route_responses_with_requests(
-    responses: Vec<(&'static str, &'static str, &'static str)>,
-  ) -> (String, RequestLog) {
-    let responses = responses
-      .into_iter()
-      .map(|(request_match, status, body)| {
-        (
-          request_match.to_string(),
-          status.to_string(),
-          body.to_string(),
-        )
-      })
-      .collect::<Vec<_>>();
-    let request_count = responses.len();
-    let listener = TcpListener::bind("127.0.0.1:0")
-      .await
-      .expect("test server should bind");
-    let addr = listener.local_addr().expect("test server should have addr");
-    let requests = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let captured_requests = Arc::clone(&requests);
-
-    tokio::spawn(async move {
-      for _ in 0..request_count {
-        let (mut stream, _) = listener.accept().await.expect("test server should accept");
-        let mut buffer = [0; 4096];
-        let bytes_read = stream
-          .read(&mut buffer)
-          .await
-          .expect("test server should read request");
-        let request = String::from_utf8_lossy(&buffer[..bytes_read]).into_owned();
-        let response_spec = responses
-          .iter()
-          .find(|(request_match, _, _)| request.contains(request_match));
-        captured_requests.lock().push(request);
-        let (status, response_body) = response_spec.map_or(
-          ("404 Not Found", r#"{"Message":"missing test route"}"#),
-          |(_, status, body)| (status.as_str(), body.as_str()),
-        );
-        let response = format!(
-          "HTTP/1.1 {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
-          status,
-          response_body.len(),
-          response_body
-        );
-        stream
-          .write_all(response.as_bytes())
-          .await
-          .expect("test server should write response");
-      }
-    });
-
-    (format!("http://{}", addr), requests)
-  }
-
-  /// Serves route-matched responses only after every expected concurrent request has arrived.
-  /// Serial clients deadlock until the outer test timeout; concurrent clients complete.
-  async fn serve_barrier_route_responses_with_requests(
-    responses: Vec<(&'static str, &'static str, &'static str)>,
-  ) -> (String, RequestLog) {
-    let responses = responses
-      .into_iter()
-      .map(|(request_match, status, body)| {
-        (
-          request_match.to_string(),
-          status.to_string(),
-          body.to_string(),
-        )
-      })
-      .collect::<Vec<_>>();
-    let request_count = responses.len();
-    let listener = TcpListener::bind("127.0.0.1:0")
-      .await
-      .expect("test server should bind");
-    let addr = listener.local_addr().expect("test server should have addr");
-    let requests = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let captured_requests = Arc::clone(&requests);
-
-    tokio::spawn(async move {
-      let mut pending = Vec::with_capacity(request_count);
-      for _ in 0..request_count {
-        let (mut stream, _) = listener.accept().await.expect("test server should accept");
-        let mut buffer = Vec::with_capacity(4096);
-        let mut chunk = [0u8; 1024];
-        while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
-          if buffer.len() >= 8192 {
-            panic!("test request headers exceeded bounded buffer");
-          }
-          let bytes_read = stream
-            .read(&mut chunk)
-            .await
-            .expect("test server should read request");
-          if bytes_read == 0 {
-            break;
-          }
-          buffer.extend_from_slice(&chunk[..bytes_read]);
-        }
-        let request = String::from_utf8_lossy(&buffer).into_owned();
-        let response_spec = responses
-          .iter()
-          .find(|(request_match, _, _)| request.contains(request_match));
-        let (status, response_body) = response_spec.map_or(
-          (
-            "404 Not Found".to_string(),
-            r#"{"Message":"missing test route"}"#.to_string(),
-          ),
-          |(_, status, body)| (status.clone(), body.clone()),
-        );
-        pending.push((stream, request, status, response_body));
-      }
-
-      for (mut stream, request, status, response_body) in pending {
-        captured_requests.lock().push(request);
-        let response = format!(
-          "HTTP/1.1 {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
-          status,
-          response_body.len(),
-          response_body
-        );
-        stream
-          .write_all(response.as_bytes())
-          .await
-          .expect("test server should write response");
-      }
-    });
-
-    (format!("http://{}", addr), requests)
-  }
-
   #[tokio::test]
-  async fn library_image_fetch_streams_validated_provider_sized_response() {
-    let (server_url, requests) =
-      serve_responses_with_requests(vec![("200 OK", "image-bytes")]).await;
-    let client = JellyfinClient::new();
-    client.login().adopt_validated_session(&SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: server_url.clone(),
-      access_token: "image-test-token".to_string(),
-      user_id: "user-1".to_string(),
-      user_name: "Ada".to_string(),
-      server_name: None,
-      device_id: None,
-    });
-    let image_id = image_id_for_url(
-      MediaServerProvider::Jellyfin,
-      &server_url,
-      format!("{server_url}/Items/1/Images/Primary?tag=abc%2Fdef"),
-      ImageRefKind::Artwork,
-    )
-    .expect("image ID should encode");
-
-    let image = client
-      .library()
-      .image_request(&image_id)
-      .expect("signed same-origin image should validate");
-    let response = client
-      .library()
-      .fetch_image(&image)
-      .await
-      .expect("validated image should fetch");
-    let body = response.text().await.expect("image body should stream");
-
-    assert_eq!(body, "image-bytes");
-    let captured = requests.lock();
-    let request = captured.first().expect("image request should be captured");
-    assert!(
-      request.starts_with("GET /Items/1/Images/Primary?tag=abc%2Fdef&maxWidth=600&quality=90 ")
-    );
-    assert!(
-      request
-        .to_ascii_lowercase()
-        .contains("authorization: mediabrowser "),
-      "validated image request should carry media-server authorization"
-    );
-    assert!(
-      request
-        .to_ascii_lowercase()
-        .contains(&format!("accept: {IMAGE_ACCEPT}")),
-      "image request should advertise decodable formats instead of Accept: */*"
-    );
-  }
-
-  #[test]
-  fn image_request_clamps_wide_references_to_the_decode_class_width() {
-    let client = JellyfinClient::new();
-    client.login().adopt_validated_session(&SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: "http://server.example.com".to_string(),
-      access_token: "image-test-token".to_string(),
-      user_id: "user-1".to_string(),
-      user_name: "Ada".to_string(),
-      server_name: None,
-      device_id: None,
-    });
-    let image_id = image_id_for_url(
-      MediaServerProvider::Jellyfin,
-      "http://server.example.com",
-      "http://server.example.com/Items/1/Images/Backdrop/0?tag=abc".to_string(),
-      ImageRefKind::Backdrop,
-    )
-    .expect("image ID should encode");
-
-    let card_request = client
-      .library()
-      .image_request_with_max_width(&image_id, 600)
-      .expect("signed same-origin image should validate");
-    assert!(
-      card_request.origin_url().contains("maxWidth=600"),
-      "card-class loads must clamp backdrop references to the class source width"
-    );
-
-    let backdrop_request = client
-      .library()
-      .image_request(&image_id)
-      .expect("signed same-origin image should validate");
-    assert!(
-      backdrop_request.origin_url().contains("maxWidth=1920"),
-      "unclamped loads keep the reference kind's size profile"
-    );
-  }
-
-  #[tokio::test]
-  async fn library_image_fetch_does_not_follow_authenticated_redirect() {
-    let redirect_target = TcpListener::bind("127.0.0.1:0")
-      .await
-      .expect("redirect target should bind");
-    let target_addr = redirect_target
-      .local_addr()
-      .expect("redirect target should have address");
-    let target_task = tokio::spawn(async move {
-      tokio::time::timeout(
-        std::time::Duration::from_millis(250),
-        redirect_target.accept(),
-      )
-      .await
-      .ok()
-      .and_then(Result::ok)
-      .is_some()
-    });
-
-    let redirect_origin = TcpListener::bind("127.0.0.1:0")
-      .await
-      .expect("redirect origin should bind");
-    let origin_addr = redirect_origin
-      .local_addr()
-      .expect("redirect origin should have address");
-    let origin_task = tokio::spawn(async move {
-      let (mut stream, _) = redirect_origin
-        .accept()
-        .await
-        .expect("redirect origin should accept");
-      let mut buffer = [0_u8; 4096];
-      let bytes_read = stream
-        .read(&mut buffer)
-        .await
-        .expect("redirect origin should read request");
-      let request = String::from_utf8_lossy(&buffer[..bytes_read]).into_owned();
-      let response = format!(
-        "HTTP/1.1 302 Found\r\nlocation: http://{target_addr}/capture\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-      );
-      stream
-        .write_all(response.as_bytes())
-        .await
-        .expect("redirect origin should write response");
-      request
-    });
-
-    let server_url = format!("http://{origin_addr}");
-    let client = JellyfinClient::new();
-    client.login().adopt_validated_session(&SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: server_url.clone(),
-      access_token: "redirect-test-token".to_string(),
-      user_id: "user-1".to_string(),
-      user_name: "Ada".to_string(),
-      server_name: None,
-      device_id: None,
-    });
-    let image_id = image_id_for_url(
-      MediaServerProvider::Jellyfin,
-      &server_url,
-      format!("{server_url}/Items/1/Images/Primary"),
-      ImageRefKind::Artwork,
-    )
-    .expect("image ID should encode");
-    let image = client
-      .library()
-      .image_request(&image_id)
-      .expect("same-origin image should validate");
-
-    let response = client
-      .library()
-      .fetch_image(&image)
-      .await
-      .expect("redirect response should remain available to proxy");
-    let origin_request = origin_task
-      .await
-      .expect("redirect origin task should finish");
-    let target_was_contacted = target_task
-      .await
-      .expect("redirect target task should finish");
-
-    assert_eq!(response.status(), reqwest::StatusCode::FOUND);
-    assert!(
-      origin_request
-        .to_ascii_lowercase()
-        .contains("authorization: mediabrowser "),
-      "the validated first hop should be authenticated"
-    );
-    assert!(
-      !target_was_contacted,
-      "image transport must not follow redirects or expose authorization"
-    );
-  }
-
-  #[tokio::test]
-  async fn raw_authenticated_request_rejects_redirect_without_contacting_target() {
-    let probe = serve_off_origin_redirect().await;
-    let server_url = probe.server_url.clone();
-    let token = "raw-redirect-test-token";
-    let client = JellyfinClient::new();
-    client.login().adopt_validated_session(&SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url,
-      access_token: token.to_string(),
-      user_id: "user-1".to_string(),
-      user_name: "Ada".to_string(),
-      server_name: None,
-      device_id: None,
-    });
-
-    let error = client
-      .get::<serde_json::Value>("/redirect")
-      .await
-      .expect_err("authenticated raw request should reject redirect");
-
-    assert_off_origin_redirect_blocked(
-      probe,
-      error,
-      "HTTP error: Authenticated API request rejected an HTTP redirect",
-      token,
-    )
-    .await;
-  }
-
-  #[tokio::test]
-  async fn jellyfin_sdk_authenticated_request_rejects_redirect_without_contacting_target() {
-    let probe = serve_off_origin_redirect().await;
-    let server_url = probe.server_url.clone();
-    let token = "jellyfin-sdk-redirect-test-token";
-    let client = JellyfinClient::new();
-
-    let error = client
-      .login()
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Jellyfin,
-        server_url,
-        access_token: token.to_string(),
-        user_id: "00000000000000000000000000000001".to_string(),
-        user_name: "Ada".to_string(),
-        server_name: None,
-        device_id: None,
-      })
-      .await
-      .expect_err("Jellyfin SDK request should reject redirect");
-
-    assert_off_origin_redirect_blocked(
-      probe,
-      error,
-      "HTTP error: Saved session validation rejected an HTTP redirect",
-      token,
-    )
-    .await;
-  }
-
-  #[tokio::test]
-  async fn emby_sdk_authenticated_request_rejects_redirect_without_contacting_target() {
-    let probe = serve_off_origin_redirect().await;
-    let server_url = probe.server_url.clone();
-    let token = "emby-sdk-redirect-test-token";
-    let client = JellyfinClient::new();
-
-    let error = client
-      .login()
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Emby,
-        server_url,
-        access_token: token.to_string(),
-        user_id: "user-1".to_string(),
-        user_name: "Ada".to_string(),
-        server_name: None,
-        device_id: None,
-      })
-      .await
-      .expect_err("Emby SDK request should reject redirect");
-
-    assert_off_origin_redirect_blocked(
-      probe,
-      error,
-      "HTTP error: Saved session validation rejected an HTTP redirect",
-      token,
-    )
-    .await;
-  }
-
-  #[tokio::test]
-  async fn public_discovery_follows_same_origin_redirect() {
-    let (server_url, requests) = serve_same_origin_discovery_redirect(
-      r#"{"ServerName":"Jellyfin Home","Version":"10.11.0","Id":"server-1"}"#,
-    )
-    .await;
-    let client = JellyfinClient::new();
-    let configuration = client
-      .public_openapi_configuration(&server_url)
-      .expect("public discovery client should build");
-
-    let info = jellyfin_api::apis::system_api::get_public_system_info(&configuration)
-      .await
-      .expect("same-origin discovery redirect should succeed");
-
-    assert_eq!(info.server_name.flatten().as_deref(), Some("Jellyfin Home"));
-    let captured = requests.lock();
-    assert_eq!(captured.len(), 2);
-    assert!(captured[0].starts_with("GET /System/Info/Public "));
-    assert!(captured[1].starts_with("GET /canonical-system-info "));
-  }
-
-  #[test]
-  fn public_discovery_redirect_requires_same_origin_without_credentials() {
-    let initial =
-      reqwest::Url::parse("https://media.example.com/base").expect("initial URL should parse");
-
-    assert!(JellyfinClient::is_safe_discovery_redirect(
-      &initial,
-      &reqwest::Url::parse("https://media.example.com:443/canonical")
-        .expect("same-origin URL should parse")
-    ));
-    for unsafe_url in [
-      "http://media.example.com/canonical",
-      "https://media.example.com:444/canonical",
-      "https://other.example.com/canonical",
-      "https://user@media.example.com/canonical",
-    ] {
-      let next = reqwest::Url::parse(unsafe_url).expect("unsafe test URL should parse");
-      assert!(!JellyfinClient::is_safe_discovery_redirect(&initial, &next));
-    }
-  }
-
-  #[test]
-  fn library_image_request_rejects_signed_off_origin_url() {
-    let client = JellyfinClient::new();
-    client.login().adopt_validated_session(&SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: "https://media.example.com/emby".to_string(),
-      access_token: "image-test-token".to_string(),
-      user_id: "user-1".to_string(),
-      user_name: "Ada".to_string(),
-      server_name: None,
-      device_id: None,
-    });
-    let image_id = image_id_for_url(
-      MediaServerProvider::Jellyfin,
-      "https://media.example.com/emby",
-      "https://other.example.com/emby/Items/1/Images/Primary".to_string(),
-      ImageRefKind::Artwork,
-    )
-    .expect("image ID should encode");
-
-    let result = client.library().image_request(&image_id);
-
-    assert!(matches!(
-      result,
-      Err(JellyfinError::ImageReference(
-        crate::image_ref::ImageRefError::InvalidRemoteUrl
-      ))
-    ));
-  }
-
-  #[tokio::test]
-  async fn library_image_fetch_rejects_request_after_active_server_changes() {
-    let client = JellyfinClient::new();
-    client.login().adopt_validated_session(&SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: "https://first.example.com".to_string(),
-      access_token: "first-test-token".to_string(),
-      user_id: "user-1".to_string(),
-      user_name: "Ada".to_string(),
-      server_name: None,
-      device_id: None,
-    });
-    let image_id = image_id_for_url(
-      MediaServerProvider::Jellyfin,
-      "https://first.example.com",
-      "https://first.example.com/Items/1/Images/Primary".to_string(),
-      ImageRefKind::Artwork,
-    )
-    .expect("image ID should encode");
-    let image = client
-      .library()
-      .image_request(&image_id)
-      .expect("first session should validate image");
-    client.login().adopt_validated_session(&SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: "https://second.example.com".to_string(),
-      access_token: "second-test-token".to_string(),
-      user_id: "user-2".to_string(),
-      user_name: "Grace".to_string(),
-      server_name: None,
-      device_id: None,
-    });
-
-    let result = client.library().fetch_image(&image).await;
-
-    assert!(matches!(
-      result,
-      Err(JellyfinError::ImageReferenceServerMismatch)
-    ));
-  }
-
-  #[tokio::test]
-  async fn authenticate_creates_saved_session_and_stores_server_name() {
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"User":{"Id":"00000000000000000000000000000001","Name":"Ada"},"AccessToken":"token-1","ServerId":"server-1"}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"ServerName":"Jellyfin Home","Version":"10.10.0","Id":"server-1"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-
-    client
-      .authenticate(&Credentials {
-        provider: MediaServerProvider::Jellyfin,
-        server_url: server_url.clone(),
-        username: "Ada".to_string(),
-        password: "correct horse battery staple".to_string(),
-      })
-      .await
-      .expect("password authentication should succeed");
-
-    let session = client
-      .get_saved_session()
-      .expect("authentication should create saved session");
-
-    assert_eq!(session.server_name.as_deref(), Some("Jellyfin Home"));
-
-    let captured = requests.lock();
-    let auth_request = captured.first().expect("auth request should be captured");
-    assert!(auth_request.starts_with("POST /Users/AuthenticateByName "));
-    assert!(auth_request.contains("Client=\"JellyPilot\""));
-    assert!(auth_request.contains(r#""Username":"Ada""#));
-    assert!(auth_request.contains(r#""Pw":"correct horse battery staple""#));
-    let info_request = captured
-      .get(1)
-      .expect("public info request should be captured");
-    assert!(info_request.starts_with("GET /System/Info/Public "));
-  }
-
-  #[tokio::test]
-  async fn emby_authentication_discovers_emby_api_base_under_reverse_proxy_prefix() {
-    let (server_url, requests) = serve_route_responses_with_requests(vec![
-      (
-        "GET /proxy/System/Info/Public ",
-        "404 Not Found",
-        r#"{"Message":"missing"}"#,
-      ),
-      (
-        "GET /proxy/emby/System/Info/Public ",
-        "200 OK",
-        r#"{"ServerName":"Emby Home","Version":"4.9.3.0","Id":"emby-server"}"#,
-      ),
-      (
-        "POST /proxy/emby/Users/AuthenticateByName ",
-        "200 OK",
-        r#"{"User":{"Id":"emby-user-1","Name":"Ada"},"AccessToken":"emby-token","ServerId":"emby-server"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-
-    client
-      .authenticate(&Credentials {
-        provider: MediaServerProvider::Emby,
-        server_url: format!("{server_url}/proxy"),
-        username: "Ada".to_string(),
-        password: "correct horse battery staple".to_string(),
-      })
-      .await
-      .expect("emby password authentication should succeed");
-
-    let session = client
-      .get_saved_session()
-      .expect("authentication should create saved session");
-    assert_eq!(session.provider, MediaServerProvider::Emby);
-    assert_eq!(session.server_url, format!("{server_url}/proxy/emby"));
-    assert_eq!(session.server_name.as_deref(), Some("Emby Home"));
-    assert_eq!(session.access_token, "emby-token");
-    let state = client.connection_state();
-    assert!(!state.capabilities.quick_connect);
-    assert!(!state.capabilities.intro_skipper);
-    assert!(state.capabilities.remote_control);
-    assert!(!state.capabilities.remote_control_available);
-    assert!(state.capabilities.remote_control_warning.is_none());
-
-    let captured = requests.lock();
-    let public_info_request = captured
-      .first()
-      .expect("public info request should be captured before auth");
-    assert_chrome_jellypilot_user_agent(public_info_request);
-    let auth_request = captured
-      .get(2)
-      .expect("auth request should be captured after probing");
-    assert!(auth_request.contains("Client=\"JellyPilot\""));
-    assert_chrome_jellypilot_user_agent(auth_request);
-    assert!(auth_request.contains(r#""Username":"Ada""#));
-    assert!(auth_request.contains(r#""Pw":"correct horse battery staple""#));
-  }
-
-  #[tokio::test]
-  async fn emby_authentication_falls_back_to_password_when_public_info_is_forbidden() {
-    let forbidden = "<html><head><title>403 Forbidden</title></head><body><center><h1>403 Forbidden</h1></center><hr><center>nginx</center></body></html>";
-    let (server_url, requests) = serve_route_responses_with_requests(vec![
-      ("GET /System/Info/Public ", "403 Forbidden", forbidden),
-      ("GET /emby/System/Info/Public ", "403 Forbidden", forbidden),
-      ("POST /Users/AuthenticateByName ", "403 Forbidden", forbidden),
-      (
-        "POST /emby/Users/AuthenticateByName ",
-        "200 OK",
-        r#"{"User":{"Id":"emby-user-1","Name":"Ada"},"AccessToken":"emby-token","ServerId":"emby-server"}"#,
-      ),
-      (
-        "GET /emby/System/Info ",
-        "200 OK",
-        r#"{"ServerName":"Emby Home","Version":"4.9.3.0","Id":"emby-server"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-
-    client
-      .authenticate(&Credentials {
-        provider: MediaServerProvider::Emby,
-        server_url,
-        username: "Ada".to_string(),
-        password: "correct horse battery staple".to_string(),
-      })
-      .await
-      .expect("emby password authentication should succeed after public info is blocked");
-
-    let session = client
-      .get_saved_session()
-      .expect("authentication should create saved session");
-    assert_eq!(session.provider, MediaServerProvider::Emby);
-    assert!(session.server_url.ends_with("/emby"));
-    assert_eq!(session.server_name.as_deref(), Some("Emby Home"));
-
-    let captured = requests.lock();
-    let auth_request = captured
-      .get(3)
-      .expect("auth fallback should try the /emby candidate");
-    assert!(auth_request.starts_with("POST /emby/Users/AuthenticateByName "));
-    assert_chrome_jellypilot_user_agent(auth_request);
-    assert!(auth_request.contains(r#""Username":"Ada""#));
-    assert!(auth_request.contains(r#""Pw":"correct horse battery staple""#));
-    let info_request = captured
-      .get(4)
-      .expect("authenticated server info should refresh the server name");
-    assert!(info_request.starts_with("GET /emby/System/Info "));
-    assert!(info_request.contains("Token=\"emby-token\""));
-  }
-
-  #[tokio::test]
-  async fn emby_restore_session_validates_token_and_preserves_saved_device_id() {
-    let (server_url, requests) = serve_route_responses_with_requests(vec![(
-      "GET /emby/Users/emby-user-1 ",
-      "200 OK",
-      r#"{"Id":"emby-user-1","Name":"Grace"}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-
-    client
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Emby,
-        server_url: format!("{server_url}/emby"),
-        access_token: "emby-token".to_string(),
-        user_id: "emby-user-1".to_string(),
-        user_name: "Stale Emby User".to_string(),
-        server_name: Some("Emby Home".to_string()),
-        device_id: Some("jellypilot-saved-emby-device".to_string()),
-      })
-      .await
-      .expect("emby restore should validate token");
-
-    let session = client
-      .get_saved_session()
-      .expect("restore should keep saved session");
-    assert_eq!(session.provider, MediaServerProvider::Emby);
-    assert_eq!(session.user_name, "Grace");
-    assert_eq!(session.server_name.as_deref(), Some("Emby Home"));
-    assert_eq!(
-      session.device_id.as_deref(),
-      Some("jellypilot-saved-emby-device")
-    );
-
-    let captured = requests.lock();
-    let validation_request = captured
-      .first()
-      .expect("token validation request should be captured");
-    assert!(validation_request.starts_with("GET /emby/Users/emby-user-1 "));
-    assert!(validation_request.contains("Token=\"emby-token\""));
-    assert!(validation_request.contains("DeviceId=\"jellypilot-saved-emby-device\""));
-  }
-
-  #[tokio::test]
-  async fn emby_restore_session_rejects_authenticated_user_id_mismatch() {
-    let (server_url, _requests) = serve_route_responses_with_requests(vec![(
-      "GET /emby/Users/emby-user-1 ",
-      "200 OK",
-      r#"{"Id":"emby-user-2","Name":"Grace"}"#,
-    )])
-    .await;
-    let saved_url = format!("{server_url}/emby");
-    let client = JellyfinClient::new();
-
-    let error = client
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Emby,
-        server_url: saved_url.clone(),
-        access_token: "emby-private-token".to_string(),
-        user_id: "emby-user-1".to_string(),
-        user_name: "Ada".to_string(),
-        server_name: Some("Emby Home".to_string()),
-        device_id: Some("jellypilot-saved-emby-device".to_string()),
-      })
-      .await
-      .expect_err("a token for another Emby user must be rejected");
-
-    let message = error.to_string();
-    assert!(matches!(error, JellyfinError::AuthFailed(_)));
-    assert!(!client.is_connected());
-    assert!(!message.contains("emby-private-token"));
-    assert!(!message.contains(&saved_url));
-  }
-
-  #[tokio::test]
-  async fn emby_authentication_reports_discovery_failure_when_no_api_base_responds() {
-    let (server_url, _requests) = serve_route_responses_with_requests(vec![
-      (
-        "GET /System/Info/Public ",
-        "404 Not Found",
-        r#"{"Message":"missing"}"#,
-      ),
-      (
-        "GET /emby/System/Info/Public ",
-        "404 Not Found",
-        r#"{"Message":"missing"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-
-    let err = client
-      .authenticate(&Credentials {
-        provider: MediaServerProvider::Emby,
-        server_url,
-        username: "Ada".to_string(),
-        password: "wrong".to_string(),
-      })
-      .await
-      .expect_err("missing Emby base should fail before authentication");
-
-    assert!(
-      matches!(err, JellyfinError::HttpError(ref message) if message.contains("Unable to discover Emby API base URL")),
-      "expected Emby discovery failure, got {err:?}"
-    );
-  }
-
-  #[tokio::test]
-  async fn emby_authentication_maps_unauthorized_to_auth_failed() {
-    let (server_url, _requests) = serve_route_responses_with_requests(vec![
-      (
-        "GET /System/Info/Public ",
-        "200 OK",
-        r#"{"ServerName":"Emby Home","Version":"4.9.3.0","Id":"emby-server"}"#,
-      ),
-      (
-        "POST /Users/AuthenticateByName ",
-        "401 Unauthorized",
-        r#"{"Message":"bad credentials"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-
-    let err = client
-      .authenticate(&Credentials {
-        provider: MediaServerProvider::Emby,
-        server_url,
-        username: "Ada".to_string(),
-        password: "wrong".to_string(),
-      })
-      .await
-      .expect_err("bad Emby credentials should fail");
-
-    assert!(
-      matches!(err, JellyfinError::AuthFailed(ref message) if message.contains("Password authentication failed")),
-      "expected auth failure, got {err:?}"
-    );
-  }
-
-  #[tokio::test]
-  async fn emby_authentication_reports_malformed_response_as_http_error() {
-    let (server_url, _requests) = serve_route_responses_with_requests(vec![
-      (
-        "GET /System/Info/Public ",
-        "200 OK",
-        r#"{"ServerName":"Emby Home","Version":"4.9.3.0","Id":"emby-server"}"#,
-      ),
-      (
-        "POST /Users/AuthenticateByName ",
-        "200 OK",
-        r#"{"User":{"Id":"emby-user-1","Name":"Ada"},"ServerId":"emby-server"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-
-    let err = client
-      .authenticate(&Credentials {
-        provider: MediaServerProvider::Emby,
-        server_url,
-        username: "Ada".to_string(),
-        password: "wrong".to_string(),
-      })
-      .await
-      .expect_err("missing token should fail");
-
-    assert!(
-      matches!(err, JellyfinError::HttpError(ref message) if message.contains("Authentication response missing AccessToken")),
-      "expected malformed response error, got {err:?}"
-    );
-  }
-
-  #[tokio::test]
-  async fn restore_session_validates_token_and_refreshes_server_name() {
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000001","Name":"Ada"}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"ServerName":"Jellyfin Home","Version":"10.10.0","Id":"server-1"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-
-    client
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Jellyfin,
-        server_url: format!("  {server_url}///  "),
-        access_token: "token-1".to_string(),
-        user_id: "00000000000000000000000000000001".to_string(),
-        user_name: "Stale Jellyfin User".to_string(),
-        server_name: None,
-        device_id: Some("jellypilot-saved-device".to_string()),
-      })
-      .await
-      .expect("restore should validate token and refresh server info");
-
-    let session = client
-      .get_saved_session()
-      .expect("restore should keep saved session");
-    assert_eq!(session.server_url, server_url);
-    assert_eq!(session.server_name.as_deref(), Some("Jellyfin Home"));
-    assert_eq!(session.user_name, "Ada");
-
-    let captured = requests.lock();
-    let validation_request = captured
-      .first()
-      .expect("token validation request should be captured");
-    assert!(validation_request.starts_with("GET /Users/Me "));
-    assert!(validation_request.contains("Token=\"token-1\""));
-  }
-
-  #[tokio::test]
-  async fn restore_session_rejects_jellyfin_user_mismatch_before_state_adoption() {
-    let saved_url = serve_once(
-      "200 OK",
-      r#"{"Id":"00000000000000000000000000000002","Name":"Grace"}"#,
-    )
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, "https://current.example.test".to_string());
-    client.state.write().user_name = Some("Current User".to_string());
-
-    let error = client
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Jellyfin,
-        server_url: saved_url.clone(),
-        access_token: "jellyfin-private-token".to_string(),
-        user_id: "00000000000000000000000000000001".to_string(),
-        user_name: "Stale User".to_string(),
-        server_name: None,
-        device_id: Some("jellypilot-saved-device".to_string()),
-      })
-      .await
-      .expect_err("a token for another Jellyfin user must be rejected");
-
-    let current = client
-      .get_saved_session()
-      .expect("the existing session should remain connected");
-    let message = error.to_string();
-    assert!(matches!(error, JellyfinError::AuthFailed(_)));
-    assert_eq!(current.server_url, "https://current.example.test");
-    assert_eq!(current.access_token, "token-1");
-    assert!(!message.contains("jellyfin-private-token"));
-    assert!(!message.contains(&saved_url));
-  }
-
-  #[tokio::test]
-  async fn restore_session_rejects_server_info_redirect_without_state_adoption() {
-    let (server_url, requests, server_task) = serve_jellyfin_user_then_server_info_redirect().await;
-    let client = JellyfinClient::new();
-
-    let error = client
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Jellyfin,
-        server_url: server_url.clone(),
-        access_token: "jellyfin-private-token".to_string(),
-        user_id: "00000000000000000000000000000001".to_string(),
-        user_name: "Ada".to_string(),
-        server_name: None,
-        device_id: Some("jellypilot-saved-device".to_string()),
-      })
-      .await
-      .expect_err("restore metadata must not follow redirects");
-
-    let redirect_was_followed = server_task
-      .await
-      .expect("restore redirect server should finish");
-    let message = error.to_string();
-    assert!(!redirect_was_followed);
-    assert_eq!(
-      message,
-      "HTTP error: Saved session server info rejected an HTTP redirect"
-    );
-    assert_eq!(requests.lock().len(), 2);
-    assert!(!client.is_connected());
-    assert!(!message.contains("jellyfin-private-token"));
-    assert!(!message.contains(&server_url));
-  }
-
-  #[tokio::test]
-  async fn restore_session_rejects_invalid_url_without_exposing_saved_secrets() {
-    let client = JellyfinClient::new();
-    let saved_url = "https://saved-user:saved-password@media.example.test/private";
-
-    let error = client
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Jellyfin,
-        server_url: saved_url.to_string(),
-        access_token: "jellyfin-private-token".to_string(),
-        user_id: "00000000000000000000000000000001".to_string(),
-        user_name: "Ada".to_string(),
-        server_name: None,
-        device_id: None,
-      })
-      .await
-      .expect_err("saved URLs with credentials must be rejected");
-
-    let message = error.to_string();
-    assert!(matches!(error, JellyfinError::InvalidUrl(_)));
-    assert!(!client.is_connected());
-    assert!(!message.contains("jellyfin-private-token"));
-    assert!(!message.contains("saved-password"));
-    assert!(!message.contains("media.example.test"));
-  }
-
-  #[tokio::test]
-  async fn restore_session_clears_state_when_token_validation_fails() {
-    let server_url = serve_once("401 Unauthorized", r#"{"Message":"revoked"}"#).await;
-    let client = JellyfinClient::new();
-
-    let err = client
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Jellyfin,
-        server_url,
-        access_token: "token-1".to_string(),
-        user_id: "00000000000000000000000000000001".to_string(),
-        user_name: "Ada".to_string(),
-        server_name: Some("Jellyfin Home".to_string()),
-        device_id: Some("jellypilot-saved-device".to_string()),
-      })
-      .await
-      .expect_err("restore should report validation failure");
-
-    assert!(
-      matches!(err, JellyfinError::AuthFailed(_)),
-      "expected auth failure, got {err:?}"
-    );
-    assert!(!client.is_connected());
-  }
-
-  #[tokio::test]
-  async fn restore_session_reports_forbidden_as_auth_failure() {
-    let server_url = serve_once("403 Forbidden", r#"{"Message":"forbidden"}"#).await;
-    let client = JellyfinClient::new();
-
-    let err = client
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Jellyfin,
-        server_url,
-        access_token: "token-1".to_string(),
-        user_id: "00000000000000000000000000000001".to_string(),
-        user_name: "Ada".to_string(),
-        server_name: None,
-        device_id: Some("jellypilot-saved-device".to_string()),
-      })
-      .await
-      .expect_err("restore should report forbidden as auth failure");
-
-    assert!(
-      matches!(err, JellyfinError::AuthFailed(_)),
-      "expected auth failure, got {err:?}"
-    );
-  }
-
-  #[tokio::test]
-  async fn restore_session_keeps_server_errors_as_non_auth_failures() {
-    let server_url = serve_once(
-      "500 Internal Server Error",
-      r#"{"Message":"token-1 https://private.example.test"}"#,
-    )
-    .await;
-    let client = JellyfinClient::new();
-
-    let err = client
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Jellyfin,
-        server_url,
-        access_token: "token-1".to_string(),
-        user_id: "00000000000000000000000000000001".to_string(),
-        user_name: "Ada".to_string(),
-        server_name: None,
-        device_id: Some("jellypilot-saved-device".to_string()),
-      })
-      .await
-      .expect_err("restore should report server error");
-
-    let message = err.to_string();
-    assert!(matches!(err, JellyfinError::HttpError(_)));
-    assert!(!message.contains("token-1"));
-    assert!(!message.contains("private.example.test"));
-  }
-
-  #[tokio::test]
-  async fn restore_session_keeps_network_failures_as_non_auth_failures() {
-    let client = JellyfinClient::new();
-
-    let err = client
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Jellyfin,
-        server_url: "http://127.0.0.1:1/private-path".to_string(),
-        access_token: "token-1".to_string(),
-        user_id: "00000000000000000000000000000001".to_string(),
-        user_name: "Ada".to_string(),
-        server_name: None,
-        device_id: Some("jellypilot-saved-device".to_string()),
-      })
-      .await
-      .expect_err("restore should report network failure");
-
-    let message = err.to_string();
-    assert!(matches!(err, JellyfinError::HttpError(_)));
-    assert!(!message.contains("token-1"));
-    assert!(!message.contains("127.0.0.1"));
-  }
-
-  #[tokio::test]
-  async fn candidate_restore_failure_leaves_independent_live_client_connected() {
-    let live = JellyfinClient::new();
-    connect_test_client(&live, "http://live.example.com".to_string());
-    live.state.write().user_name = Some("Ada".to_string());
-
-    let failing_url = serve_once("401 Unauthorized", r#"{"Message":"revoked"}"#).await;
-    let candidate = JellyfinClient::for_saved_profile(&SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: failing_url.clone(),
-      access_token: "expired-token".to_string(),
-      user_id: "00000000000000000000000000000001".to_string(),
-      user_name: "Ada".to_string(),
-      server_name: None,
-      device_id: Some("jellypilot-saved-device".to_string()),
-    });
-
-    let err = candidate
-      .login()
-      .restore_session(&SavedSession {
-        provider: MediaServerProvider::Jellyfin,
-        server_url: failing_url,
-        access_token: "expired-token".to_string(),
-        user_id: "00000000000000000000000000000001".to_string(),
-        user_name: "Ada".to_string(),
-        server_name: None,
-        device_id: Some("jellypilot-saved-device".to_string()),
-      })
-      .await
-      .expect_err("candidate restore should fail");
-
-    assert!(matches!(err, JellyfinError::AuthFailed(_)));
-    assert!(live.login().is_connected());
-    assert_eq!(
-      live.login().get_saved_session().map(|s| s.access_token),
-      Some("token-1".to_string())
-    );
-  }
-
-  #[test]
-  fn for_saved_profile_reuses_saved_device_id_and_generates_when_missing() {
-    let with_id = JellyfinClient::for_saved_profile(&SavedSession {
-      provider: MediaServerProvider::Emby,
-      server_url: "https://emby.example.com".to_string(),
-      access_token: "token-1".to_string(),
-      user_id: "user-1".to_string(),
-      user_name: "Grace".to_string(),
-      server_name: None,
-      device_id: Some("saved-device".to_string()),
-    });
-    assert_eq!(with_id.device_id(), "saved-device");
-
-    let without_id = JellyfinClient::for_saved_profile(&SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: "https://media.example.com".to_string(),
-      access_token: "token-2".to_string(),
-      user_id: "user-2".to_string(),
-      user_name: "Ada".to_string(),
-      server_name: None,
-      device_id: None,
-    });
-    assert!(without_id.device_id().starts_with("jellypilot-"));
-  }
-
-  #[test]
-  fn adopt_validated_session_copies_session_state_without_network() {
-    let live = JellyfinClient::new();
-    let session = SavedSession {
-      provider: MediaServerProvider::Emby,
-      server_url: "https://emby.example.com".to_string(),
-      access_token: "refreshed-token".to_string(),
-      user_id: "user-1".to_string(),
-      user_name: "Grace".to_string(),
-      server_name: Some("Emby Home".to_string()),
-      device_id: Some("saved-device".to_string()),
-    };
-
-    live.login().adopt_validated_session(&session);
-
-    let adopted = live.login().get_saved_session().expect("session adopted");
-    assert_eq!(adopted.access_token, "refreshed-token");
-    assert_eq!(adopted.provider, MediaServerProvider::Emby);
-    assert_eq!(adopted.server_name.as_deref(), Some("Emby Home"));
-    assert_eq!(live.device_id(), "saved-device");
-  }
-
-  #[tokio::test]
-  async fn quick_connect_start_returns_code_and_secret_from_server() {
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Code":"ABCD12","Secret":"secret-123"}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-
-    let request = client
-      .quick_connect_start(&server_url)
-      .await
-      .expect("quick connect request should start");
-
-    assert_eq!(request.code, "ABCD12");
-    assert_eq!(request.secret, "secret-123");
-
-    let captured = requests.lock();
-    let request = captured
-      .first()
-      .expect("quick connect start request should be captured");
-    assert!(request.starts_with("POST /QuickConnect/Initiate "));
-    assert!(request.contains("Client=\"JellyPilot\""));
-  }
-
-  #[tokio::test]
-  async fn quick_connect_start_returns_unavailable_when_server_rejects_request() {
-    let server_url = serve_once(
-      "401 Unauthorized",
-      r#"{"Message":"Quick Connect is disabled; secret=disabled-secret; token=disabled-token; server=https://private.example.test"}"#,
-    )
-    .await;
-    let client = JellyfinClient::new();
-
-    let err = client
-      .quick_connect_start(&server_url)
-      .await
-      .expect_err("quick connect should report unavailable");
-    let message = err.to_string();
-
-    assert!(
-      matches!(&err, JellyfinError::QuickConnectUnavailable),
-      "expected quick connect unavailable, got {err:?}"
-    );
-    assert_eq!(message, "Quick Connect is not enabled on this server");
-    assert!(!message.contains("disabled-secret"));
-    assert!(!message.contains("disabled-token"));
-    assert!(!message.contains("private.example.test"));
-    assert!(!message.contains(&server_url));
-  }
-
-  #[tokio::test]
-  async fn quick_connect_start_redacts_server_response_body() {
-    let server_url = serve_once(
-      "500 Internal Server Error",
-      r#"{"Message":"start-secret start-token https://private.example.test/full-response-body"}"#,
-    )
-    .await;
-    let client = JellyfinClient::new();
-
-    let err = client
-      .quick_connect_start(&server_url)
-      .await
-      .expect_err("quick connect should report the server error");
-    let message = err.to_string();
-
-    assert!(matches!(&err, JellyfinError::HttpError(_)));
-    assert_eq!(
-      message,
-      "HTTP error: Quick Connect initiation failed: HTTP 500 Internal Server Error"
-    );
-    assert!(!message.contains("start-secret"));
-    assert!(!message.contains("start-token"));
-    assert!(!message.contains("private.example.test"));
-    assert!(!message.contains(&server_url));
-  }
-
-  #[tokio::test]
-  async fn quick_connect_check_returns_approved_when_server_authenticated_request() {
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Authenticated":true,"Code":"ABCD12","Secret":"secret-123"}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-
-    let status = client
-      .quick_connect_check(&server_url, "secret-123")
-      .await
-      .expect("quick connect state should load");
-
-    assert!(matches!(status, QuickConnectStatus::Approved));
-
-    let captured = requests.lock();
-    let request = captured
-      .first()
-      .expect("quick connect check request should be captured");
-    assert!(request.starts_with("GET /QuickConnect/Connect?secret=secret-123 "));
-  }
-
-  #[tokio::test]
-  async fn quick_connect_check_redacts_query_secret_from_transport_error() {
-    let (server_url, request_task) = serve_request_then_disconnect().await;
-    let secret = "check-query-secret";
-    let client = JellyfinClient::new();
-
-    let err = client
-      .quick_connect_check(&server_url, secret)
-      .await
-      .expect_err("quick connect check should report the disconnected response");
-    let request = request_task
-      .await
-      .expect("disconnect server task should finish");
-    let message = err.to_string();
-
-    assert!(request.starts_with("GET /QuickConnect/Connect?secret=check-query-secret "));
-    assert!(matches!(&err, JellyfinError::HttpError(_)));
-    assert_eq!(message, "HTTP error: Quick Connect status request failed");
-    assert!(!message.contains(secret));
-    assert!(!message.contains(&server_url));
-  }
-
-  #[tokio::test]
-  async fn quick_connect_authenticate_redacts_auth_response_error() {
-    let server_url = serve_once(
-      "401 Unauthorized",
-      r#"{"Message":"auth-secret auth-token https://private.example.test/full-response-body"}"#,
-    )
-    .await;
-    let client = JellyfinClient::new();
-
-    let err = client
-      .quick_connect_authenticate(&server_url, "auth-secret")
-      .await
-      .expect_err("quick connect authentication should report rejection");
-    let message = err.to_string();
-
-    assert!(matches!(&err, JellyfinError::AuthFailed(_)));
-    assert_eq!(
-      message,
-      "Authentication failed: Quick Connect authentication failed: HTTP 401 Unauthorized"
-    );
-    assert!(!message.contains("auth-secret"));
-    assert!(!message.contains("auth-token"));
-    assert!(!message.contains("private.example.test"));
-    assert!(!message.contains(&server_url));
-  }
-
-  #[tokio::test]
-  async fn quick_connect_authenticate_keeps_transport_error_non_auth_and_redacted() {
-    let (server_url, request_task) = serve_request_then_disconnect().await;
-    let secret = "auth-transport-secret";
-    let client = JellyfinClient::new();
-
-    let err = client
-      .quick_connect_authenticate(&server_url, secret)
-      .await
-      .expect_err("quick connect authentication should report the disconnected response");
-    let request = request_task
-      .await
-      .expect("disconnect server task should finish");
-    let message = err.to_string();
-
-    assert!(request.contains(r#""Secret":"auth-transport-secret""#));
-    assert!(matches!(&err, JellyfinError::HttpError(_)));
-    assert_eq!(
-      message,
-      "HTTP error: Quick Connect authentication request failed"
-    );
-    assert!(!message.contains(secret));
-    assert!(!message.contains(&server_url));
-  }
-
-  #[tokio::test]
-  async fn quick_connect_authenticate_creates_saved_session() {
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"User":{"Id":"00000000000000000000000000000001","Name":"Ada"},"AccessToken":"token-1","ServerId":"server-1"}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"ServerName":"Jellyfin Home","Version":"10.10.0","Id":"server-1"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-
-    client
-      .quick_connect_authenticate(&server_url, "secret-123")
-      .await
-      .expect("quick connect authentication should succeed");
-
-    let session = client
-      .get_saved_session()
-      .expect("quick connect should create saved session");
-
-    assert_eq!(session.access_token, "token-1");
-
-    let captured = requests.lock();
-    let auth_request = captured
-      .first()
-      .expect("quick connect auth request should be captured");
-    assert!(auth_request.starts_with("POST /Users/AuthenticateWithQuickConnect "));
-    assert!(auth_request.contains(r#""Secret":"secret-123""#));
-    let info_request = captured
-      .get(1)
-      .expect("public info request should be captured");
-    assert!(info_request.starts_with("GET /System/Info/Public "));
-  }
-
-  fn connect_test_client(client: &JellyfinClient, server_url: String) {
-    let mut state = client.state.write();
-    state.server_url = Some(server_url);
-    state.access_token = Some("token-1".to_string());
-    state.user_id = Some("00000000000000000000000000000001".to_string());
-  }
-
-  fn connect_test_client_as_emby(client: &JellyfinClient, server_url: String) {
-    let mut state = client.state.write();
-    state.provider = MediaServerProvider::Emby;
-    state.server_url = Some(server_url);
-    state.access_token = Some("emby-token".to_string());
-    state.user_id = Some("00000000000000000000000000000001".to_string());
-  }
-  #[tokio::test]
-  async fn checked_capabilities_registration_rejects_non_success_status() {
-    let client = JellyfinClient::new();
-    let (server_url, _requests) =
-      serve_owned_responses_with_requests(vec![("403 Forbidden".to_string(), "{}".to_string())])
-        .await;
-    connect_test_client(&client, server_url);
-
-    let error = client
-      .report_capabilities_for_checked(PlaybackEngineKind::ExternalMpv)
-      .await
-      .expect_err("non-success capability registration must fail in checked mode");
-    assert!(matches!(error, JellyfinError::HttpError(_)));
-  }
-
-  #[tokio::test]
-  async fn checked_capabilities_registration_accepts_success_status() {
-    let client = JellyfinClient::new();
-    let (server_url, _requests) =
-      serve_owned_responses_with_requests(vec![("204 No Content".to_string(), String::new())])
-        .await;
-    connect_test_client(&client, server_url);
-
-    client
-      .report_capabilities_for_checked(PlaybackEngineKind::ExternalMpv)
-      .await
-      .expect("successful capability registration should pass in checked mode");
-  }
-
-  #[tokio::test]
-  async fn lenient_capabilities_registration_tolerates_non_success_status() {
-    let client = JellyfinClient::new();
-    let (server_url, _requests) = serve_owned_responses_with_requests(vec![(
-      "500 Internal Server Error".to_string(),
-      "{}".to_string(),
-    )])
-    .await;
-    connect_test_client(&client, server_url);
-
-    client
-      .report_capabilities()
-      .await
-      .expect("lenient capability registration should preserve historical tolerance");
-  }
-
-  #[tokio::test]
-  async fn validate_session_accepts_current_device_with_media_control() {
-    let client = JellyfinClient::new();
-    let device_id = client.device_id();
-    let body = format!(
-      r#"[{{"DeviceId":"{}","DeviceName":"JellyPilot","Client":"JellyPilot","SupportsMediaControl":true,"SupportsRemoteControl":true}}]"#,
-      device_id
-    );
-    let (server_url, requests) =
-      serve_owned_responses_with_requests(vec![("200 OK".to_string(), body)]).await;
-    connect_test_client(&client, server_url);
-
-    client
-      .validate_session()
-      .await
-      .expect("current session should be accepted");
-    let state = client.connection_state();
-    assert!(state.capabilities.remote_control);
-    assert!(state.capabilities.remote_control_available);
-    assert!(state.capabilities.remote_control_warning.is_none());
-
-    let captured = requests.lock();
-    let request = captured
-      .first()
-      .expect("validation request should be captured");
-    let request_lower = request.to_ascii_lowercase();
-    assert!(request.starts_with("GET /Sessions "));
-    assert!(request_lower.contains("\r\nauthorization:"));
-    assert!(request.contains("Client=\"JellyPilot\""));
-    assert!(request.contains("Token=\"token-1\""));
-    assert!(request.contains(&format!("DeviceId=\"{}\"", device_id)));
-  }
-
-  #[tokio::test]
-  async fn emby_validate_session_accepts_current_device_with_remote_control() {
-    let client = JellyfinClient::new();
-    let device_id = client.device_id();
-    let body = format!(
-      r#"[{{"DeviceId":"{}","DeviceName":"JellyPilot","Client":"JellyPilot","SupportsRemoteControl":true}}]"#,
-      device_id
-    );
-    let (server_url, requests) =
-      serve_owned_responses_with_requests(vec![("200 OK".to_string(), body)]).await;
-    connect_test_client_as_emby(&client, server_url);
-
-    client
-      .validate_session()
-      .await
-      .expect("current Emby session should be accepted");
-    let state = client.connection_state();
-    assert!(state.capabilities.remote_control);
-    assert!(state.capabilities.remote_control_available);
-    assert!(state.capabilities.remote_control_warning.is_none());
-
-    let captured = requests.lock();
-    let request = captured
-      .first()
-      .expect("Emby validation request should be captured");
-    assert!(request.starts_with("GET /Sessions "));
-    assert!(request.contains("Client=\"JellyPilot\""));
-    assert!(request.contains("Token=\"emby-token\""));
-    assert!(request.contains(&format!("DeviceId=\"{}\"", device_id)));
-  }
-
-  #[test]
-  fn emby_websocket_url_preserves_api_base_and_stable_device_id() {
-    let client = JellyfinClient::new();
-    let device_id = client.device_id();
-    {
-      let mut state = client.state.write();
-      state.provider = MediaServerProvider::Emby;
-      state.server_url = Some("https://media.example.test/emby".to_string());
-      state.access_token = Some("emby-token".to_string());
-    }
-
-    let url = client
-      .websocket_url()
-      .expect("Emby websocket URL should be built from connection state");
-
-    assert_eq!(
-      url,
-      format!("wss://media.example.test/emby/socket?api_key=emby-token&deviceId={device_id}")
-    );
-  }
-
-  #[tokio::test]
-  async fn emby_validate_session_failure_keeps_connection_alive_with_warning() {
-    let client = JellyfinClient::new();
-    let device_id = client.device_id();
-    let body = format!(
-      r#"[{{"DeviceId":"{}","DeviceName":"JellyPilot","Client":"JellyPilot","SupportsRemoteControl":false}}]"#,
-      device_id
-    );
-    let server_url = serve_owned_responses_with_requests(vec![("200 OK".to_string(), body)])
-      .await
-      .0;
-    connect_test_client_as_emby(&client, server_url);
-
-    let err = client
-      .validate_session()
-      .await
-      .expect_err("Emby session without remote control should be rejected");
-
-    assert!(
-      matches!(err, JellyfinError::SessionNotFound),
-      "expected missing session, got {err:?}"
-    );
-    assert!(client.is_connected());
-    let state = client.connection_state();
-    assert!(state.connected);
-    assert!(!state.capabilities.remote_control);
-    assert!(!state.capabilities.remote_control_available);
-    assert!(state.capabilities.remote_control_warning.is_some());
-  }
-
-  #[tokio::test]
-  async fn emby_capability_registration_advertises_only_supported_commands() {
-    let client = JellyfinClient::new();
-    let (server_url, requests) =
-      serve_owned_responses_with_requests(vec![("204 No Content".to_string(), String::new())])
-        .await;
-    connect_test_client_as_emby(&client, server_url);
-
-    client
-      .report_capabilities()
-      .await
-      .expect("Emby capability registration should post supported commands");
-
-    let captured = requests.lock();
-    let request = captured
-      .first()
-      .expect("capability registration request should be captured");
-    assert!(request.starts_with("POST /Sessions/Capabilities/Full "));
-    assert!(request.contains(r#""SupportedCommands":["Play","Playstate","SetVolume","ToggleMute","ToggleFullscreen","SetAudioStreamIndex","SetSubtitleStreamIndex"]"#));
-    assert!(!request.contains("MoveUp"));
-    assert!(!request.contains("PlayNext"));
-    assert!(!request.contains("PlayMediaSource"));
-  }
-
-  #[tokio::test]
-  async fn validate_session_rejects_current_device_without_media_control() {
-    let client = JellyfinClient::new();
-    let device_id = client.device_id();
-    let body = format!(
-      r#"[{{"DeviceId":"{}","DeviceName":"JellyPilot","Client":"JellyPilot","SupportsMediaControl":false,"SupportsRemoteControl":true}}]"#,
-      device_id
-    );
-    let server_url = serve_owned_responses_with_requests(vec![("200 OK".to_string(), body)])
-      .await
-      .0;
-    connect_test_client(&client, server_url);
-
-    let err = client
-      .validate_session()
-      .await
-      .expect_err("session without media control should be rejected");
-
-    assert!(
-      matches!(err, JellyfinError::SessionNotFound),
-      "expected missing session, got {err:?}"
-    );
-    let state = client.connection_state();
-    assert!(state.capabilities.remote_control);
-    assert!(!state.capabilities.remote_control_available);
-    assert!(state.capabilities.remote_control_warning.is_some());
-  }
-
-  #[tokio::test]
-  async fn intro_skipper_ranges_load_native_segments_without_collapsing_types() {
-    let (server_url, requests) = serve_route_responses_with_requests(vec![(
-      "GET /jellyfin/MediaSegments/item-1?includeSegmentTypes=Intro&includeSegmentTypes=Outro ",
-      "200 OK",
-      r#"{"Items":[{"Type":"Intro","StartTicks":85000000,"EndTicks":682500000},{"Type":"Intro","StartTicks":1000000000,"EndTicks":1200000000},{"Type":"Outro","StartTicks":12000000000,"EndTicks":12600000000}],"TotalRecordCount":3,"StartIndex":0}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, format!("{server_url}/jellyfin"));
-
-    let ranges = client
-      .playback()
-      .get_intro_skipper_ranges("item-1")
-      .await
-      .expect("native media segments should load");
-
-    assert_eq!(
-      ranges,
-      vec![
-        IntroSkipRange {
-          kind: crate::IntroSkipKind::Introduction,
-          start_seconds: 8.5,
-          end_seconds: 68.25
-        },
-        IntroSkipRange {
-          kind: crate::IntroSkipKind::Introduction,
-          start_seconds: 100.0,
-          end_seconds: 120.0
-        },
-        IntroSkipRange {
-          kind: crate::IntroSkipKind::Credits,
-          start_seconds: 1200.0,
-          end_seconds: 1260.0
-        },
-      ]
-    );
-    let captured = requests.lock();
-    assert!(captured[0]
-      .to_ascii_lowercase()
-      .contains("\r\nauthorization: mediabrowser "));
-    assert!(captured[0].contains("Token=\"token-1\""));
-  }
-
-  #[tokio::test]
-  async fn intro_skipper_ranges_filter_invalid_segments_without_losing_valid_ones() {
-    let server_url = serve_once(
-      "200 OK",
-      r#"{"Items":[{"Type":"Recap","StartTicks":0,"EndTicks":10000000},{"Type":"Preview","StartTicks":0,"EndTicks":10000000},{"Type":"Commercial","StartTicks":0,"EndTicks":10000000},{"Type":"Unknown","StartTicks":0,"EndTicks":10000000},{"Type":"Intro","StartTicks":-1,"EndTicks":10000000},{"Type":"Intro","StartTicks":20000000,"EndTicks":10000000},{"Type":"Outro","StartTicks":10000000,"EndTicks":10000000},{"Type":"Intro","EndTicks":10000000},{"Type":"Intro","StartTicks":0},{"StartTicks":0,"EndTicks":10000000},{"Type":"Intro","StartTicks":0,"EndTicks":10000000}]}"#,
-    )
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let ranges = client
-      .playback()
-      .get_intro_skipper_ranges("item-1")
+  async fn quick_connect_lifecycle_and_secret_redaction_on_errors() {
+    let srv = FakeMediaServer::start(Jellyfin).await;
+    let c = JellyfinClient::new();
+    let url = srv.url();
+
+    let qc = c.quick_connect_start(&url).await.unwrap();
+    assert!(qc.code == "ABCD12" && qc.secret == "secret-123");
+    let st = c.quick_connect_check(&url, &qc.secret).await;
+    assert!(matches!(st, Ok(QuickConnectStatus::Approved)));
+    c.quick_connect_authenticate(&url, &qc.secret)
       .await
       .unwrap();
-    assert_eq!(
-      ranges,
-      vec![IntroSkipRange {
-        kind: crate::IntroSkipKind::Introduction,
-        start_seconds: 0.0,
-        end_seconds: 1.0,
-      }]
-    );
+    assert_eq!(c.get_saved_session().unwrap().access_token, "token-1");
+    let reqs = srv.take_requests();
+    assert!(reqs[0].method == "POST" && reqs[0].path == "/QuickConnect/Initiate");
+    assert_eq!(reqs[1].path, "/QuickConnect/Connect");
+    reqs[1].assert_params("secret=secret-123");
+    assert!(reqs[2].path == "/Users/AuthenticateWithQuickConnect");
+    assert!(reqs[2].body.contains("secret-123") && reqs[3].path == "/System/Info/Public");
+
+    let disabled = r#"{"Message":"disabled; secret=disabled-secret; token=disabled-token; server=https://private.example.test"}"#;
+    srv.fail_all("401 Unauthorized", disabled);
+    let err = c.quick_connect_start(&url).await.unwrap_err();
+    assert!(matches!(err, JellyfinError::QuickConnectUnavailable));
+    let leaked = [
+      "disabled-secret",
+      "disabled-token",
+      "private.example.test",
+      &url,
+    ];
+    assert_redacted(&err.to_string(), &leaked);
+
+    let body = r#"{"Message":"s-sec s-tok https://priv.test"}"#;
+    srv.fail_all("500 Internal Server Error", body);
+    let msg = http_err(c.quick_connect_start(&url).await);
+    assert_redacted(&msg, &["s-sec", "s-tok", "priv.test", &url]);
+
+    let body = r#"{"Message":"a-sec a-tok https://priv.test"}"#;
+    srv.fail_all("401 Unauthorized", body);
+    let msg = auth_err(c.quick_connect_authenticate(&url, "a-sec").await);
+    assert_redacted(&msg, &["a-sec", "a-tok", "priv.test", &url]);
+
+    srv.set_override(|_| Some(FakeResponse::Disconnect));
+    let msg = http_err(c.quick_connect_check(&url, "check-secret").await);
+    assert_redacted(&msg, &["check-secret", &url]);
+    let msg = http_err(c.quick_connect_authenticate(&url, "auth-secret").await);
+    assert_redacted(&msg, &["auth-secret", &url]);
   }
 
   #[tokio::test]
-  async fn intro_skipper_ranges_return_empty_for_empty_native_response() {
-    let server_url = serve_once(
-      "200 OK",
-      r#"{"Items":[],"TotalRecordCount":0,"StartIndex":0}"#,
-    )
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-    let ranges = client
-      .playback()
-      .get_intro_skipper_ranges("item-1")
-      .await
-      .unwrap();
-    assert!(ranges.is_empty());
-  }
-
-  #[tokio::test]
-  async fn intro_skipper_ranges_report_endpoint_failure_without_legacy_fallback() {
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "404 Not Found",
-      r#"{"title":"Not Found","status":404}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-    let err = client
-      .playback()
-      .get_intro_skipper_ranges("item-1")
-      .await
-      .unwrap_err();
-    assert!(matches!(err, JellyfinError::HttpError(_)));
-    assert_eq!(requests.lock().len(), 1);
-  }
-
-  #[tokio::test]
-  async fn video_home_loads_real_rows_without_library_shortcuts() {
-    let movie_id = "00000000000000000000000000000010";
-    let episode_id = "00000000000000000000000000000011";
-    let series_id = "00000000000000000000000000000012";
-    let resume_episode_id = "00000000000000000000000000000013";
-    let resume_thumbed_episode_id = "00000000000000000000000000000014";
-    let (server_url, requests) = serve_route_responses_with_requests(vec![
-      (
-        "/UserItems/Resume",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000010","Name":"Resume Movie","Type":"Movie","ProductionYear":2024,"RunTimeTicks":72000000000,"ImageTags":{"Thumb":"thumb-1","Primary":"poster-movie"},"UserData":{"Key":"fixture-item","PlaybackPositionTicks":1200000000,"PlayedPercentage":25.0,"IsFavorite":true,"Played":false}},{"Id":"00000000000000000000000000000013","Name":"Resume Episode","Type":"Episode","SeriesName":"Example Show","SeriesId":"00000000000000000000000000000012","ParentIndexNumber":1,"IndexNumber":1,"ImageTags":{"Primary":"episode-primary"},"UserData":{"Key":"fixture-item","PlaybackPositionTicks":600000000,"PlayedPercentage":10.0,"IsFavorite":false,"Played":false}},{"Id":"00000000000000000000000000000014","Name":"Resume Episode Thumb","Type":"Episode","SeriesName":"Example Show","SeriesId":"00000000000000000000000000000012","ParentIndexNumber":1,"IndexNumber":2,"ImageTags":{"Thumb":"episode-thumb","Primary":"episode-also-primary"},"UserData":{"Key":"fixture-item","PlaybackPositionTicks":300000000,"PlayedPercentage":5.0,"IsFavorite":false,"Played":false}}],"TotalRecordCount":3}"#,
-      ),
-      (
-        "/Shows/NextUp",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000011","Name":"Next Episode","Type":"Episode","SeriesName":"Example Show","SeriesId":"00000000000000000000000000000012","ParentIndexNumber":1,"IndexNumber":2,"ImageTags":{"Primary":"poster-2"},"UserData":{"Key":"fixture-item","PlaybackPositionTicks":0,"PlayedPercentage":0.0,"IsFavorite":false,"Played":false}}],"TotalRecordCount":1}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url.clone());
-
-    let home = client
-      .library()
-      .video_home()
-      .await
-      .expect("video home should load from generated Jellyfin endpoints");
-
-    assert_eq!(home.continue_watching[0].id, movie_id);
-    assert_eq!(home.continue_watching[0].name, "Resume Movie");
-    let expected_artwork = format!("{server_url}/Items/{movie_id}/Images/Primary?tag=poster-movie");
-    assert_image_ref_url(
-      home.continue_watching[0].artwork_image_id.as_ref(),
-      &expected_artwork,
-    );
-    let expected_episode_artwork =
-      format!("{server_url}/Items/{resume_episode_id}/Images/Primary?tag=episode-primary");
-    assert_image_ref_url(
-      home.continue_watching[1].artwork_image_id.as_ref(),
-      &expected_episode_artwork,
-    );
-    let expected_thumbed_episode_artwork = format!(
-      "{server_url}/Items/{resume_thumbed_episode_id}/Images/Primary?tag=episode-also-primary"
-    );
-    assert_image_ref_url(
-      home.continue_watching[2].artwork_image_id.as_ref(),
-      &expected_thumbed_episode_artwork,
-    );
-    let expected_episode_thumb =
-      format!("{server_url}/Items/{resume_thumbed_episode_id}/Images/Thumb?tag=episode-thumb");
-    assert_image_ref_url(
-      home.continue_watching[2].episode_thumb_image_id.as_ref(),
-      &expected_episode_thumb,
-    );
-    assert_eq!(home.next_up[0].id, episode_id);
-
-    assert_eq!(home.next_up[0].series_id.as_deref(), Some(series_id));
-
-    let captured = requests.lock();
-    let resume_request = captured
-      .iter()
-      .find(|request| request.starts_with("GET /UserItems/Resume?"))
-      .expect("resume request should be captured");
-    assert!(resume_request.contains("enableImageTypes=Thumb"));
-    assert!(resume_request.contains("enableImageTypes=Primary"));
-    assert!(resume_request.contains("enableImageTypes=Logo"));
-    assert!(resume_request.contains("includeItemTypes=Movie"));
-    assert!(resume_request.contains("includeItemTypes=Episode"));
-    let next_up_request = captured
-      .iter()
-      .find(|request| request.starts_with("GET /Shows/NextUp?"))
-      .expect("next-up request should be captured");
-    assert!(next_up_request.contains("enableImageTypes=Logo"));
-    assert!(!captured
-      .iter()
-      .any(|request| request.starts_with("GET /UserViews?")));
-  }
-  #[tokio::test]
-  async fn jellyfin_library_latest_uses_grouped_parent_scoped_request() {
-    let library_id = "00000000000000000000000000000020";
-    let (server_url, requests) = serve_responses_with_requests(vec![("200 OK", "[]")]).await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let items = client
-      .library()
-      .library_latest(library_id.to_string())
-      .await
-      .expect("library latest should load");
-
-    assert!(items.is_empty());
-    let captured = requests.lock();
-    let request = &captured[0];
-    assert!(request.starts_with("GET /Items/Latest?"));
-    assert!(request.contains(&format!("parentId={library_id}")));
-    assert!(request.contains("limit=16"));
-    assert!(request.contains("groupItems=true"));
-    assert!(request.contains("imageTypeLimit=1"));
-    assert!(request.contains("enableImageTypes=Primary"));
-    assert!(request.contains("enableImageTypes=Backdrop"));
-    assert!(request.contains("enableImageTypes=Thumb"));
-    assert!(request.contains("enableImageTypes=Logo"));
-    assert!(!request.contains("includeItemTypes"));
-  }
-
-  #[tokio::test]
-  async fn library_shortcuts_loads_movies_and_shows_only() {
-    let movie_library_id = "00000000000000000000000000000020";
-    let shows_library_id = "00000000000000000000000000000021";
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Items":[{"Id":"00000000000000000000000000000020","Name":"Movies","Type":"CollectionFolder","CollectionType":"movies","RecursiveItemCount":8},{"Id":"00000000000000000000000000000021","Name":"Shows","Type":"CollectionFolder","CollectionType":"tvshows","RecursiveItemCount":5},{"Id":"00000000000000000000000000000022","Name":"Music","Type":"CollectionFolder","CollectionType":"music","RecursiveItemCount":99}],"TotalRecordCount":3}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let shortcuts = client
-      .library()
-      .library_shortcuts()
-      .await
-      .expect("library shortcuts should load from user views");
-
-    assert_eq!(
-      shortcuts
-        .iter()
-        .map(|library| (library.id.as_str(), library.collection_type.as_str()))
-        .collect::<Vec<_>>(),
-      vec![(movie_library_id, "movies"), (shows_library_id, "tvshows")]
-    );
-
-    let captured = requests.lock();
-    let shortcut_request = captured
-      .iter()
-      .find(|request| request.starts_with("GET /UserViews?"))
-      .expect("library shortcuts request should be captured");
-    assert!(shortcut_request.contains("presetViews=movies"));
-    assert!(shortcut_request.contains("presetViews=tvshows"));
-  }
-
-  #[tokio::test]
-  async fn browse_video_maps_movies_and_shows_to_paged_library_queries() {
-    let movie_library_id = "00000000000000000000000000000020";
-    let shows_library_id = "00000000000000000000000000000021";
-    let movie_id = "00000000000000000000000000000030";
-    let show_id = "00000000000000000000000000000031";
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000030","Name":"Paged Movie","Type":"Movie","ProductionYear":2025,"RunTimeTicks":54000000000,"ImageTags":{"Primary":"poster-movie"},"UserData":{"Key":"fixture-item","IsFavorite":true,"Played":false}}],"TotalRecordCount":24,"StartIndex":20}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000031","Name":"Paged Show","Type":"Series","ImageTags":{"Primary":"poster-show"},"UserData":{"Key":"fixture-item","IsFavorite":false,"Played":true}}],"TotalRecordCount":1,"StartIndex":0}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000030","Name":"Filtered Movie","Type":"Movie","UserData":{"Key":"fixture-item","IsFavorite":true,"Played":true}}],"TotalRecordCount":1,"StartIndex":0}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url.clone());
-
-    let movies = client
-      .library()
-      .browse_video(VideoLibraryPageRequest {
-        library_id: movie_library_id.to_string(),
-        collection_type: VideoLibraryKind::Movies,
-        start_index: 20,
-        limit: 2,
-        sort: VideoLibrarySort::Title,
-        sort_direction: VideoLibrarySortDirection::Descending,
-        played_filter: VideoLibraryPlayedFilter::All,
-        favorites_only: false,
-        filters: VideoLibraryFilters::default(),
-      })
-      .await
-      .expect("movies page should load from generated item listing endpoint");
-    let shows = client
-      .library()
-      .browse_video(VideoLibraryPageRequest {
-        library_id: shows_library_id.to_string(),
-        collection_type: VideoLibraryKind::TvShows,
-        start_index: -4,
-        limit: 500,
-        sort: VideoLibrarySort::RecentlyAdded,
-        sort_direction: VideoLibrarySortDirection::Ascending,
-        played_filter: VideoLibraryPlayedFilter::All,
-        favorites_only: false,
-        filters: VideoLibraryFilters::default(),
-      })
-      .await
-      .expect("shows page should load from generated item listing endpoint");
-    let filtered_movies = client
-      .library()
-      .browse_video(VideoLibraryPageRequest {
-        library_id: movie_library_id.to_string(),
-        collection_type: VideoLibraryKind::Movies,
-        start_index: 0,
-        limit: 24,
-        sort: VideoLibrarySort::ReleaseDate,
-        sort_direction: VideoLibrarySortDirection::Descending,
-        played_filter: VideoLibraryPlayedFilter::Played,
-        favorites_only: true,
-        filters: VideoLibraryFilters::default(),
-      })
-      .await
-      .expect("filtered movies page should load from generated item listing endpoint");
-
-    assert_eq!(movies.start_index, 20);
-    assert_eq!(movies.limit, 2);
-    assert_eq!(movies.total_record_count, 24);
-    assert!(movies.has_more);
-    assert_eq!(movies.items[0].id, movie_id);
-    assert_eq!(movies.items[0].name, "Paged Movie");
-    assert_eq!(movies.items[0].runtime_seconds, Some(5400.0));
-    let expected_movie_artwork =
-      format!("{server_url}/Items/{movie_id}/Images/Primary?tag=poster-movie");
-    assert_image_ref_url(
-      movies.items[0].artwork_image_id.as_ref(),
-      &expected_movie_artwork,
-    );
-
-    assert_eq!(shows.start_index, 0);
-    assert_eq!(shows.limit, 100);
-    assert_eq!(shows.total_record_count, 1);
-    assert!(!shows.has_more);
-    assert_eq!(shows.items[0].id, show_id);
-    assert_eq!(shows.items[0].item_type, "Series");
-    assert_eq!(filtered_movies.items[0].name, "Filtered Movie");
-
-    let captured = requests.lock();
-    assert!(captured[0].starts_with("GET /Items?"));
-    assert!(captured[0].contains("parentId=00000000000000000000000000000020"));
-    assert!(captured[0].contains("startIndex=20"));
-    assert!(captured[0].contains("limit=2"));
-    assert!(captured[0].contains("recursive=true"));
-    assert!(captured[0].contains("includeItemTypes=Movie"));
-    assert!(captured[0].contains("mediaTypes=Video"));
-    assert!(captured[0].contains("sortBy=SortName"));
-    assert!(captured[0].contains("sortOrder=Descending"));
-    assert!(captured[0].contains("enableTotalRecordCount=true"));
-    assert!(captured[1].starts_with("GET /Items?"));
-    assert!(captured[1].contains("parentId=00000000000000000000000000000021"));
-    assert!(captured[1].contains("startIndex=0"));
-    assert!(captured[1].contains("limit=100"));
-    assert!(captured[1].contains("includeItemTypes=Series"));
-    assert!(captured[1].contains("sortBy=DateCreated"));
-    assert!(captured[1].contains("sortOrder=Ascending"));
-    assert!(!captured[1].contains("mediaTypes=Video"));
-    assert!(captured[2].contains("sortBy=PremiereDate"));
-    assert!(captured[2].contains("sortOrder=Descending"));
-    assert!(captured[2].contains("isPlayed=true"));
-    assert!(captured[2].contains("isFavorite=true"));
-  }
-
-  #[tokio::test]
-  async fn history_and_watchlist_lookups_expose_server_landscape_artwork() {
-    let response = r#"{"Items":[{"Id":"00000000000000000000000000000030","Name":"Movie","Type":"Movie","ImageTags":{"Primary":"movie-poster"},"BackdropImageTags":["movie-backdrop"]},{"Id":"00000000000000000000000000000031","Name":"Episode","Type":"Episode","SeriesId":"00000000000000000000000000000032","ImageTags":{"Primary":"episode-primary","Thumb":"episode-thumb"},"SeriesThumbImageTag":"series-thumb","ParentThumbItemId":"00000000000000000000000000000032","ParentThumbImageTag":"series-thumb","ParentBackdropItemId":"00000000000000000000000000000032","ParentBackdropImageTags":["series-backdrop"]}],"TotalRecordCount":2}"#;
-    for provider in [MediaServerProvider::Jellyfin, MediaServerProvider::Emby] {
-      let (server_url, requests) = serve_responses_with_requests(vec![
-        ("200 OK", response),
-        ("200 OK", r#"{"Items":[],"TotalRecordCount":0}"#),
-        ("200 OK", response),
-      ])
-      .await;
-      let client = JellyfinClient::new();
-      match provider {
-        MediaServerProvider::Jellyfin => connect_test_client(&client, server_url.clone()),
-        MediaServerProvider::Emby => connect_test_client_as_emby(&client, server_url.clone()),
+  async fn video_home_shortcuts_latest_and_artwork_mapping_work_for_both_providers() {
+    for provider in BOTH {
+      let srv = FakeMediaServer::start(provider).await;
+      if provider == Emby {
+        srv.set_base_path("/emby");
       }
-      let history = client
-        .library()
-        .history(WatchHistoryPageRequest {
-          start_index: 0,
-          limit: 20,
-        })
-        .await
-        .expect("history landscape data");
-      let watchlist = client
-        .library()
-        .video_items_by_ids(vec![
-          "00000000000000000000000000000030".to_owned(),
-          "00000000000000000000000000000031".to_owned(),
-        ])
-        .await
-        .expect("watchlist landscape data");
-      for items in [history.items, watchlist] {
-        assert_image_ref_url(items[0].backdrop_image_id.as_ref(),
-          &format!("{server_url}/Items/00000000000000000000000000000030/Images/Backdrop/0?tag=movie-backdrop"));
-        assert_image_ref_url(
-          items[1].episode_thumb_image_id.as_ref(),
-          &format!(
-            "{server_url}/Items/00000000000000000000000000000031/Images/Thumb?tag=episode-thumb"
-          ),
-        );
-        assert_image_ref_url(
-          items[1].series_thumb_image_id.as_ref(),
-          &format!(
-            "{server_url}/Items/00000000000000000000000000000032/Images/Thumb?tag=series-thumb"
-          ),
-        );
-        assert_image_ref_url(items[1].series_backdrop_image_id.as_ref(),
-          &format!("{server_url}/Items/00000000000000000000000000000032/Images/Backdrop/0?tag=series-backdrop"));
-        assert_image_ref_url(items[1].backdrop_image_id.as_ref(),
-          &format!("{server_url}/Items/00000000000000000000000000000032/Images/Backdrop/0?tag=series-backdrop"));
-      }
-      for request in requests.lock().iter() {
-        let target = request.split_whitespace().nth(1).expect("request target");
-        let url = url::Url::parse(&format!("http://localhost{target}")).expect("request URL");
-        let image_types = url
-          .query_pairs()
-          .filter(|(key, _)| key.eq_ignore_ascii_case("EnableImageTypes"))
-          .flat_map(|(_, value)| value.split(',').map(str::to_owned).collect::<Vec<_>>())
-          .collect::<Vec<_>>();
-        assert!(image_types.iter().any(|kind| kind == "Backdrop"));
-        assert!(image_types.iter().any(|kind| kind == "Thumb"));
-      }
-    }
-  }
+      let c = srv.connect_client();
+      let lib = c.library();
 
-  #[tokio::test]
-  async fn history_merges_disjoint_server_prefixes_with_exact_totals_and_nullable_dates() {
-    let completed = r#"{"Items":[{"Id":"00000000000000000000000000000030","Name":"Completed newest","Type":"Movie","UserData":{"Key":"p1","Played":true,"LastPlayedDate":"2026-08-01T12:00:00Z"}},{"Id":"00000000000000000000000000000031","Name":"Completed tie","Type":"Movie","CommunityRating":8.5,"UserData":{"Key":"p2","Played":true,"LastPlayedDate":"2026-08-01T12:00:00+02:00"}},{"Id":"00000000000000000000000000000032","Name":"Completed older","Type":"Episode","UserData":{"Key":"p3","Played":true,"LastPlayedDate":"2026-08-01T08:00:00Z"}},{"Id":"00000000000000000000000000000033","Name":"Completed unknown date","Type":"Movie","UserData":{"Key":"p4","Played":true,"LastPlayedDate":null}}],"TotalRecordCount":4}"#;
-    let resumable = r#"{"Items":[{"Id":"00000000000000000000000000000040","Name":"Partial newest","Type":"Episode","CommunityRating":null,"UserData":{"Key":"r1","Played":false,"PlaybackPositionTicks":4500000000,"LastPlayedDate":"2026-08-01T11:00:00Z"}},{"Id":"00000000000000000000000000000041","Name":"Partial tie","Type":"Movie","UserData":{"Key":"r2","Played":false,"PlaybackPositionTicks":7800000000,"LastPlayedDate":"2026-08-01T10:00:00Z"}},{"Id":"00000000000000000000000000000042","Name":"Partial unknown date","Type":"Movie","UserData":{"Key":"r3","Played":false,"PlaybackPositionTicks":100000000,"LastPlayedDate":null}}],"TotalRecordCount":3}"#;
-    for provider in [MediaServerProvider::Jellyfin, MediaServerProvider::Emby] {
-      let (server_url, requests) = serve_responses_with_requests(vec![
-        ("200 OK", completed),
-        ("200 OK", resumable),
-        ("200 OK", completed),
-        ("200 OK", resumable),
-      ])
-      .await;
-      let client = JellyfinClient::new();
-      match provider {
-        MediaServerProvider::Jellyfin => connect_test_client(&client, server_url),
-        MediaServerProvider::Emby => connect_test_client_as_emby(&client, server_url),
-      }
-      let page = client
-        .library()
-        .history(WatchHistoryPageRequest {
-          start_index: 1,
-          limit: 3,
-        })
-        .await
-        .expect("interleaved history page");
-      assert_eq!(
-        (
-          page.start_index,
-          page.limit,
-          page.total_record_count,
-          page.has_more
-        ),
-        (1, 3, 7, true)
+      let home = lib.video_home().await.unwrap();
+      let (cw, ep) = (&home.continue_watching, &home.continue_watching[1]);
+      assert!(cw[0].id == MOVIE_ID && cw[0].resume_position_seconds == Some(120.0));
+      assert!(srv.img_tail(&cw[0].artwork_image_id, MOVIE_ID) == "Primary?tag=poster-movie");
+      assert!(srv.img_tail(&cw[0].logo_image_id, MOVIE_ID) == "Logo?tag=movie-logo");
+      assert!(srv.img_tail(&ep.artwork_image_id, EPISODE_ID) == "Primary?tag=episode-primary");
+      assert!(srv.img_tail(&ep.episode_thumb_image_id, EPISODE_ID) == "Thumb?tag=episode-thumb");
+      assert!(srv.img_tail(&ep.series_thumb_image_id, SERIES_ID) == "Thumb?tag=series-thumb");
+      assert!(
+        srv.img_tail(&ep.series_backdrop_image_id, SERIES_ID) == "Backdrop/0?tag=series-backdrop"
       );
-      assert_eq!(
-        page
-          .items
-          .iter()
-          .map(|item| item.name.as_str())
-          .collect::<Vec<_>>(),
-        ["Partial newest", "Completed tie", "Partial tie"]
-      );
-      assert_eq!(page.items[0].resume_position_seconds, Some(450.0));
-      assert_eq!(page.items[0].community_rating, None);
-      assert_eq!(page.items[1].community_rating, Some(8.5));
-      assert_eq!(
-        page.items[1].last_played_date.as_deref(),
-        Some("2026-08-01T12:00:00+02:00")
-      );
-      let last = client
-        .library()
-        .history(WatchHistoryPageRequest {
-          start_index: 4,
-          limit: 3,
-        })
-        .await
-        .expect("history final page");
-      assert_eq!(last.total_record_count, 7);
-      assert!(!last.has_more);
-      assert_eq!(
-        last
-          .items
-          .iter()
-          .map(|item| item.name.as_str())
-          .collect::<Vec<_>>(),
-        [
-          "Completed older",
-          "Completed unknown date",
-          "Partial unknown date"
-        ]
-      );
-      assert_eq!(last.items[1].last_played_date, None);
-      assert_eq!(last.items[2].last_played_date, None);
-      let captured = requests.lock();
-      assert_eq!(captured.len(), 4);
-      for (index, request) in captured.iter().enumerate() {
-        let query = request.split_whitespace().nth(1).expect("request target");
-        let url = url::Url::parse(&format!("http://localhost{query}")).expect("request URL");
-        let pairs = url
-          .query_pairs()
-          .map(|(key, value)| (key.to_ascii_lowercase(), value.into_owned()))
-          .collect::<Vec<_>>();
-        for (key, value) in [
-          ("startindex", "0"),
-          ("limit", if index < 2 { "4" } else { "7" }),
-          ("recursive", "true"),
-          ("isplayed", if index % 2 == 0 { "true" } else { "false" }),
-          ("sortby", "DatePlayed"),
-          ("sortorder", "Descending"),
-          ("enableuserdata", "true"),
-          ("enabletotalrecordcount", "true"),
-        ] {
-          assert!(
-            pairs.iter().any(|pair| pair.0 == key && pair.1 == value),
-            "{key}: {request}"
-          );
-        }
-        assert_eq!(
-          pairs
-            .iter()
-            .any(|pair| pair.0 == "filters" && pair.1 == "IsResumable"),
-          index % 2 == 1
-        );
-        let kinds = pairs
-          .iter()
-          .filter(|pair| pair.0 == "includeitemtypes")
-          .flat_map(|pair| pair.1.split(','))
-          .collect::<Vec<_>>();
-        assert_eq!(kinds, ["Movie", "Episode"]);
-        assert!(!pairs
-          .iter()
-          .any(|pair| matches!(pair.0.as_str(), "parentid" | "isfavorite")));
-        match provider {
-          MediaServerProvider::Jellyfin => {
-            assert_eq!(url.path(), "/Items");
-            assert!(pairs
-              .iter()
-              .any(|pair| pair.0 == "userid" && pair.1 == "00000000000000000000000000000001"));
-          }
-          MediaServerProvider::Emby => {
-            assert_eq!(url.path(), "/Users/00000000000000000000000000000001/Items")
-          }
-        }
-      }
-    }
-  }
-
-  #[tokio::test]
-  async fn history_rejects_page_and_combined_total_overflow() {
-    let client = JellyfinClient::new();
-    let overflow = client
-      .library()
-      .history(WatchHistoryPageRequest {
-        start_index: i32::MAX,
-        limit: 1,
-      })
-      .await
-      .expect_err("offset overflow must fail before making a request");
-    assert!(matches!(overflow, JellyfinError::HttpError(_)));
-    for provider in [MediaServerProvider::Jellyfin, MediaServerProvider::Emby] {
-      let (server_url, _) = serve_responses_with_requests(vec![
-        ("200 OK", r#"{"Items":[{"Id":"00000000000000000000000000000030","Type":"Movie"}],"TotalRecordCount":2147483647}"#),
-        ("200 OK", r#"{"Items":[{"Id":"00000000000000000000000000000031","Type":"Episode"}],"TotalRecordCount":1}"#),
-      ]).await;
-      match provider {
-        MediaServerProvider::Jellyfin => connect_test_client(&client, server_url),
-        MediaServerProvider::Emby => connect_test_client_as_emby(&client, server_url),
-      }
-      let error = client
-        .library()
-        .history(WatchHistoryPageRequest {
-          start_index: 0,
-          limit: 1,
-        })
-        .await
-        .expect_err("combined total must not wrap");
-      assert!(matches!(error, JellyfinError::HttpError(_)));
-    }
-  }
-
-  #[tokio::test]
-  async fn history_rejects_unknown_totals_and_provider_errors_instead_of_faking_empty_pages() {
-    for provider in [MediaServerProvider::Jellyfin, MediaServerProvider::Emby] {
-      let (server_url, _) = serve_responses_with_requests(vec![
-        ("200 OK", r#"{"Items":[]}"#),
-        ("503 Service Unavailable", r#"{"Message":"unavailable"}"#),
-      ])
-      .await;
-      let client = JellyfinClient::new();
-      match provider {
-        MediaServerProvider::Jellyfin => connect_test_client(&client, server_url),
-        MediaServerProvider::Emby => connect_test_client_as_emby(&client, server_url),
-      }
-      for _ in 0..2 {
-        assert!(client
-          .library()
-          .history(WatchHistoryPageRequest {
-            start_index: 0,
-            limit: 20
-          })
-          .await
-          .is_err());
-      }
-    }
-  }
-
-  #[tokio::test]
-  async fn series_summaries_use_recursive_episode_counts_not_season_child_counts() {
-    for provider in [MediaServerProvider::Jellyfin, MediaServerProvider::Emby] {
-      let (server_url, requests) = serve_responses_with_requests(vec![(
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000030","Type":"Series","Name":"Show","CommunityRating":7.5,"ChildCount":2,"RecursiveItemCount":24},{"Id":"00000000000000000000000000000031","Type":"Series","Name":"Unknown count","ChildCount":3,"RecursiveItemCount":null}],"TotalRecordCount":2}"#,
-      )]).await;
-      let client = JellyfinClient::new();
-      match provider {
-        MediaServerProvider::Jellyfin => connect_test_client(&client, server_url),
-        MediaServerProvider::Emby => connect_test_client_as_emby(&client, server_url),
-      }
-      let page = client
-        .library()
-        .favorites(FavoritesPageRequest {
-          start_index: 0,
-          limit: 20,
-        })
-        .await
-        .expect("series summaries");
-      assert_eq!(
-        page.items[0].episode_count,
-        match provider {
-          MediaServerProvider::Jellyfin => Some(24),
-          MediaServerProvider::Emby => None,
-        }
-      );
-      assert_eq!(page.items[0].community_rating, Some(7.5));
-      assert_eq!(page.items[1].episode_count, None);
-      assert_eq!(page.items[1].last_played_date, None);
-      assert!(!page.has_more);
-      if provider == MediaServerProvider::Jellyfin {
-        assert!(requests.lock()[0].contains("RecursiveItemCount"));
-      }
-    }
-  }
-
-  #[tokio::test]
-  async fn favorites_loads_all_video_types_from_the_current_user_root() {
-    let movie_id = "00000000000000000000000000000030";
-    let episode_id = "00000000000000000000000000000032";
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Items":[{"Id":"00000000000000000000000000000030","Name":"Favorite Movie","Type":"Movie","UserData":{"Key":"fixture-item","IsFavorite":true}},{"Id":"00000000000000000000000000000032","Name":"Favorite Episode","Type":"Episode","SeriesName":"Example Show","ParentIndexNumber":1,"IndexNumber":2,"UserData":{"Key":"fixture-item","IsFavorite":true}}],"TotalRecordCount":5,"StartIndex":2}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let page = client
-      .library()
-      .favorites(FavoritesPageRequest {
-        start_index: 2,
-        limit: 2,
-      })
-      .await
-      .expect("favorites page should load");
-
-    assert_eq!(page.start_index, 2);
-    assert_eq!(page.limit, 2);
-    assert_eq!(page.total_record_count, 5);
-    assert!(page.has_more);
-    assert_eq!(
-      page
-        .items
-        .iter()
-        .map(|item| (item.id.as_str(), item.item_type.as_str()))
-        .collect::<Vec<_>>(),
-      vec![(movie_id, "Movie"), (episode_id, "Episode")]
-    );
-
-    let captured = requests.lock();
-    let request = &captured[0];
-    assert!(request.starts_with("GET /Items?"));
-    assert!(request.contains("userId=00000000000000000000000000000001"));
-    assert!(request.contains("startIndex=2"));
-    assert!(request.contains("limit=2"));
-    assert!(request.contains("recursive=true"));
-    assert!(request.contains("includeItemTypes=Movie"));
-    assert!(request.contains("includeItemTypes=Series"));
-    assert!(request.contains("includeItemTypes=Episode"));
-    assert!(request.contains("isFavorite=true"));
-    assert!(request.contains("sortBy=SortName"));
-    assert!(request.contains("sortOrder=Ascending"));
-    assert!(request.contains("enableTotalRecordCount=true"));
-    assert!(!request.contains("parentId="));
-  }
-
-  #[tokio::test]
-  async fn video_items_by_ids_returns_only_existing_items_from_a_successful_response() {
-    let existing_id = "00000000000000000000000000000040";
-    let missing_id = "00000000000000000000000000000041";
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Items":[{"Id":"00000000000000000000000000000040","Name":"Existing Movie","Type":"Movie"}],"TotalRecordCount":1}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let items = client
-      .library()
-      .video_items_by_ids(vec![
-        format!(" {existing_id} "),
-        missing_id.to_owned(),
-        existing_id.to_owned(),
-      ])
-      .await
-      .expect("successful lookup should return its existing subset");
-
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].id, existing_id);
-    let captured = requests.lock();
-    let request = &captured[0];
-    assert!(request.contains("limit=2"));
-    assert!(request.contains(&format!(
-      "ids={}",
-      Uuid::parse_str(existing_id).expect("fixture id should parse")
-    )));
-    assert!(request.contains(&format!(
-      "ids={}",
-      Uuid::parse_str(missing_id).expect("fixture id should parse")
-    )));
-    assert!(request.contains("includeItemTypes=Movie"));
-    assert!(request.contains("includeItemTypes=Series"));
-    assert!(request.contains("includeItemTypes=Episode"));
-    assert!(!request.contains("parentId="));
-  }
-
-  #[tokio::test]
-  async fn video_items_by_ids_keeps_request_failures_distinct_from_missing_items() {
-    let (server_url, _) = serve_responses_with_requests(vec![(
-      "503 Service Unavailable",
-      r#"{"Message":"temporarily unavailable"}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let error = client
-      .library()
-      .video_items_by_ids(vec!["00000000000000000000000000000040".to_owned()])
-      .await
-      .expect_err("request failure must not look like an empty successful batch");
-
-    assert!(matches!(error, JellyfinError::HttpError(_)));
-  }
-
-  #[tokio::test]
-  async fn empty_video_item_batch_does_not_require_a_connection() {
-    let client = JellyfinClient::new();
-
-    let items = client
-      .library()
-      .video_items_by_ids(vec!["  ".to_owned()])
-      .await
-      .expect("empty normalized batch should be a no-op");
-
-    assert!(items.is_empty());
-  }
-
-  #[tokio::test]
-  async fn browse_video_rejects_missing_library_id() {
-    let client = JellyfinClient::new();
-    connect_test_client(&client, "http://127.0.0.1:8096".to_string());
-
-    let err = client
-      .library()
-      .browse_video(VideoLibraryPageRequest {
-        library_id: "  ".to_string(),
-        collection_type: VideoLibraryKind::Movies,
-        start_index: 0,
-        limit: 24,
-        sort: VideoLibrarySort::Title,
-        sort_direction: VideoLibrarySortDirection::Ascending,
-        played_filter: VideoLibraryPlayedFilter::All,
-        favorites_only: false,
-        filters: VideoLibraryFilters::default(),
-      })
-      .await
-      .expect_err("missing library id should return a clear command error");
-
-    assert_eq!(
-      err.to_string(),
-      "HTTP error: Library id is required for video browsing"
-    );
-  }
-
-  #[tokio::test]
-  async fn search_video_maps_query_to_video_only_paged_items() {
-    let movie_id = "00000000000000000000000000000040";
-    let show_id = "00000000000000000000000000000041";
-    let episode_id = "00000000000000000000000000000042";
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Items":[{"Id":"00000000000000000000000000000040","Name":"Search Movie","Type":"Movie","ImageTags":{"Primary":"poster-search"}},{"Id":"00000000000000000000000000000041","Name":"Search Show","Type":"Series"},{"Id":"00000000000000000000000000000042","Name":"Search Episode","Type":"Episode","UserData":{"Key":"fixture-item","Played":false}}],"TotalRecordCount":5,"StartIndex":0}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url.clone());
-
-    let page = client
-      .library()
-      .search_video(VideoSearchRequest {
-        query: " search text ".to_string(),
-        start_index: 0,
-        limit: 3,
-      })
-      .await
-      .expect("video search should load from generated item listing endpoint");
-
-    assert_eq!(page.query, "search text");
-    assert_eq!(page.start_index, 0);
-    assert_eq!(page.limit, 3);
-    assert_eq!(page.total_record_count, 5);
-    assert!(page.has_more);
-    assert_eq!(
-      page
-        .items
-        .iter()
-        .map(|item| (item.id.as_str(), item.item_type.as_str()))
-        .collect::<Vec<_>>(),
-      vec![
-        (movie_id, "Movie"),
-        (show_id, "Series"),
-        (episode_id, "Episode")
-      ]
-    );
-
-    let captured = requests.lock();
-    assert!(captured[0].starts_with("GET /Items?"));
-    assert!(captured[0].contains("searchTerm=search+text"));
-    assert!(captured[0].contains("startIndex=0"));
-    assert!(captured[0].contains("limit=3"));
-    assert!(captured[0].contains("includeItemTypes=Movie"));
-    assert!(captured[0].contains("includeItemTypes=Series"));
-    assert!(captured[0].contains("includeItemTypes=Episode"));
-    assert!(!captured[0].contains("includeItemTypes=Audio"));
-    assert!(!captured[0].contains("mediaTypes=Audio"));
-    assert!(!captured[0].contains("parentId="));
-  }
-
-  #[tokio::test]
-  async fn search_video_rejects_empty_query() {
-    let client = JellyfinClient::new();
-    connect_test_client(&client, "http://127.0.0.1:8096".to_string());
-
-    let err = client
-      .library()
-      .search_video(VideoSearchRequest {
-        query: "  ".to_string(),
-        start_index: 0,
-        limit: 24,
-      })
-      .await
-      .expect_err("empty search should return a clear command error");
-
-    assert_eq!(
-      err.to_string(),
-      "HTTP error: Search text is required for video search"
-    );
-  }
-
-  #[test]
-  fn jellyfin_home_logo_mapping_uses_series_logo_for_episodes_and_own_logo_for_movies() {
-    let server_url = "http://server";
-    let episode_id = "00000000000000000000000000000041";
-    let series_id = "00000000000000000000000000000042";
-    let episode: jellyfin_api::models::BaseItemDto = serde_json::from_value(serde_json::json!({
-      "Id": episode_id,
-      "Name": "Episode",
-      "Type": "Episode",
-      "ParentLogoItemId": series_id,
-      "ParentLogoImageTag": "series-logo"
-    }))
-    .expect("episode dto parses");
-    let movie: jellyfin_api::models::BaseItemDto = serde_json::from_value(serde_json::json!({
-      "Id": "00000000000000000000000000000043",
-      "Name": "Movie",
-      "Type": "Movie",
-      "ImageTags": { "Logo": "movie-logo" }
-    }))
-    .expect("movie dto parses");
-    let missing: jellyfin_api::models::BaseItemDto = serde_json::from_value(serde_json::json!({
-      "Id": "00000000000000000000000000000044",
-      "Name": "No Logo",
-      "Type": "Movie"
-    }))
-    .expect("logo-less movie dto parses");
-
-    let episode = map_video_home_item(
-      server_url,
-      episode,
-      jellyfin_api::models::ImageType::Primary,
-    )
-    .expect("episode maps");
-    let movie = map_video_home_item(server_url, movie, jellyfin_api::models::ImageType::Primary)
-      .expect("movie maps");
-    let missing = map_video_home_item(
-      server_url,
-      missing,
-      jellyfin_api::models::ImageType::Primary,
-    )
-    .expect("logo-less movie maps");
-
-    assert_image_ref_url(
-      episode.logo_image_id.as_ref(),
-      &format!("{server_url}/Items/{series_id}/Images/Logo?tag=series-logo"),
-    );
-    assert_image_ref_url(
-      movie.logo_image_id.as_ref(),
-      &format!("{server_url}/Items/00000000000000000000000000000043/Images/Logo?tag=movie-logo"),
-    );
-    assert_eq!(missing.logo_image_id, None);
-  }
-
-  #[test]
-  fn jellyfin_media_info_maps_first_source_and_falls_back_to_top_level_streams() {
-    let sourced: jellyfin_api::models::BaseItemDto = serde_json::from_value(serde_json::json!({
-      "Id": "00000000000000000000000000000045",
-      "Name": "Sourced Movie",
-      "Type": "Movie",
-      "MediaSources": [
-        {
-          "Container": "mkv",
-          "Size": 123456,
-          "Bitrate": 987654,
-          "MediaStreams": [
-            {
-              "Type": "Video",
-              "Codec": "hevc",
-              "Width": 3840,
-              "Height": 2160,
-              "VideoRangeType": "DOVI",
-              "AverageFrameRate": 23.976,
-              "RealFrameRate": 24.0
-            },
-            {
-              "Type": "Audio",
-              "Codec": "aac",
-              "Language": "eng",
-              "Channels": 2,
-              "ChannelLayout": "stereo",
-              "IsDefault": true,
-              "DisplayTitle": "English - AAC 2.0"
-            },
-            {
-              "Type": "Subtitle",
-              "Codec": "srt",
-              "Language": "eng",
-              "DisplayTitle": "English - SRT"
-            }
-          ]
-        },
-        {
-          "Container": "mp4",
-          "Size": 1,
-          "Bitrate": 1,
-          "MediaStreams": []
-        }
-      ],
-      "MediaStreams": [
-        { "Type": "Audio", "Codec": "fallback-should-not-win" }
-      ]
-    }))
-    .expect("sourced movie dto parses");
-    let fallback: jellyfin_api::models::BaseItemDto = serde_json::from_value(serde_json::json!({
-      "Id": "00000000000000000000000000000046",
-      "Name": "Fallback Episode",
-      "Type": "Episode",
-      "MediaSources": [],
-      "MediaStreams": [
-        { "Type": "Audio", "Codec": "opus", "Channels": 6 },
-        { "Type": "Subtitle", "Codec": "ass", "Language": "jpn" }
-      ]
-    }))
-    .expect("fallback episode dto parses");
-
-    let sourced = map_video_item_detail("http://server", sourced).expect("movie maps");
-    let sourced = sourced.media_info.expect("movie media info is populated");
-    assert_eq!(sourced.container.as_deref(), Some("mkv"));
-    assert_eq!(sourced.size_bytes, Some(123456));
-    assert_eq!(sourced.bitrate_bps, Some(987654));
-    assert_eq!(sourced.video_codec.as_deref(), Some("hevc"));
-    assert_eq!(sourced.video_width, Some(3840));
-    assert_eq!(sourced.video_height, Some(2160));
-    assert_eq!(sourced.video_range.as_deref(), Some("DoVi"));
-    assert_eq!(sourced.video_frame_rate, Some(23.976));
-    assert_eq!(sourced.media_source_count, 2);
-    assert!(sourced.streams_known);
-    assert_eq!(sourced.audio_streams.len(), 1);
-    assert_eq!(sourced.audio_streams[0].channels, Some(2));
-    assert_eq!(
-      sourced.audio_streams[0].channel_layout.as_deref(),
-      Some("stereo")
-    );
-    assert!(sourced.audio_streams[0].is_default);
-    assert_eq!(
-      sourced.audio_streams[0].display_title.as_deref(),
-      Some("English - AAC 2.0")
-    );
-    assert_eq!(sourced.subtitle_streams.len(), 1);
-    assert_eq!(sourced.subtitle_streams[0].channels, None);
-    assert!(!sourced.subtitle_streams[0].is_default);
-
-    let fallback = map_video_item_detail("http://server", fallback).expect("episode maps");
-    let fallback = fallback
-      .media_info
-      .expect("episode fallback media info is populated");
-    assert_eq!(fallback.container, None);
-    assert_eq!(fallback.size_bytes, None);
-    assert_eq!(fallback.bitrate_bps, None);
-    assert_eq!(fallback.media_source_count, 0);
-    assert!(fallback.streams_known);
-    assert_eq!(fallback.audio_streams[0].codec.as_deref(), Some("opus"));
-    assert_eq!(fallback.audio_streams[0].channels, Some(6));
-    assert_eq!(
-      fallback.subtitle_streams[0].language.as_deref(),
-      Some("jpn")
-    );
-  }
-
-  #[tokio::test]
-  async fn media_info_distinguishes_unknown_streams_and_falls_back_frame_rate() {
-    for provider in [MediaServerProvider::Jellyfin, MediaServerProvider::Emby] {
-      let item_id = "00000000000000000000000000000050";
-      let sources = [
-        serde_json::json!([{ "Container": "mkv" }]),
-        serde_json::json!([{ "Container": "mkv", "MediaStreams": [] }]),
-        serde_json::json!([{
-          "MediaStreams": [{
-            "Type": "Video",
-            "Codec": "h264",
-            "AverageFrameRate": 0.0,
-            "RealFrameRate": 29.97
-          }]
-        }]),
-      ];
-      let responses = sources
-        .into_iter()
-        .map(|sources| {
-          (
-            "200 OK".to_owned(),
-            serde_json::json!({
-              "Id": item_id,
-              "Name": "Movie",
-              "Type": "Movie",
-              "MediaSources": sources,
-              "MediaStreams": [{ "Type": "Subtitle", "Language": "must-not-leak" }]
-            })
-            .to_string(),
-          )
-        })
-        .collect();
-      let (server_url, _) = serve_owned_responses_with_requests(responses).await;
-      let client = JellyfinClient::new();
-      match provider {
-        MediaServerProvider::Jellyfin => connect_test_client(&client, server_url),
-        MediaServerProvider::Emby => connect_test_client_as_emby(&client, server_url),
-      }
-      for (known, frame_rate) in [(false, None), (true, None), (true, Some(29.97))] {
-        let info = client
-          .library()
-          .item_detail(item_id.to_owned())
-          .await
-          .expect("provider detail should load")
-          .media_info
-          .expect("movie media information");
-        assert_eq!(info.streams_known, known, "{provider:?}");
+      assert!(srv.img_tail(&ep.logo_image_id, SERIES_ID) == "Logo?tag=series-logo");
+      assert!(cw[2].logo_image_id.is_none());
+      if provider == Emby {
+        let e3 = &cw[3];
+        assert!(e3.id == EPISODE_3_ID && e3.artwork_image_id.is_none());
+        assert!(e3.series_thumb_image_id.is_none());
         assert!(
-          info.subtitle_streams.is_empty(),
-          "{provider:?}: item-level tracks must not leak into a media source"
+          srv.img_tail(&e3.season_poster_image_id, SEASON_ID) == "Primary?tag=season-primary"
         );
-        assert_eq!(info.video_frame_rate, frame_rate, "{provider:?}");
       }
-    }
-  }
+      let nu0 = &home.next_up[0];
+      assert!(nu0.id == EPISODE_ID && nu0.series_id.as_deref() == Some(SERIES_ID));
 
-  #[test]
-  fn emby_logo_and_media_info_mapping_matches_the_shared_contract() {
-    let server_url = "http://server/emby";
-    let series_id = "00000000000000000000000000000047";
-    let episode: emby_api::models::BaseItemDto = serde_json::from_value(serde_json::json!({
-      "Id": "00000000000000000000000000000048",
-      "Name": "Emby Episode",
-      "Type": "Episode",
-      "ParentLogoItemId": series_id,
-      "ParentLogoImageTag": "emby-series-logo"
-    }))
-    .expect("Emby episode dto parses");
-    let movie: emby_api::models::BaseItemDto = serde_json::from_value(serde_json::json!({
-      "Id": "00000000000000000000000000000049",
-      "Name": "Emby Movie",
-      "Type": "Movie",
-      "ImageTags": { "Logo": "emby-movie-logo" },
-      "MediaSources": [
-        {
-          "Container": "mp4",
-          "Size": 654321,
-          "Bitrate": 456789,
-          "MediaStreams": [
-            {
-              "Type": "Video",
-              "Codec": "h264",
-              "Width": 1920,
-              "Height": 1080,
-              "VideoRange": "HDR10",
-              "RealFrameRate": 25.0
-            },
-            {
-              "Type": "Audio",
-              "Codec": "ac3",
-              "Language": "eng",
-              "Channels": 6,
-              "ChannelLayout": "5.1",
-              "IsDefault": true,
-              "DisplayTitle": "English - AC3 5.1"
-            },
-            {
-              "Type": "Subtitle",
-              "Codec": "srt",
-              "Language": "eng",
-              "DisplayTitle": "English - SRT"
-            }
-          ]
-        }
-      ]
-    }))
-    .expect("Emby movie dto parses");
-
-    let episode =
-      map_emby_video_home_item(server_url, episode, "Primary").expect("Emby episode maps");
-    assert_image_ref_url(
-      episode.logo_image_id.as_ref(),
-      &format!("{server_url}/Items/{series_id}/Images/Logo?tag=emby-series-logo"),
-    );
-
-    let movie = map_emby_video_item_detail(server_url, movie).expect("Emby movie maps");
-    assert_image_ref_url(
-      movie.logo_image_id.as_ref(),
-      &format!(
-        "{server_url}/Items/00000000000000000000000000000049/Images/Logo?tag=emby-movie-logo"
-      ),
-    );
-    let media_info = movie
-      .media_info
-      .expect("Emby movie media info is populated");
-    assert_eq!(media_info.container.as_deref(), Some("mp4"));
-    assert_eq!(media_info.size_bytes, Some(654321));
-    assert_eq!(media_info.bitrate_bps, Some(456789));
-    assert_eq!(media_info.video_codec.as_deref(), Some("h264"));
-    assert_eq!(media_info.video_width, Some(1920));
-    assert_eq!(media_info.video_height, Some(1080));
-    assert_eq!(media_info.video_range.as_deref(), Some("HDR10"));
-    assert_eq!(media_info.video_frame_rate, Some(25.0));
-    assert_eq!(media_info.media_source_count, 1);
-    assert!(media_info.streams_known);
-    assert_eq!(media_info.audio_streams[0].channels, Some(6));
-    assert_eq!(
-      media_info.audio_streams[0].channel_layout.as_deref(),
-      Some("5.1")
-    );
-    assert!(media_info.audio_streams[0].is_default);
-    assert_eq!(media_info.subtitle_streams[0].channels, None);
-    assert!(!media_info.subtitle_streams[0].is_default);
-  }
-
-  #[test]
-  fn jellyfin_ids_normalize_to_the_native_undashed_form_across_mappers() {
-    // Regression: the generated client types ids as Uuid (dashed on
-    // `to_string`), while playback-path types deserialize the raw undashed
-    // server form — the same episode compared unequal across the families
-    // and next-episode playables never enriched.
-    let episode_json = |id: &str| {
-      serde_json::json!({
-        "Id": id,
-        "Name": "Episode",
-        "Type": "Episode",
-        "SeriesId": "11111111-2222-3333-4444-555555555555",
-        "SeriesName": "Show",
-        "ParentIndexNumber": 3,
-        "IndexNumber": 17
-      })
-    };
-    let detail: jellyfin_api::models::BaseItemDto =
-      serde_json::from_value(episode_json("330acc95-ef38-9699-9a5d-d43a379de98f"))
-        .expect("episode dto parses");
-    let detail = map_video_item_detail("http://server", detail).expect("detail maps");
-    assert_eq!(detail.id, "330acc95ef3896999a5dd43a379de98f");
-    assert_eq!(
-      detail.series_id.as_deref(),
-      Some("11111111222233334444555555555555")
-    );
-
-    let target: jellyfin_api::models::BaseItemDto =
-      serde_json::from_value(episode_json("330acc95ef3896999a5dd43a379de98f"))
-        .expect("episode dto parses");
-    let target = map_video_playback_target(target).expect("target maps");
-    assert_eq!(target.item_id, detail.id);
-
-    let library: jellyfin_api::models::BaseItemDto =
-      serde_json::from_value(episode_json("330ACC95EF3896999A5DD43A379DE98F"))
-        .expect("episode dto parses");
-    let library = map_video_library_item("http://server", library).expect("library maps");
-    assert_eq!(library.id, detail.id);
-  }
-
-  #[tokio::test]
-  async fn item_detail_maps_movie_and_episode_metadata() {
-    let movie_id = "00000000000000000000000000000050";
-    let episode_id = "00000000000000000000000000000051";
-    let series_id = "00000000000000000000000000000052";
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000050","Name":"Detail Movie","Type":"Movie","OriginalLanguage":"en","Overview":"A movie overview.","ProductionYear":2024,"RunTimeTicks":72000000000,"Genres":["Drama","Mystery"],"CommunityRating":8.7,"OfficialRating":"PG-13","People":[{"Name":"  Director A  ","Type":"Director"},{"Name":"Director A","Type":"Creator"},{"Name":"Actor One","Type":"Actor"},{"Name":"Actor Two","Type":"Actor"},{"Name":"Actor One","Type":"Actor"},{"Name":" ","Type":"Actor"},{"Name":"Writer W","Type":"Writer"}],"ImageTags":{"Primary":"poster-detail"},"UserData":{"Key":"fixture-item","PlaybackPositionTicks":1200000000,"PlayedPercentage":25.0,"IsFavorite":true,"Played":false},"MediaStreams":[{"Index":0,"Type":"Video","Codec":"h264"},{"Index":1,"Type":"Audio","Language":"eng","DisplayTitle":"English - AAC 2.0","Codec":"aac","IsDefault":true},{"Index":2,"Type":"Audio","Language":"jpn","Codec":"flac"},{"Index":3,"Type":"Subtitle","Language":"eng","DisplayTitle":"English - SRT","Codec":"srt","IsExternal":true}]}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000051","Name":"Detail Episode","Type":"Episode","SeriesId":"00000000000000000000000000000052","SeriesName":"Example Show","ParentIndexNumber":2,"IndexNumber":3,"Genres":["Sci-Fi"],"CommunityRating":9.1,"OfficialRating":"TV-14","People":[{"Name":"Episode Director","Type":"Director"},{"Name":"Guest Actor","Type":"Actor"},{"Name":"Narrator","Type":"Narrator"}],"UserData":{"Key":"fixture-item","PlaybackPositionTicks":0,"PlayedPercentage":0.0,"IsFavorite":false,"Played":true}}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000052","Name":"Example Show","Type":"Series","OriginalLanguage":"ja"}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000050","Type":"Movie","MediaStreams":[{"Index":0,"Type":"Video","Codec":"h264"},{"Index":1,"Type":"Audio","Language":"eng","DisplayTitle":"English - AAC 2.0","Codec":"aac","IsDefault":true},{"Index":2,"Type":"Audio","Language":"jpn","Codec":"flac"},{"Index":3,"Type":"Subtitle","Language":"eng","DisplayTitle":"English - SRT","Codec":"srt","IsExternal":true}]}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url.clone());
-
-    let movie = client
-      .library()
-      .item_detail(movie_id.to_string())
-      .await
-      .expect("movie detail should load from generated item endpoint");
-    let episode = client
-      .library()
-      .item_detail(episode_id.to_string())
-      .await
-      .expect("episode detail should load from generated item endpoint");
-    let streams = client
-      .library()
-      .item_streams(movie_id.to_string())
-      .await
-      .expect("stream details should load independently");
-
-    assert_eq!(movie.name, "Detail Movie");
-    assert_eq!(movie.item_type, "Movie");
-    assert_eq!(movie.overview.as_deref(), Some("A movie overview."));
-    assert_eq!(movie.runtime_seconds, Some(7200.0));
-    assert_eq!(movie.genres, vec!["Drama", "Mystery"]);
-    assert_eq!(movie.resume_position_seconds, Some(120.0));
-    assert!(movie.can_resume);
-    assert!(movie.can_play);
-    assert!(movie.favorite);
-    assert_eq!(movie.metadata.community_rating, Some(8.7));
-    assert_eq!(movie.metadata.official_rating.as_deref(), Some("PG-13"));
-    assert_eq!(movie.original_language.as_deref(), Some("en"));
-    assert_eq!(movie.metadata.creators, vec!["Director A"]);
-    assert_eq!(
-      movie.metadata.cast,
-      vec![
-        VideoCastMember {
-          name: "Actor One".to_owned(),
-          role: None,
-          image_id: None
-        },
-        VideoCastMember {
-          name: "Actor Two".to_owned(),
-          role: None,
-          image_id: None
-        },
-      ]
-    );
-    let expected_artwork =
-      format!("{server_url}/Items/{movie_id}/Images/Primary?tag=poster-detail");
-    assert_image_ref_url(movie.artwork_image_id.as_ref(), &expected_artwork);
-    assert_eq!(streams.audio_streams.len(), 2);
-    assert_eq!(streams.audio_streams[0].index, 1);
-    assert_eq!(streams.audio_streams[0].label, "English - AAC 2.0");
-    assert_eq!(streams.audio_streams[0].language.as_deref(), Some("eng"));
-    assert!(streams.audio_streams[0].is_default);
-    assert_eq!(streams.audio_streams[1].label, "jpn · flac");
-    assert_eq!(streams.subtitle_streams.len(), 1);
-    assert_eq!(streams.subtitle_streams[0].index, 3);
-    assert_eq!(streams.subtitle_streams[0].label, "English - SRT");
-    assert!(streams.subtitle_streams[0].is_external);
-
-    assert_eq!(episode.item_type, "Episode");
-    assert_eq!(episode.series_id.as_deref(), Some(series_id));
-    assert_eq!(episode.series_name.as_deref(), Some("Example Show"));
-    assert_eq!(episode.season_number, Some(2));
-    assert_eq!(episode.episode_number, Some(3));
-    // Episodes carry no original language; the client inherits the series value.
-    assert_eq!(episode.original_language.as_deref(), Some("ja"));
-    assert!(episode.played);
-    assert!(!episode.can_resume);
-    assert_eq!(episode.artwork_image_id, None);
-    assert_eq!(episode.metadata.community_rating, Some(9.1));
-    assert_eq!(episode.metadata.official_rating.as_deref(), Some("TV-14"));
-    assert_eq!(episode.metadata.creators, vec!["Episode Director"]);
-    assert_eq!(
-      episode.metadata.cast,
-      vec![VideoCastMember {
-        name: "Guest Actor".to_owned(),
-        role: None,
-        image_id: None
-      }]
-    );
-
-    let captured = requests.lock();
-    assert!(captured[0].starts_with("GET /Items/00000000000000000000000000000050?"));
-    assert!(captured[0].contains("userId=00000000000000000000000000000001"));
-    assert!(captured[0]
-      .contains("fields=Overview,Genres,PrimaryImageAspectRatio,People,MediaSources,MediaStreams"));
-    assert!(captured[0].contains("enableImageTypes=Primary,Logo,Backdrop"));
-    assert!(captured[1].starts_with("GET /Items/00000000000000000000000000000051?"));
-    assert!(captured[1].contains("userId=00000000000000000000000000000001"));
-    assert!(captured[1]
-      .contains("fields=Overview,Genres,PrimaryImageAspectRatio,People,MediaSources,MediaStreams"));
-    assert!(captured[1].contains("enableImageTypes=Primary,Logo,Backdrop"));
-    assert!(captured[2].starts_with("GET /Items/00000000000000000000000000000052?"));
-    assert!(captured[3].starts_with("GET /Items/00000000000000000000000000000050?"));
-    assert!(captured[3].contains("fields=MediaStreams"));
-  }
-
-  fn tmdb_test_store_path(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!(
-      "jellypilot-tmdb-cache-{}-{name}.json",
-      std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    path
-  }
-
-  #[tokio::test]
-  async fn playback_audio_context_fills_original_language_from_tmdb() {
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000050","Type":"Movie","ProviderIds":{"Tmdb":"1339713"},"MediaStreams":[{"Index":2,"Type":"Audio","Language":"rus","IsDefault":true},{"Index":6,"Type":"Audio","Language":"eng"}]}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"id":1339713,"original_language":"en"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url.clone());
-    client.set_tmdb_api_key(Some("tmdb-key-1".to_owned()));
-    client.set_tmdb_base_url(server_url);
-    client.set_tmdb_store_path(tmdb_test_store_path("movie"));
-
-    let context = client
-      .library()
-      .playback_audio_context("00000000000000000000000000000050")
-      .await
-      .expect("audio context should load");
-
-    assert_eq!(context.original_language.as_deref(), Some("en"));
-    assert_eq!(context.audio_streams.len(), 2);
-    let captured = requests.lock();
-    assert_eq!(captured.len(), 2);
-    assert!(captured[1].starts_with("GET /3/movie/1339713"));
-    assert!(captured[1].contains("api_key=tmdb-key-1"));
-  }
-
-  #[tokio::test]
-  async fn tmdb_languages_persist_across_clients() {
-    let store_path = tmdb_test_store_path("persist");
-    let (server_url, _) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000050","Type":"Movie","ProviderIds":{"Tmdb":"1339713"},"MediaStreams":[{"Index":1,"Type":"Audio","Language":"eng"}]}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"id":1339713,"original_language":"en"}"#,
-      ),
-    ])
-    .await;
-    let first = JellyfinClient::new();
-    connect_test_client(&first, server_url.clone());
-    first.set_tmdb_api_key(Some("tmdb-key-1".to_owned()));
-    first.set_tmdb_base_url(server_url.clone());
-    first.set_tmdb_store_path(store_path.clone());
-    let context = first
-      .library()
-      .playback_audio_context("00000000000000000000000000000050")
-      .await
-      .expect("audio context should load");
-    assert_eq!(context.original_language.as_deref(), Some("en"));
-
-    // A fresh client (new app session) reuses the persisted answer without any
-    // API key and without contacting TMDb at all.
-    let (second_url, second_requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Id":"00000000000000000000000000000050","Type":"Movie","ProviderIds":{"Tmdb":"1339713"},"MediaStreams":[{"Index":1,"Type":"Audio","Language":"eng"}]}"#,
-    )])
-    .await;
-    let second = JellyfinClient::new();
-    connect_test_client(&second, second_url.clone());
-    second.set_tmdb_base_url(second_url);
-    second.set_tmdb_store_path(store_path);
-    let context = second
-      .library()
-      .playback_audio_context("00000000000000000000000000000050")
-      .await
-      .expect("audio context should load");
-    assert_eq!(context.original_language.as_deref(), Some("en"));
-    let captured = second_requests.lock();
-    assert_eq!(captured.len(), 1);
-    assert!(!captured.iter().any(|request| request.contains("/3/")));
-  }
-
-  #[tokio::test]
-  async fn emby_playback_audio_context_fills_original_language_from_tmdb() {
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000050","Type":"Movie","ProviderIds":{"Tmdb":"1339713"},"MediaStreams":[{"Index":1,"Type":"Audio","Language":"eng"}]}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"id":1339713,"original_language":"en"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, server_url.clone());
-    client.set_tmdb_api_key(Some("tmdb-key-1".to_owned()));
-    client.set_tmdb_base_url(server_url);
-    client.set_tmdb_store_path(tmdb_test_store_path("emby-movie"));
-
-    let context = client
-      .library()
-      .playback_audio_context("00000000000000000000000000000050")
-      .await
-      .expect("audio context should load");
-
-    assert_eq!(context.original_language.as_deref(), Some("en"));
-    assert_eq!(context.audio_streams.len(), 1);
-    let captured = requests.lock();
-    assert_eq!(captured.len(), 2);
-    assert!(captured[0].starts_with("GET /Users/"));
-    assert!(captured[1].starts_with("GET /3/movie/1339713"));
-  }
-
-  #[tokio::test]
-  async fn emby_episode_uses_series_tmdb_id() {
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000051","Type":"Episode","SeriesId":"00000000000000000000000000000052","ProviderIds":{"Tmdb":"999"},"MediaStreams":[{"Index":1,"Type":"Audio","Language":"eng","IsDefault":true},{"Index":4,"Type":"Audio","Language":"kor"}]}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000052","Type":"Series","ProviderIds":{"Tmdb":"279323"}}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"id":279323,"original_language":"ko"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, server_url.clone());
-    client.set_tmdb_api_key(Some("tmdb-key-1".to_owned()));
-    client.set_tmdb_base_url(server_url);
-    client.set_tmdb_store_path(tmdb_test_store_path("emby-episode"));
-
-    let context = client
-      .library()
-      .playback_audio_context("00000000000000000000000000000051")
-      .await
-      .expect("audio context should load");
-
-    assert_eq!(context.original_language.as_deref(), Some("ko"));
-    let captured = requests.lock();
-    assert_eq!(captured.len(), 3);
-    assert!(captured[2].starts_with("GET /3/tv/279323"));
-    assert!(!captured.iter().any(|request| request.contains("/3/tv/999")));
-  }
-
-  #[tokio::test]
-  async fn playback_audio_context_episode_uses_series_tmdb_id() {
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000051","Type":"Episode","SeriesId":"00000000000000000000000000000052","ProviderIds":{"Tmdb":"999"},"MediaStreams":[{"Index":1,"Type":"Audio","Language":"eng","IsDefault":true},{"Index":4,"Type":"Audio","Language":"kor"}]}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000052","Type":"Series","ProviderIds":{"Tmdb":"279323"}}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"id":279323,"original_language":"ko"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url.clone());
-    client.set_tmdb_api_key(Some("tmdb-key-1".to_owned()));
-    client.set_tmdb_base_url(server_url);
-    client.set_tmdb_store_path(tmdb_test_store_path("episode"));
-
-    let context = client
-      .library()
-      .playback_audio_context("00000000000000000000000000000051")
-      .await
-      .expect("audio context should load");
-
-    assert_eq!(context.original_language.as_deref(), Some("ko"));
-    let captured = requests.lock();
-    assert_eq!(captured.len(), 3);
-    assert!(captured[2].starts_with("GET /3/tv/279323"));
-    assert!(!captured.iter().any(|request| request.contains("/3/tv/999")));
-  }
-
-  #[tokio::test]
-  async fn server_supplied_original_language_skips_tmdb_lookup() {
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Id":"00000000000000000000000000000050","Type":"Movie","OriginalLanguage":"ja","ProviderIds":{"Tmdb":"1339713"},"MediaStreams":[{"Index":1,"Type":"Audio","Language":"jpn"}]}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url.clone());
-    client.set_tmdb_api_key(Some("tmdb-key-1".to_owned()));
-    client.set_tmdb_base_url(server_url);
-    client.set_tmdb_store_path(tmdb_test_store_path("server-value"));
-
-    let context = client
-      .library()
-      .playback_audio_context("00000000000000000000000000000050")
-      .await
-      .expect("audio context should load");
-
-    assert_eq!(context.original_language.as_deref(), Some("ja"));
-    assert_eq!(requests.lock().len(), 1);
-  }
-
-  #[tokio::test]
-  async fn missing_tmdb_key_leaves_original_language_absent() {
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Id":"00000000000000000000000000000050","Type":"Movie","ProviderIds":{"Tmdb":"1339713"},"MediaStreams":[{"Index":1,"Type":"Audio","Language":"eng"}]}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-    client.set_tmdb_store_path(tmdb_test_store_path("missing-key"));
-
-    let context = client
-      .library()
-      .playback_audio_context("00000000000000000000000000000050")
-      .await
-      .expect("audio context should load");
-
-    assert_eq!(context.original_language, None);
-    assert_eq!(requests.lock().len(), 1);
-  }
-
-  #[tokio::test]
-  async fn tmdb_failures_are_cached_for_the_session() {
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000050","Type":"Movie","ProviderIds":{"Tmdb":"1339713"},"MediaStreams":[{"Index":1,"Type":"Audio","Language":"eng"}]}"#,
-      ),
-      ("401 Unauthorized", r#"{"status_code":7,"status_message":"Invalid API key."}"#),
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000050","Type":"Movie","ProviderIds":{"Tmdb":"1339713"},"MediaStreams":[{"Index":1,"Type":"Audio","Language":"eng"}]}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url.clone());
-    client.set_tmdb_api_key(Some("bad-key".to_owned()));
-    client.set_tmdb_base_url(server_url);
-    client.set_tmdb_store_path(tmdb_test_store_path("failures"));
-
-    for _ in 0..2 {
-      let context = client
-        .library()
-        .playback_audio_context("00000000000000000000000000000050")
-        .await
-        .expect("audio context should load");
-      assert_eq!(context.original_language, None);
-    }
-
-    let captured = requests.lock();
-    assert_eq!(captured.len(), 3);
-    assert_eq!(
-      captured
+      let reqs = srv.take_requests();
+      assert!(!reqs.iter().any(|r| r.path.contains("Views")));
+      let resume = reqs.iter().find(|r| r.path.ends_with("/Resume")).unwrap();
+      let r_imgs = resume.q_values("enableImageTypes");
+      assert!(["Thumb", "Primary", "Logo"]
         .iter()
-        .filter(|request| request.starts_with("GET /3/movie/"))
-        .count(),
-      1
-    );
-  }
-
-  #[tokio::test]
-  async fn item_detail_rejects_unsupported_item_kinds() {
-    let (server_url, _) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Id":"00000000000000000000000000000053","Name":"A Show","Type":"Series"}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let err = client
-      .library()
-      .item_detail("00000000000000000000000000000053".to_string())
-      .await
-      .expect_err("unsupported item kind should return a clear command error");
-
-    assert_eq!(
-      err.to_string(),
-      "HTTP error: Only Movie and Episode details are supported by the Library Browser"
-    );
-  }
-
-  #[tokio::test]
-  async fn tmdb_key_change_clears_cached_failures() {
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000050","Type":"Movie","ProviderIds":{"Tmdb":"1339713"},"MediaStreams":[{"Index":1,"Type":"Audio","Language":"eng"}]}"#,
-      ),
-      ("401 Unauthorized", r#"{"status_code":7,"status_message":"Invalid API key."}"#),
-      (
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000050","Type":"Movie","ProviderIds":{"Tmdb":"1339713"},"MediaStreams":[{"Index":1,"Type":"Audio","Language":"eng"}]}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"id":1339713,"original_language":"en"}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url.clone());
-    client.set_tmdb_api_key(Some("bad-key".to_owned()));
-    client.set_tmdb_base_url(server_url);
-    client.set_tmdb_store_path(tmdb_test_store_path("key-change"));
-
-    let first = client
-      .library()
-      .playback_audio_context("00000000000000000000000000000050")
-      .await
-      .expect("audio context should load");
-    assert_eq!(first.original_language, None);
-
-    client.set_tmdb_api_key(Some("good-key".to_owned()));
-    let second = client
-      .library()
-      .playback_audio_context("00000000000000000000000000000050")
-      .await
-      .expect("audio context should load");
-    assert_eq!(second.original_language.as_deref(), Some("en"));
-    assert_eq!(requests.lock().len(), 4);
-  }
-
-  #[tokio::test]
-  async fn next_episode_item_preserves_provider_episode_identity_and_resume_without_fallback() {
-    for emby in [false, true] {
-      for empty in [false, true] {
-        let response = if empty {
-          r#"{"Items":[],"TotalRecordCount":0}"#
-        } else {
-          r#"{"Items":[{"Id":"00000000000000000000000000000062","Name":"Actual Next Episode","Type":"Episode","SeriesId":"00000000000000000000000000000060","SeriesName":"The Show","ParentIndexNumber":2,"IndexNumber":7,"RunTimeTicks":18000000000,"UserData":{"Key":"fixture-item","PlaybackPositionTicks":300000000,"Played":false}}],"TotalRecordCount":1}"#
-        };
-        let (server_url, requests) =
-          serve_route_responses_with_requests(vec![("GET /Shows/NextUp?", "200 OK", response)])
-            .await;
-        let client = JellyfinClient::new();
-        if emby {
-          connect_test_client_as_emby(&client, server_url);
-        } else {
-          connect_test_client(&client, server_url);
-        }
-        let target = client
-          .library()
-          .next_episode_item("00000000000000000000000000000060".to_owned())
-          .await
-          .expect("Next Up query");
-        if empty {
-          assert!(
-            target.is_none(),
-            "an empty native Next Up must not become a first episode"
-          );
-        } else {
-          let target = target.expect("server episode");
-          assert_eq!(
-            (
-              target.id.as_str(),
-              target.season_number,
-              target.episode_number
-            ),
-            ("00000000000000000000000000000062", Some(2), Some(7))
-          );
-          assert_eq!(
-            (target.resume_position_seconds, target.runtime_seconds),
-            (Some(30.0), Some(1800.0))
-          );
-        }
-        let requests = requests.lock();
-        assert_eq!(
-          requests.len(),
-          1,
-          "card enrichment must not fetch show, seasons, or a fallback episode"
-        );
-        let request = requests[0].to_lowercase();
-        assert!(request.contains("seriesid=00000000000000000000000000000060"));
-        assert!(request.contains("enableresumable=true"));
-        assert!(request.contains("enablerewatching=false"));
-      }
-    }
-  }
-
-  #[tokio::test]
-  async fn show_detail_loads_show_seasons_and_next_playable_episode() {
-    let series_id = "00000000000000000000000000000060";
-    let season_id = "00000000000000000000000000000061";
-    let next_episode_id = "00000000000000000000000000000062";
-    let (server_url, requests) = serve_route_responses_with_requests(vec![
-      (
-        "GET /Items/00000000000000000000000000000060?",
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000060","Name":"Example Show","Type":"Series","Overview":"A show overview.","ProductionYear":2023,"Genres":["Drama"],"CommunityRating":8.2,"OfficialRating":"TV-MA","People":[{"Name":"Show Creator","Type":"Creator"},{"Name":"Pilot Director","Type":"Director"},{"Name":"Series Actor","Type":"Actor"}],"ImageTags":{"Primary":"poster-show","Logo":"logo-show"},"UserData":{"Key":"fixture-item","IsFavorite":true,"Played":false}}"#,
-      ),
-      (
-        "GET /Shows/00000000000000000000000000000060/Seasons?",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000061","Name":"Season 1","Type":"Season","IndexNumber":1,"ImageTags":{"Primary":"poster-season"},"UserData":{"Key":"fixture-item","IsFavorite":false,"Played":false}}],"TotalRecordCount":1}"#,
-      ),
-      (
-        "GET /Shows/NextUp?",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000062","Name":"Next Episode","Type":"Episode","ProductionYear":2023,"UserData":{"Key":"fixture-item","PlaybackPositionTicks":300000000,"Played":false}}],"TotalRecordCount":1}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url.clone());
-
-    let detail = client
-      .library()
-      .show_detail(series_id.to_string())
-      .await
-      .expect("show detail should load series metadata, seasons, and next episode");
-
-    assert_eq!(detail.id, series_id);
-    assert_eq!(detail.name, "Example Show");
-    assert_eq!(detail.overview.as_deref(), Some("A show overview."));
-    assert_eq!(detail.genres, vec!["Drama"]);
-    assert!(detail.favorite);
-    assert!(detail.can_play);
-    assert_eq!(detail.metadata.community_rating, Some(8.2));
-    assert_eq!(detail.metadata.official_rating.as_deref(), Some("TV-MA"));
-    assert_eq!(
-      detail.metadata.creators,
-      vec!["Show Creator", "Pilot Director"]
-    );
-    assert_eq!(
-      detail.metadata.cast,
-      vec![VideoCastMember {
-        name: "Series Actor".to_owned(),
-        role: None,
-        image_id: None
-      }]
-    );
-    assert_eq!(detail.seasons.len(), 1);
-    assert_eq!(detail.seasons[0].id, season_id);
-    assert_eq!(detail.seasons[0].season_number, Some(1));
-    assert_eq!(
-      detail
-        .next_episode
-        .as_ref()
-        .map(|episode| episode.id.as_str()),
-      Some(next_episode_id)
-    );
-    let expected_artwork = format!("{server_url}/Items/{series_id}/Images/Primary?tag=poster-show");
-    assert_image_ref_url(detail.artwork_image_id.as_ref(), &expected_artwork);
-    let expected_logo = format!("{server_url}/Items/{series_id}/Images/Logo?tag=logo-show");
-    assert_image_ref_url(detail.logo_image_id.as_ref(), &expected_logo);
-
-    let captured = requests.lock();
-    let item_request = captured
-      .iter()
-      .find(|request| request.starts_with("GET /Items/00000000000000000000000000000060?"))
-      .expect("show item request should be captured");
-    assert!(item_request.contains("userId=00000000000000000000000000000001"));
-    assert!(item_request.contains("enableImageTypes=Primary,Logo,Backdrop"));
-    let seasons_request = captured
-      .iter()
-      .find(|request| request.starts_with("GET /Shows/00000000000000000000000000000060/Seasons?"))
-      .expect("show seasons request should be captured");
-    assert!(seasons_request.contains("enableUserData=true"));
-    assert!(seasons_request.contains("isMissing=false"));
-    let next_up_request = captured
-      .iter()
-      .find(|request| request.starts_with("GET /Shows/NextUp?"))
-      .expect("show next-up request should be captured");
-    assert!(next_up_request.contains("seriesId=00000000000000000000000000000060"));
-    assert!(next_up_request.contains("limit=1"));
-    assert!(next_up_request.contains("enableResumable=true"));
-    assert!(next_up_request.contains("enableRewatching=false"));
-  }
-
-  #[tokio::test]
-  async fn show_detail_fetches_item_seasons_and_next_up_concurrently() {
-    let series_id = "00000000000000000000000000000063";
-    let (server_url, requests) = serve_barrier_route_responses_with_requests(vec![
-      (
-        "GET /Items/00000000000000000000000000000063?",
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000063","Name":"Concurrent Show","Type":"Series","UserData":{"Key":"fixture-item","IsFavorite":false,"Played":false}}"#,
-      ),
-      (
-        "GET /Shows/00000000000000000000000000000063/Seasons?",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000064","Name":"Season 1","Type":"Season","IndexNumber":1}],"TotalRecordCount":1}"#,
-      ),
-      (
-        "GET /Shows/NextUp?",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000065","Name":"Next Episode","Type":"Episode"}],"TotalRecordCount":1}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let detail = tokio::time::timeout(
-      std::time::Duration::from_secs(2),
-      client.library().show_detail(series_id.to_string()),
-    )
-    .await
-    .expect("concurrent show detail should not deadlock waiting for withheld responses")
-    .expect("concurrent show detail should load once all three requests arrive");
-
-    assert_eq!(detail.id, series_id);
-    assert_eq!(detail.seasons.len(), 1);
-    assert_eq!(
-      detail
-        .next_episode
-        .as_ref()
-        .map(|episode| episode.id.as_str()),
-      Some("00000000000000000000000000000065")
-    );
-
-    let captured = requests.lock();
-    assert_eq!(captured.len(), 3);
-    assert!(captured
-      .iter()
-      .any(|request| request.starts_with("GET /Items/00000000000000000000000000000063?")));
-    assert!(captured.iter().any(|request| {
-      request.starts_with("GET /Shows/00000000000000000000000000000063/Seasons?")
-    }));
-    assert!(captured
-      .iter()
-      .any(|request| request.starts_with("GET /Shows/NextUp?")));
-  }
-
-  #[tokio::test]
-  async fn season_episodes_loads_exact_season_episode_cards() {
-    let series_id = "00000000000000000000000000000070";
-    let season_id = "00000000000000000000000000000071";
-    let episode_id = "00000000000000000000000000000072";
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Items":[{"Id":"00000000000000000000000000000072","Name":"Exact Episode","Type":"Episode","Overview":"Episode synopsis.","RunTimeTicks":18000000000,"ImageTags":{"Primary":"poster-episode"},"UserData":{"Key":"fixture-item","IsFavorite":false,"Played":false}}],"TotalRecordCount":1}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url.clone());
-
-    let page = client
-      .library()
-      .season_episodes(VideoSeasonEpisodesRequest {
-        series_id: series_id.to_string(),
-        season_id: Some(season_id.to_string()),
-        season_number: Some(1),
-      })
-      .await
-      .expect("season episodes should load exact season listing");
-
-    assert_eq!(page.series_id, series_id);
-    assert_eq!(page.season_id.as_deref(), Some(season_id));
-    assert_eq!(page.season_number, Some(1));
-    assert_eq!(page.episodes.len(), 1);
-    assert_eq!(page.episodes[0].id, episode_id);
-    assert_eq!(page.episodes[0].name, "Exact Episode");
-    assert_eq!(page.episodes[0].runtime_seconds, Some(1800.0));
-    assert_eq!(
-      page.episodes[0].overview.as_deref(),
-      Some("Episode synopsis.")
-    );
-    let expected_artwork =
-      format!("{server_url}/Items/{episode_id}/Images/Primary?tag=poster-episode");
-    assert_image_ref_url(
-      page.episodes[0].artwork_image_id.as_ref(),
-      &expected_artwork,
-    );
-
-    let captured = requests.lock();
-    assert!(captured[0].starts_with("GET /Shows/00000000000000000000000000000070/Episodes?"));
-    assert!(captured[0].contains("season=1"));
-    assert!(captured[0].contains("seasonId=00000000000000000000000000000071"));
-    assert!(captured[0].contains("enableUserData=true"));
-    assert!(captured[0].contains("sortBy=ParentIndexNumber%2CIndexNumber"));
-  }
-
-  #[tokio::test]
-  async fn season_episode_page_clamps_limit_and_reports_remaining_jellyfin_results() {
-    let series_id = "00000000000000000000000000000073";
-    let season_id = "00000000000000000000000000000074";
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Items":[{"Id":"00000000000000000000000000000075","Name":"Episode 21","Type":"Episode"}],"TotalRecordCount":25,"StartIndex":20}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let page = client
-      .library()
-      .season_episodes_page(VideoSeasonEpisodesPageRequest {
-        series_id: series_id.to_string(),
-        season_id: Some(season_id.to_string()),
-        season_number: Some(2),
-        start_index: 20,
-        limit: 500,
-      })
-      .await
-      .expect("bounded Jellyfin season page should load");
-
-    assert_eq!(page.start_index, 20);
-    assert_eq!(page.limit, MAX_SEASON_EPISODE_PAGE_SIZE);
-    assert_eq!(page.total_record_count, 25);
-    assert_eq!(page.next_start_index, 21);
-    assert!(page.has_more);
-    let captured = requests.lock();
-    assert!(captured[0].contains("startIndex=20"));
-    assert!(captured[0].contains("limit=100"));
-  }
-
-  #[test]
-  fn empty_season_episode_page_never_advertises_forward_progress() {
-    assert!(!season_episode_page_has_more(Some(60), 30, 0, 30));
-    assert!(!season_episode_page_has_more(None, 30, 0, 30));
-  }
-
-  #[test]
-  fn non_empty_season_episode_page_uses_reported_total_or_full_page_fallback() {
-    assert!(season_episode_page_has_more(Some(60), 31, 1, 30));
-    assert!(season_episode_page_has_more(None, 60, 30, 30));
-    assert!(!season_episode_page_has_more(Some(31), 31, 1, 30));
-  }
-
-  #[tokio::test]
-  async fn update_user_data_maps_library_actions_to_jellyfin_userdata_endpoints() {
-    let item_id = "00000000000000000000000000000080";
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Key":"fixture-item","IsFavorite":true,"Played":false}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"Key":"fixture-item","IsFavorite":false,"Played":false}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"Key":"fixture-item","IsFavorite":false,"Played":true}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"Key":"fixture-item","IsFavorite":false,"Played":false}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let favorite = client
-      .library()
-      .update_user_data(VideoUserDataUpdateRequest {
-        item_id: item_id.to_string(),
-        action: VideoUserDataAction::Favorite,
-      })
-      .await
-      .expect("favorite should update user data");
-    let unfavorite = client
-      .library()
-      .update_user_data(VideoUserDataUpdateRequest {
-        item_id: item_id.to_string(),
-        action: VideoUserDataAction::Unfavorite,
-      })
-      .await
-      .expect("unfavorite should update user data");
-    let played = client
-      .library()
-      .update_user_data(VideoUserDataUpdateRequest {
-        item_id: item_id.to_string(),
-        action: VideoUserDataAction::MarkPlayed,
-      })
-      .await
-      .expect("mark played should update user data");
-    let unplayed = client
-      .library()
-      .update_user_data(VideoUserDataUpdateRequest {
-        item_id: item_id.to_string(),
-        action: VideoUserDataAction::MarkUnplayed,
-      })
-      .await
-      .expect("mark unplayed should update user data");
-
-    assert!(favorite.favorite);
-    assert!(!unfavorite.favorite);
-    assert!(played.played);
-    assert!(!unplayed.played);
-
-    let captured = requests.lock();
-    assert!(captured[0].starts_with("POST /UserFavoriteItems/00000000000000000000000000000080?"));
-    assert!(captured[1].starts_with("DELETE /UserFavoriteItems/00000000000000000000000000000080?"));
-    assert!(captured[2].starts_with("POST /UserPlayedItems/00000000000000000000000000000080?"));
-    assert!(captured[3].starts_with("DELETE /UserPlayedItems/00000000000000000000000000000080?"));
-  }
-
-  #[tokio::test]
-  async fn emby_video_home_and_shortcuts_load_shared_browser_rows() {
-    let movie_library_id = "00000000000000000000000000000220";
-    let shows_library_id = "00000000000000000000000000000221";
-    let movie_id = "00000000000000000000000000000210";
-    let episode_id = "00000000000000000000000000000211";
-    let resume_episode_id = "00000000000000000000000000000213";
-    let (server_url, requests) = serve_route_responses_with_requests(vec![
-      (
-        "/Users/00000000000000000000000000000001/Items/Resume",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000210","Name":"Emby Resume Movie","Type":"Movie","ImageTags":{"Thumb":"thumb-emby","Primary":"poster-emby"},"UserData":{"PlaybackPositionTicks":1500000000,"PlayedPercentage":20.0,"IsFavorite":true,"Played":false}},{"Id":"00000000000000000000000000000213","Name":"Emby Resume Episode","Type":"Episode","ImageTags":{"Primary":"episode-primary-emby"},"UserData":{"PlaybackPositionTicks":600000000,"PlayedPercentage":10.0,"IsFavorite":false,"Played":false}}],"TotalRecordCount":2}"#,
-      ),
-      (
-        "/Shows/NextUp",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000211","Name":"Emby Next Episode","Type":"Episode","SeriesId":"00000000000000000000000000000212","SeriesName":"Emby Show","ParentIndexNumber":1,"IndexNumber":2,"ImageTags":{"Primary":"next-primary"},"UserData":{"Played":false}}],"TotalRecordCount":1}"#,
-      ),
-      (
-        "/Users/00000000000000000000000000000001/Views",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000220","Name":"Emby Movies","Type":"CollectionFolder","CollectionType":"movies","RecursiveItemCount":4,"ImageTags":{"Primary":"movies-primary"}},{"Id":"00000000000000000000000000000221","Name":"Emby Shows","Type":"CollectionFolder","CollectionType":"tvshows","RecursiveItemCount":7},{"Id":"00000000000000000000000000000222","Name":"Music","Type":"CollectionFolder","CollectionType":"music"}],"TotalRecordCount":3}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    let emby_base = format!("{server_url}/emby");
-    connect_test_client_as_emby(&client, emby_base.clone());
-
-    let home = client
-      .library()
-      .video_home()
-      .await
-      .expect("Emby video home should load through shared DTOs");
-    let shortcuts = client
-      .library()
-      .library_shortcuts()
-      .await
-      .expect("Emby library shortcuts should load from user views");
-
-    assert_eq!(home.continue_watching[0].id, movie_id);
-    assert_eq!(home.continue_watching[0].name, "Emby Resume Movie");
-    assert_eq!(
-      home.continue_watching[0].resume_position_seconds,
-      Some(150.0)
-    );
-    assert_image_ref_url(
-      home.continue_watching[0].artwork_image_id.as_ref(),
-      &format!("{emby_base}/Items/{movie_id}/Images/Primary?tag=poster-emby"),
-    );
-    assert_image_ref_url(
-      home.continue_watching[1].artwork_image_id.as_ref(),
-      &format!("{emby_base}/Items/{resume_episode_id}/Images/Primary?tag=episode-primary-emby"),
-    );
-    assert_eq!(home.next_up[0].id, episode_id);
-    assert_eq!(
-      shortcuts
+        .all(|k| r_imgs.iter().any(|t| t == k)));
+      let next_up = reqs.iter().find(|r| r.path == "/Shows/NextUp").unwrap();
+      assert!(next_up
+        .q_values("enableImageTypes")
         .iter()
-        .map(|library| (library.id.as_str(), library.collection_type.as_str()))
-        .collect::<Vec<_>>(),
-      vec![(movie_library_id, "movies"), (shows_library_id, "tvshows")]
-    );
+        .any(|t| t == "Logo"));
 
-    let captured = requests.lock();
-    let resume_request = captured
-      .iter()
-      .find(|request| {
-        request.starts_with("GET /emby/Users/00000000000000000000000000000001/Items/Resume?")
-      })
-      .expect("Emby resume request should be captured");
-    assert!(resume_request.contains("EnableImageTypes=Thumb%2CPrimary%2CBackdrop%2CLogo"));
-    let next_up_request = captured
-      .iter()
-      .find(|request| request.starts_with("GET /emby/Shows/NextUp?"))
-      .expect("Emby next-up request should be captured");
-    assert!(next_up_request.contains("EnableImageTypes=Primary%2CThumb%2CBackdrop%2CLogo"));
-  }
+      let shortcuts = lib.library_shortcuts().await.unwrap();
+      assert!(strs(&shortcuts, |s| &s.id) == [MOVIES_LIB_ID, SHOWS_LIB_ID]);
+      assert!(strs(&shortcuts, |s| &s.collection_type) == ["movies", "tvshows"]);
+      let _ = srv.take_requests();
 
-  #[tokio::test]
-  async fn emby_library_latest_uses_grouped_parent_scoped_request() {
-    let library_id = "library-1";
-    let (server_url, requests) = serve_responses_with_requests(vec![("200 OK", "[]")]).await;
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, server_url);
-
-    let items = client
-      .library()
-      .library_latest(library_id.to_string())
-      .await
-      .expect("Emby library latest should load");
-
-    assert!(items.is_empty());
-    let captured = requests.lock();
-    let request = &captured[0];
-    assert!(request.contains("/Items/Latest?"));
-    assert!(request.contains(&format!("ParentId={library_id}")));
-    assert!(request.contains("Limit=16"));
-    assert!(request.contains("GroupItems=true"));
-    assert!(request.contains("ImageTypeLimit=1"));
-    assert!(request.contains("EnableImageTypes=Primary%2CBackdrop%2CThumb%2CLogo"));
-    assert!(!request.contains("IncludeItemTypes"));
-  }
-
-  #[tokio::test]
-  async fn emby_browse_and_search_video_map_to_shared_library_pages() {
-    let movie_library_id = "00000000000000000000000000000220";
-    let movie_id = "00000000000000000000000000000230";
-    let show_id = "00000000000000000000000000000231";
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000230","Name":"Emby Paged Movie","Type":"Movie","ProductionYear":2026,"RunTimeTicks":54000000000,"ImageTags":{"Primary":"movie-primary"},"UserData":{"IsFavorite":true,"Played":false}}],"TotalRecordCount":24}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000231","Name":"Emby Search Show","Type":"Series"},{"Id":"00000000000000000000000000000230","Name":"Emby Search Movie","Type":"Movie","UserData":{"Played":false}}],"TotalRecordCount":2}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, server_url.clone());
-
-    let movies = client
-      .library()
-      .browse_video(VideoLibraryPageRequest {
-        library_id: movie_library_id.to_string(),
-        collection_type: VideoLibraryKind::Movies,
-        start_index: 20,
-        limit: 2,
-        sort: VideoLibrarySort::ReleaseDate,
-        sort_direction: VideoLibrarySortDirection::Ascending,
-        played_filter: VideoLibraryPlayedFilter::Unplayed,
-        favorites_only: true,
-        filters: VideoLibraryFilters::default(),
-      })
-      .await
-      .expect("Emby movies browse should map item pages");
-    let search = client
-      .library()
-      .search_video(VideoSearchRequest {
-        query: " emby show ".to_string(),
-        start_index: 0,
-        limit: 10,
-      })
-      .await
-      .expect("Emby video search should map item pages");
-
-    assert_eq!(movies.items[0].id, movie_id);
-    assert_eq!(movies.items[0].runtime_seconds, Some(5400.0));
-    assert!(movies.items[0].favorite);
-    assert!(movies.has_more);
-    assert_eq!(
-      search
-        .items
-        .iter()
-        .map(|item| (item.id.as_str(), item.item_type.as_str()))
-        .collect::<Vec<_>>(),
-      vec![(show_id, "Series"), (movie_id, "Movie")]
-    );
-
-    let captured = requests.lock();
-    assert!(captured[0].starts_with("GET /Users/00000000000000000000000000000001/Items?"));
-    assert_chrome_jellypilot_user_agent(&captured[0]);
-    assert!(captured[0].contains("ParentId=00000000000000000000000000000220"));
-    assert!(captured[0].contains("IncludeItemTypes=Movie"));
-    assert!(captured[0].contains("MediaTypes=Video"));
-    assert!(captured[0].contains("SortBy=PremiereDate"));
-    assert!(captured[0].contains("SortOrder=Ascending"));
-    assert!(captured[0].contains("IsPlayed=false"));
-    assert!(captured[0].contains("IsFavorite=true"));
-    assert!(captured[1].contains("SearchTerm=emby+show"));
-    assert!(captured[1].contains("IncludeItemTypes=Movie%2CSeries%2CEpisode"));
-  }
-
-  #[tokio::test]
-  async fn emby_favorites_and_item_batches_use_the_current_user_root() {
-    let existing_id = "00000000000000000000000000000230";
-    let missing_id = "00000000000000000000000000000231";
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      (
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000230","Name":"Emby Favorite","Type":"Movie","UserData":{"IsFavorite":true}}],"TotalRecordCount":3}"#,
-      ),
-      (
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000230","Name":"Emby Existing","Type":"Movie"}],"TotalRecordCount":1}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, server_url);
-
-    let favorites = client
-      .library()
-      .favorites(FavoritesPageRequest {
-        start_index: 1,
-        limit: 1,
-      })
-      .await
-      .expect("Emby favorites should load");
-    let items = client
-      .library()
-      .video_items_by_ids(vec![existing_id.to_owned(), missing_id.to_owned()])
-      .await
-      .expect("Emby item batch should return its existing subset");
-
-    assert_eq!(favorites.total_record_count, 3);
-    assert!(favorites.has_more);
-    assert_eq!(favorites.items[0].id, existing_id);
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].id, existing_id);
-
-    let captured = requests.lock();
-    let favorites_request = &captured[0];
-    assert!(favorites_request.starts_with("GET /Users/00000000000000000000000000000001/Items?"));
-    assert!(favorites_request.contains("StartIndex=1"));
-    assert!(favorites_request.contains("Limit=1"));
-    assert!(favorites_request.contains("Recursive=true"));
-    assert!(favorites_request.contains("IncludeItemTypes=Movie%2CSeries%2CEpisode"));
-    assert!(favorites_request.contains("IsFavorite=true"));
-    assert!(favorites_request.contains("SortBy=SortName"));
-    assert!(favorites_request.contains("SortOrder=Ascending"));
-    assert!(!favorites_request.contains("ParentId="));
-
-    let batch_request = &captured[1];
-    assert!(batch_request.starts_with("GET /Users/00000000000000000000000000000001/Items?"));
-    assert!(batch_request.contains("Limit=2"));
-    assert!(batch_request.contains(&format!("Ids={existing_id}%2C{missing_id}")));
-    assert!(batch_request.contains("IncludeItemTypes=Movie%2CSeries%2CEpisode"));
-    assert!(!batch_request.contains("ParentId="));
-  }
-
-  #[tokio::test]
-  async fn provider_details_preserve_cast_order_roles_and_only_real_portraits() {
-    for provider in [MediaServerProvider::Jellyfin, MediaServerProvider::Emby] {
-      let body = serde_json::json!({
-        "Id": "00000000000000000000000000000050",
-        "Name": "Movie",
-        "Type": "Movie",
-        "People": [
-          { "Name": " First ", "Role": " Lead ", "Type": "Actor",
-            "Id": "ABCDEF00-0000-0000-0000-000000000001", "PrimaryImageTag": "portrait" },
-          { "Name": "No ID", "Role": " ", "Type": "Actor", "PrimaryImageTag": "orphan" },
-          { "Name": "No image", "Type": "Actor", "Id": "00000000000000000000000000000002" },
-          { "Name": "First", "Role": "Lead", "Type": "Actor" },
-          { "Name": "First", "Role": "Other character", "Type": "Actor" },
-          { "Name": "Empty tag", "Type": "Actor",
-            "Id": "00000000000000000000000000000003", "PrimaryImageTag": " " },
-          { "Name": " ", "Type": "Actor" },
-          { "Role": "Unnamed", "Type": "Actor" },
-          { "Name": "Director", "Type": "Director" }
-        ]
-      })
-      .to_string();
-      let (server_url, _) =
-        serve_owned_responses_with_requests(vec![("200 OK".to_owned(), body)]).await;
-      let client = JellyfinClient::new();
-      match provider {
-        MediaServerProvider::Jellyfin => connect_test_client(&client, server_url.clone()),
-        MediaServerProvider::Emby => connect_test_client_as_emby(&client, server_url.clone()),
-      }
-      let detail = client
-        .library()
-        .item_detail("00000000000000000000000000000050".to_owned())
-        .await
-        .expect("provider detail should load");
-      let cast = detail.metadata.cast;
-      assert_eq!(
-        cast
-          .iter()
-          .map(|member| (member.name.as_str(), member.role.as_deref()))
-          .collect::<Vec<_>>(),
-        vec![
-          ("First", Some("Lead")),
-          ("No ID", None),
-          ("No image", None),
-          ("First", Some("Other character")),
-          ("Empty tag", None),
-        ],
-        "{provider:?}",
-      );
-      let person_id = match provider {
-        MediaServerProvider::Jellyfin => "abcdef00000000000000000000000001",
-        MediaServerProvider::Emby => "ABCDEF00-0000-0000-0000-000000000001",
-      };
-      assert_image_ref_url(
-        cast[0].image_id.as_ref(),
-        &format!("{server_url}/Items/{person_id}/Images/Primary?tag=portrait"),
+      let latest = lib.library_latest(MOVIES_LIB_ID.into()).await.unwrap();
+      assert!(strs(&latest, |i| &i.item_type) == ["Series", "Episode", "Movie"]);
+      assert!(latest[0].production_year == Some(2018) && latest[0].end_year == Some(2024));
+      assert!(latest[0].series_continuing && latest[0].unplayed_item_count == Some(7));
+      assert_eq!(latest[1].index_number_end, Some(2));
+      assert!(
+        srv.img_tail(&latest[1].season_poster_image_id, SEASON_ID) == "Primary?tag=season-primary"
       );
       assert!(
-        cast[1..].iter().all(|member| member.image_id.is_none()),
-        "{provider:?}"
+        srv.img_tail(&latest[1].series_poster_image_id, SERIES_ID) == "Primary?tag=series-primary"
       );
+      let req = &srv.take_requests()[0];
+      assert!(req.path.ends_with("/Items/Latest"));
+      let spec = format!("parentId={MOVIES_LIB_ID}&limit=16&groupItems=true&!includeItemTypes");
+      req.assert_params(&spec);
     }
   }
 
   #[tokio::test]
-  async fn emby_details_show_and_episodes_tolerate_missing_optional_fields() {
-    let movie_id = "00000000000000000000000000000250";
-    let series_id = "00000000000000000000000000000260";
-    let season_id = "00000000000000000000000000000261";
-    let episode_id = "00000000000000000000000000000262";
-    let (server_url, requests) = serve_route_responses_with_requests(vec![
-      (
-        "Fields=MediaStreams",
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000250","Type":"Movie","MediaStreams":[{"Index":1,"Type":"Audio","Language":"eng","Codec":"aac","IsDefault":true},{"Index":2,"Type":"Subtitle","Codec":"srt","IsExternal":true}]}"#,
-      ),
-      (
-        "GET /Users/00000000000000000000000000000001/Items/00000000000000000000000000000250?",
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000250","Name":"Emby Detail Movie","Type":"Movie","RunTimeTicks":72000000000,"CommunityRating":7.5,"OfficialRating":"R","People":[{"Name":"Emby Director","Type":"Director"},{"Name":"Emby Actor","Type":"Actor"}],"UserData":{"PlaybackPositionTicks":600000000,"Played":false},"MediaStreams":[{"Index":1,"Type":"Audio","Language":"eng","Codec":"aac","IsDefault":true},{"Index":2,"Type":"Subtitle","Codec":"srt","IsExternal":true}]}"#,
-      ),
-      (
-        "GET /Users/00000000000000000000000000000001/Items/00000000000000000000000000000260?",
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000260","Name":"Emby Show","Type":"Series","People":[{"Name":"Emby Show Creator","Type":"Director"}],"ImageTags":{"Primary":"show-primary","Logo":"show-logo"},"UserData":{"IsFavorite":true}}"#,
-      ),
-      (
-        "GET /Shows/00000000000000000000000000000260/Seasons?",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000261","Name":"Season 1","Type":"Season","IndexNumber":1}],"TotalRecordCount":1}"#,
-      ),
-      (
-        "GET /Shows/NextUp?",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000262","Name":"Next Emby Episode","Type":"Episode","UserData":{"PlaybackPositionTicks":300000000,"Played":false}}],"TotalRecordCount":1}"#,
-      ),
-      (
-        "GET /Shows/00000000000000000000000000000260/Episodes?",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000262","Name":"Episode One","Type":"Episode","Overview":"Emby episode synopsis.","RunTimeTicks":18000000000,"ParentIndexNumber":1,"IndexNumber":1}],"TotalRecordCount":1}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, server_url.clone());
+  async fn browse_search_favorites_item_batches_and_similar_work_for_both_providers() {
+    for provider in BOTH {
+      let (srv, c) = FakeMediaServer::connected(provider).await;
+      let lib = c.library();
 
-    let movie = client
-      .library()
-      .item_detail(movie_id.to_string())
-      .await
-      .expect("Emby movie detail should map playable metadata");
-    let streams = client
-      .library()
-      .item_streams(movie_id.to_string())
-      .await
-      .expect("Emby stream details should load independently");
-    let show = client
-      .library()
-      .show_detail(series_id.to_string())
-      .await
-      .expect("Emby show detail should map seasons and next episode");
-    let episodes = client
-      .library()
-      .season_episodes(VideoSeasonEpisodesRequest {
-        series_id: series_id.to_string(),
-        season_id: Some(season_id.to_string()),
-        season_number: Some(1),
-      })
-      .await
-      .expect("Emby season episodes should map episode rows");
+      let mut mreq = browse_req(MOVIES_LIB_ID, VideoLibraryKind::Movies, 20, 2);
+      mreq.sort = VideoLibrarySort::ReleaseDate;
+      mreq.sort_direction = VideoLibrarySortDirection::Descending;
+      mreq.played_filter = VideoLibraryPlayedFilter::Played;
+      mreq.favorites_only = true;
+      let movies = lib.browse_video(mreq).await.unwrap();
+      assert!(movies.start_index == 20 && movies.limit == 2 && movies.total_record_count == 24);
+      assert!(movies.has_more && movies.items[0].runtime_seconds == Some(5400.0));
 
-    assert_eq!(movie.name, "Emby Detail Movie");
-    assert_eq!(movie.resume_position_seconds, Some(60.0));
-    assert!(movie.can_resume);
-    assert_eq!(streams.audio_streams[0].label, "eng · aac");
-    assert_eq!(streams.subtitle_streams[0].label, "srt");
-    assert_eq!(show.id, series_id);
-    assert!(show.favorite);
-    assert_image_ref_url(
-      show.logo_image_id.as_ref(),
-      &format!("{server_url}/Items/{series_id}/Images/Logo?tag=show-logo"),
-    );
-    assert!(show.can_play);
-    assert_eq!(show.seasons[0].id, season_id);
-    assert_eq!(
-      show.next_episode.as_ref().map(|item| item.id.as_str()),
-      Some(episode_id)
-    );
-    assert_eq!(episodes.episodes[0].id, episode_id);
-    assert_eq!(episodes.episodes[0].season_number, Some(1));
-    assert_eq!(episodes.episodes[0].episode_number, Some(1));
-    assert_eq!(movie.metadata.community_rating, Some(7.5));
-    assert_eq!(movie.metadata.official_rating.as_deref(), Some("R"));
-    assert_eq!(movie.metadata.creators, vec!["Emby Director"]);
-    assert_eq!(
-      movie.metadata.cast,
-      vec![VideoCastMember {
-        name: "Emby Actor".to_owned(),
-        role: None,
-        image_id: None
-      }]
-    );
-    assert_eq!(show.metadata.creators, vec!["Emby Show Creator"]);
-    assert_eq!(
-      episodes.episodes[0].overview.as_deref(),
-      Some("Emby episode synopsis.")
-    );
+      let mut sreq = browse_req(SHOWS_LIB_ID, VideoLibraryKind::TvShows, -4, 500);
+      sreq.sort = VideoLibrarySort::RecentlyAdded;
+      let shows = lib.browse_video(sreq).await.unwrap();
+      assert!(shows.start_index == 0 && shows.limit == 100 && !shows.has_more);
+      assert_eq!(shows.items[0].item_type, "Series");
+      let blank = browse_req("  ", VideoLibraryKind::Movies, 0, 24);
+      assert!(lib.browse_video(blank).await.is_err());
+      let reqs = srv.take_requests();
+      reqs[0].assert_params("sortBy=PremiereDate&isPlayed=true&isFavorite=true&mediaTypes=Video");
+      reqs[1].assert_params("startIndex=0&limit=100&!mediaTypes");
 
-    let captured = requests.lock();
-    let movie_request = captured
-      .iter()
-      .find(|request| {
-        request.starts_with(
-          "GET /Users/00000000000000000000000000000001/Items/00000000000000000000000000000250?",
-        ) && request.contains("MediaSources")
-      })
-      .expect("Emby movie detail request should be captured");
-    assert!(movie_request.contains(
-      "Fields=Overview%2CGenres%2CPrimaryImageAspectRatio%2CPeople%2CMediaSources%2CMediaStreams"
-    ));
-    assert!(movie_request.contains("EnableImageTypes=Primary%2CLogo%2CBackdrop"));
-    assert!(captured
-      .iter()
-      .any(|request| request.contains("Fields=MediaStreams")));
-    assert!(captured.iter().any(|request| {
-      request.starts_with(
-        "GET /Users/00000000000000000000000000000001/Items/00000000000000000000000000000260?",
-      )
-    }));
-    let seasons_request = captured
-      .iter()
-      .find(|request| request.starts_with("GET /Shows/00000000000000000000000000000260/Seasons?"))
-      .expect("Emby seasons request should be captured");
-    assert!(seasons_request.contains("IncludeItemTypes=Season"));
-    let next_up_request = captured
-      .iter()
-      .find(|request| request.starts_with("GET /Shows/NextUp?"))
-      .expect("Emby next-up request should be captured");
-    assert!(next_up_request.contains("SeriesId=00000000000000000000000000000260"));
-    assert!(next_up_request.contains("EnableResumable=true"));
-    let episodes_request = captured
-      .iter()
-      .find(|request| request.starts_with("GET /Shows/00000000000000000000000000000260/Episodes?"))
-      .expect("Emby episodes request should be captured");
-    assert!(episodes_request.contains("ParentId=00000000000000000000000000000261"));
-    assert!(episodes_request.contains("IncludeItemTypes=Episode"));
-  }
+      let sq = |q: &str, limit| VideoSearchRequest {
+        query: q.into(),
+        start_index: 0,
+        limit,
+      };
+      let search = lib.search_video(sq(" search text ", 3)).await.unwrap();
+      assert!(search.query == "search text" && search.total_record_count == 5 && search.has_more);
+      assert!(strs(&search.items, |i| &i.item_type) == ["Movie", "Series", "Episode"]);
+      let sr = &srv.take_requests()[0];
+      sr.assert_params("searchTerm=search text&!parentId");
+      assert!(sr.q_values("includeItemTypes") == ["Movie", "Series", "Episode"]);
+      assert!(lib.search_video(sq("  ", 10)).await.is_err());
 
-  #[tokio::test]
-  async fn emby_season_episode_page_sends_bounds_and_reports_completion() {
-    let series_id = "00000000000000000000000000000266";
-    let season_id = "00000000000000000000000000000267";
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Items":[{"Id":"00000000000000000000000000000268","Name":"Episode 11","Type":"Episode"},{"Id":"00000000000000000000000000000269","Name":"Episode 12","Type":"Episode"}],"TotalRecordCount":12,"StartIndex":10}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, server_url);
-
-    let page = client
-      .library()
-      .season_episodes_page(VideoSeasonEpisodesPageRequest {
-        series_id: series_id.to_string(),
-        season_id: Some(season_id.to_string()),
-        season_number: Some(1),
-        start_index: 10,
+      let freq = FavoritesPageRequest {
+        start_index: 1,
         limit: 2,
-      })
-      .await
-      .expect("bounded Emby season page should load");
+      };
+      let favs = lib.favorites(freq).await.unwrap();
+      assert!(favs.has_more && favs.items[1].community_rating == Some(7.5));
+      assert_eq!(
+        favs.items[1].episode_count,
+        (provider == Jellyfin).then_some(24)
+      );
+      assert_eq!(favs.items[2].episode_count, None);
+      srv.take_requests()[0].assert_params("isFavorite=true&!parentId");
 
-    assert_eq!(page.start_index, 10);
-    assert_eq!(page.limit, 2);
-    assert_eq!(page.total_record_count, 12);
-    assert_eq!(page.next_start_index, 12);
-    assert!(!page.has_more);
-    assert_eq!(page.episodes.len(), 2);
-    let captured = requests.lock();
-    assert!(captured[0].contains("StartIndex=10"));
-    assert!(captured[0].contains("Limit=2"));
-    assert!(captured[0].contains("EnableTotalRecordCount=true"));
-  }
+      let missing = "00000000000000000000000000000041".into();
+      let batch = lib
+        .video_items_by_ids(vec![format!(" {MOVIE_ID} "), missing, MOVIE_ID.into()])
+        .await
+        .unwrap();
+      assert!(batch.len() == 1 && batch[0].id == MOVIE_ID);
+      srv.take_requests()[0].assert_params("limit=2");
 
-  #[tokio::test]
-  async fn emby_show_detail_fetches_item_seasons_and_next_up_concurrently() {
-    let series_id = "00000000000000000000000000000263";
-    let (server_url, requests) = serve_barrier_route_responses_with_requests(vec![
-      (
-        "GET /Users/00000000000000000000000000000001/Items/00000000000000000000000000000263?",
-        "200 OK",
-        r#"{"Id":"00000000000000000000000000000263","Name":"Concurrent Emby Show","Type":"Series","UserData":{"IsFavorite":false}}"#,
-      ),
-      (
-        "GET /Shows/00000000000000000000000000000263/Seasons?",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000264","Name":"Season 1","Type":"Season","IndexNumber":1}],"TotalRecordCount":1}"#,
-      ),
-      (
-        "GET /Shows/NextUp?",
-        "200 OK",
-        r#"{"Items":[{"Id":"00000000000000000000000000000265","Name":"Next Emby Episode","Type":"Episode"}],"TotalRecordCount":1}"#,
-      ),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, server_url);
+      srv.fail_all("503 Service Unavailable", "{}");
+      http_err(lib.video_items_by_ids(vec![MOVIE_ID.into()]).await);
+      srv.clear_override();
+      let _ = srv.take_requests();
 
-    let show = tokio::time::timeout(
-      std::time::Duration::from_secs(2),
-      client.library().show_detail(series_id.to_string()),
-    )
-    .await
-    .expect("concurrent Emby show detail should not deadlock waiting for withheld responses")
-    .expect("concurrent Emby show detail should load once all three requests arrive");
-
-    assert_eq!(show.id, series_id);
-    assert_eq!(show.seasons.len(), 1);
-    assert_eq!(
-      show.next_episode.as_ref().map(|item| item.id.as_str()),
-      Some("00000000000000000000000000000265")
-    );
-
-    let captured = requests.lock();
-    assert_eq!(captured.len(), 3);
-    assert!(captured.iter().any(|request| {
-      request.starts_with(
-        "GET /Users/00000000000000000000000000000001/Items/00000000000000000000000000000263?",
-      )
-    }));
-    assert!(captured.iter().any(|request| {
-      request.starts_with("GET /Shows/00000000000000000000000000000263/Seasons?")
-    }));
-    assert!(captured
-      .iter()
-      .any(|request| request.starts_with("GET /Shows/NextUp?")));
-  }
-
-  #[tokio::test]
-  async fn similar_video_filters_non_video_and_current_items_in_provider_order() {
-    let current_id = "00000000000000000000000000000090";
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Items":[{"Id":"00000000000000000000000000000091","Name":"Similar Movie","Type":"Movie","UserData":{"Key":"fixture-item","IsFavorite":true,"Played":false}},{"Id":"00000000000000000000000000000090","Name":"Current Movie","Type":"Movie"},{"Id":"00000000000000000000000000000092","Name":"Similar Show","Type":"Series","UserData":{"Key":"fixture-item","Played":true}},{"Id":"00000000000000000000000000000093","Name":"Similar Episode","Type":"Episode"},{"Id":"00000000000000000000000000000094","Name":"Similar Book","Type":"Book"},{"Id":"00000000000000000000000000000095","Name":"Similar Trailer","Type":"Trailer"}],"TotalRecordCount":6}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let similar = client
-      .library()
-      .similar_video(current_id.to_string())
-      .await
-      .expect("similar items should load from the provider");
-
-    let ids: Vec<&str> = similar.iter().map(|item| item.id.as_str()).collect();
-    assert_eq!(
-      ids,
-      vec![
+      let sim = lib
+        .similar_video("00000000000000000000000000000090".into())
+        .await
+        .unwrap();
+      let want = [
         "00000000000000000000000000000091",
         "00000000000000000000000000000092",
         "00000000000000000000000000000093",
-      ]
-    );
-    assert!(similar[0].favorite, "favorite state is preserved");
-    assert!(!similar[0].played);
-    assert!(similar[1].played, "played state is preserved");
+      ];
+      assert!(strs(&sim, |i| &i.id) == want && sim[0].favorite && !sim[0].played && sim[1].played);
+      srv.take_requests()[0].assert_params(&format!("limit=12&userId={USER_ID}"));
 
-    let captured = requests.lock();
-    assert!(captured[0].starts_with("GET /Items/00000000000000000000000000000090/Similar?"));
-    assert!(captured[0].contains("limit=12"));
-    assert!(captured[0].contains("userId=00000000000000000000000000000001"));
-  }
-
-  #[tokio::test]
-  async fn similar_video_caps_results_at_twelve() {
-    let (server_url, _) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Items":[{"Id":"000000000000000000000000000000a0","Name":"Similar 0","Type":"Movie"},{"Id":"000000000000000000000000000000a1","Name":"Similar 1","Type":"Movie"},{"Id":"000000000000000000000000000000a2","Name":"Similar 2","Type":"Movie"},{"Id":"000000000000000000000000000000a3","Name":"Similar 3","Type":"Movie"},{"Id":"000000000000000000000000000000a4","Name":"Similar 4","Type":"Movie"},{"Id":"000000000000000000000000000000a5","Name":"Similar 5","Type":"Movie"},{"Id":"000000000000000000000000000000a6","Name":"Similar 6","Type":"Movie"},{"Id":"000000000000000000000000000000a7","Name":"Similar 7","Type":"Movie"},{"Id":"000000000000000000000000000000a8","Name":"Similar 8","Type":"Movie"},{"Id":"000000000000000000000000000000a9","Name":"Similar 9","Type":"Movie"},{"Id":"000000000000000000000000000000aa","Name":"Similar 10","Type":"Movie"},{"Id":"000000000000000000000000000000ab","Name":"Similar 11","Type":"Movie"},{"Id":"000000000000000000000000000000ac","Name":"Similar 12","Type":"Movie"},{"Id":"000000000000000000000000000000ad","Name":"Similar 13","Type":"Movie"}],"TotalRecordCount":14}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let similar = client
-      .library()
-      .similar_video("000000000000000000000000000000ff".to_string())
-      .await
-      .expect("similar items should load from the provider");
-
-    assert_eq!(similar.len(), 12);
-    assert_eq!(similar[0].id, "000000000000000000000000000000a0");
-    assert_eq!(similar[11].id, "000000000000000000000000000000ab");
-  }
-
-  #[tokio::test]
-  async fn similar_video_rejects_empty_item_id() {
-    let client = JellyfinClient::new();
-    connect_test_client(&client, "http://media.example.test".to_string());
-
-    let err = client
-      .library()
-      .similar_video("   ".to_string())
-      .await
-      .expect_err("empty item id should be rejected before any request");
-
-    assert_eq!(
-      err.to_string(),
-      "HTTP error: Item id is required for similar video"
-    );
-  }
-
-  #[tokio::test]
-  async fn similar_video_propagates_provider_http_failure() {
-    let server_url =
-      serve_responses(vec![("500 Internal Server Error", r#"{"Message":"boom"}"#)]).await;
-    let client = JellyfinClient::new();
-    connect_test_client(&client, server_url);
-
-    let err = client
-      .library()
-      .similar_video("00000000000000000000000000000090".to_string())
-      .await
-      .expect_err("provider failure should propagate instead of substituting results");
-
-    assert!(err
-      .to_string()
-      .contains("Similar video items failed: HTTP 500"));
-  }
-
-  #[tokio::test]
-  async fn emby_similar_video_requests_similar_items_with_user_query() {
-    let current_id = "00000000000000000000000000000300";
-    let (server_url, requests) = serve_responses_with_requests(vec![(
-      "200 OK",
-      r#"{"Items":[{"Id":"00000000000000000000000000000301","Name":"Emby Similar Movie","Type":"Movie","UserData":{"IsFavorite":false,"Played":true}},{"Id":"00000000000000000000000000000300","Name":"Current Movie","Type":"Movie"},{"Id":"00000000000000000000000000000302","Name":"Emby Similar Show","Type":"Series"}],"TotalRecordCount":3}"#,
-    )])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, server_url);
-
-    let similar = client
-      .library()
-      .similar_video(current_id.to_string())
-      .await
-      .expect("Emby similar items should load from the provider");
-
-    let ids: Vec<&str> = similar.iter().map(|item| item.id.as_str()).collect();
-    assert_eq!(
-      ids,
-      vec![
-        "00000000000000000000000000000301",
-        "00000000000000000000000000000302",
-      ]
-    );
-    assert!(similar[0].played, "played state is preserved");
-
-    let captured = requests.lock();
-    assert!(captured[0].starts_with("GET /Items/00000000000000000000000000000300/Similar?"));
-    assert!(captured[0].contains("Limit=12"));
-    assert!(captured[0].contains("UserId=00000000000000000000000000000001"));
-    assert!(captured[0].contains("EnableUserData=true"));
-    assert!(captured[0].contains("EnableImages=true"));
-    assert!(captured[0].contains("ImageTypeLimit=1"));
-    assert!(captured[0].contains("EnableImageTypes=Primary"));
-    assert!(captured[0].contains("Fields=PrimaryImageAspectRatio%2COverview%2CDateCreated"));
-  }
-
-  #[tokio::test]
-  async fn emby_update_user_data_maps_supported_library_actions() {
-    let item_id = "00000000000000000000000000000280";
-    let (server_url, requests) = serve_responses_with_requests(vec![
-      ("200 OK", r#"{"IsFavorite":true,"Played":false}"#),
-      ("200 OK", r#"{"IsFavorite":false,"Played":false}"#),
-      ("200 OK", r#"{"IsFavorite":false,"Played":true}"#),
-      ("200 OK", r#"{"IsFavorite":false,"Played":false}"#),
-    ])
-    .await;
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, server_url);
-
-    let favorite = client
-      .library()
-      .update_user_data(VideoUserDataUpdateRequest {
-        item_id: item_id.to_string(),
-        action: VideoUserDataAction::Favorite,
-      })
-      .await
-      .expect("Emby favorite should update user data");
-    let unfavorite = client
-      .library()
-      .update_user_data(VideoUserDataUpdateRequest {
-        item_id: item_id.to_string(),
-        action: VideoUserDataAction::Unfavorite,
-      })
-      .await
-      .expect("Emby unfavorite should update user data");
-    let played = client
-      .library()
-      .update_user_data(VideoUserDataUpdateRequest {
-        item_id: item_id.to_string(),
-        action: VideoUserDataAction::MarkPlayed,
-      })
-      .await
-      .expect("Emby mark played should update user data");
-    let unplayed = client
-      .library()
-      .update_user_data(VideoUserDataUpdateRequest {
-        item_id: item_id.to_string(),
-        action: VideoUserDataAction::MarkUnplayed,
-      })
-      .await
-      .expect("Emby mark unplayed should update user data");
-
-    assert!(favorite.favorite);
-    assert!(!unfavorite.favorite);
-    assert!(played.played);
-    assert!(!unplayed.played);
-
-    let captured = requests.lock();
-    assert!(captured[0].starts_with(
-      "POST /Users/00000000000000000000000000000001/FavoriteItems/00000000000000000000000000000280"
-    ));
-    assert!(captured[1].starts_with("DELETE /Users/00000000000000000000000000000001/FavoriteItems/00000000000000000000000000000280"));
-    assert!(captured[2].starts_with(
-      "POST /Users/00000000000000000000000000000001/PlayedItems/00000000000000000000000000000280"
-    ));
-    assert!(captured[3].starts_with(
-      "DELETE /Users/00000000000000000000000000000001/PlayedItems/00000000000000000000000000000280"
-    ));
-  }
-
-  #[test]
-  fn emby_stream_urls_use_original_or_direct_stream_and_ignore_transcoding_routes() {
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, "http://media.example.test/emby".to_string());
-    let direct_play = MediaSource {
-      id: "source-1".to_string(),
-      path: None,
-      protocol: "Http".to_string(),
-      container: Some("mkv".to_string()),
-      run_time_ticks: None,
-      media_streams: Vec::new(),
-      default_subtitle_stream_index: None,
-      default_audio_stream_index: None,
-      supports_direct_play: true,
-      supports_direct_stream: true,
-      supports_transcoding: true,
-      direct_stream_url: Some("/videos/direct-stream.mp4?MediaSourceId=source-1".to_string()),
-      add_api_key_to_direct_stream_url: Some(true),
-      transcoding_url: Some("/videos/transcoded.m3u8".to_string()),
-    };
-    let direct_stream = MediaSource {
-      supports_direct_play: false,
-      direct_stream_url: Some("/videos/direct-stream.mp4?MediaSourceId=source-1".to_string()),
-      ..direct_play.clone()
-    };
-    let transcode = MediaSource {
-      supports_direct_play: false,
-      supports_direct_stream: false,
-      direct_stream_url: None,
-      ..direct_play.clone()
-    };
-
-    assert_eq!(
-      client
-        .build_stream_url("movie-1", &direct_play)
-        .expect("direct play URL"),
-      format!(
-        "http://media.example.test/emby/Videos/movie-1/stream.mkv?Static=true&MediaSourceId=source-1&deviceId={}&UserId=00000000000000000000000000000001&api_key=emby-token",
-        client.device_id()
-      )
-    );
-    assert_eq!(
-      client
-        .build_stream_url("movie-1", &direct_stream)
-        .expect("direct stream URL"),
-      "http://media.example.test/emby/videos/direct-stream.mp4?MediaSourceId=source-1&api_key=emby-token"
-    );
-    assert_eq!(
-      client
-        .build_stream_url("movie-1", &transcode)
-        .expect("original source URL"),
-      client
-        .build_stream_url("movie-1", &direct_play)
-        .expect("same original media")
-    );
-  }
-
-  #[test]
-  fn direct_stream_url_omits_session_token_when_provider_does_not_request_it() {
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, "https://media.example.test/emby".to_string());
-    let source = MediaSource {
-      id: "source-1".to_string(),
-      path: None,
-      protocol: "Http".to_string(),
-      container: Some("mp4".to_string()),
-      run_time_ticks: None,
-      media_streams: Vec::new(),
-      default_subtitle_stream_index: None,
-      default_audio_stream_index: None,
-      supports_direct_play: false,
-      supports_direct_stream: true,
-      supports_transcoding: false,
-      direct_stream_url: Some("/videos/direct.mp4?MediaSourceId=source-1".to_string()),
-      add_api_key_to_direct_stream_url: Some(false),
-      transcoding_url: None,
-    };
-
-    let url = client
-      .build_stream_url("movie-1", &source)
-      .expect("same-session direct stream URL should be accepted");
-
-    assert_eq!(
-      url,
-      "https://media.example.test/emby/videos/direct.mp4?MediaSourceId=source-1"
-    );
-  }
-
-  #[test]
-  fn legacy_direct_stream_url_keeps_same_session_auth_when_flag_is_absent() {
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, "https://media.example.test/emby".to_string());
-    let source = MediaSource {
-      id: "source-1".to_string(),
-      path: None,
-      protocol: "Http".to_string(),
-      container: Some("mp4".to_string()),
-      run_time_ticks: None,
-      media_streams: Vec::new(),
-      default_subtitle_stream_index: None,
-      default_audio_stream_index: None,
-      supports_direct_play: false,
-      supports_direct_stream: true,
-      supports_transcoding: false,
-      direct_stream_url: Some("/videos/direct.mp4?MediaSourceId=source-1".to_string()),
-      add_api_key_to_direct_stream_url: None,
-      transcoding_url: None,
-    };
-
-    let url = client
-      .build_stream_url("movie-1", &source)
-      .expect("legacy same-session direct stream URL should be accepted");
-
-    assert_eq!(
-      url,
-      "https://media.example.test/emby/videos/direct.mp4?MediaSourceId=source-1&api_key=emby-token"
-    );
-  }
-
-  #[test]
-  fn direct_stream_url_rejects_cross_origin_for_both_providers() {
-    let source = MediaSource {
-      id: "source-1".to_string(),
-      path: None,
-      protocol: "Http".to_string(),
-      container: Some("mp4".to_string()),
-      run_time_ticks: None,
-      media_streams: Vec::new(),
-      default_subtitle_stream_index: None,
-      default_audio_stream_index: None,
-      supports_direct_play: false,
-      supports_direct_stream: true,
-      supports_transcoding: false,
-      direct_stream_url: Some("https://cdn.example.test/video.mp4".to_string()),
-      add_api_key_to_direct_stream_url: Some(true),
-      transcoding_url: None,
-    };
-
-    for provider in [MediaServerProvider::Jellyfin, MediaServerProvider::Emby] {
-      let client = JellyfinClient::new();
-      match provider {
-        MediaServerProvider::Jellyfin => {
-          connect_test_client(&client, "https://media.example.test/jellyfin".to_string());
-        }
-        MediaServerProvider::Emby => {
-          connect_test_client_as_emby(&client, "https://media.example.test/emby".to_string());
-        }
-      }
-
-      assert!(client.build_stream_url("movie-1", &source).is_none());
+      let capped = lib
+        .similar_video("000000000000000000000000000000ff".into())
+        .await
+        .unwrap();
+      assert_eq!(capped.len(), 12);
+      assert!(lib.similar_video("   ".into()).await.is_err());
+      srv.fail_all("500 Internal Server Error", "{}");
+      http_err(lib.similar_video(MOVIE_ID.into()).await);
     }
   }
 
-  #[test]
-  fn direct_stream_url_rejects_same_origin_outside_reverse_proxy_base() {
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, "https://media.example.test/emby".to_string());
-    let source = MediaSource {
-      id: "source-1".to_string(),
-      path: None,
-      protocol: "Http".to_string(),
-      container: Some("mp4".to_string()),
-      run_time_ticks: None,
-      media_streams: Vec::new(),
-      default_subtitle_stream_index: None,
-      default_audio_stream_index: None,
-      supports_direct_play: false,
-      supports_direct_stream: true,
-      supports_transcoding: false,
-      direct_stream_url: Some("https://media.example.test/private/video.mp4".to_string()),
-      add_api_key_to_direct_stream_url: Some(true),
-      transcoding_url: None,
+  #[tokio::test]
+  async fn item_detail_streams_cast_media_info_and_id_normalization_work_for_both_providers() {
+    for provider in BOTH {
+      let (srv, c) = FakeMediaServer::connected(provider).await;
+      let lib = c.library();
+      let is_jf = provider == Jellyfin;
+
+      let movie = lib.item_detail(MOVIE_ID.into()).await.unwrap();
+      assert_eq!(movie.original_language.as_deref(), is_jf.then_some("en"));
+      assert!(movie.name == "Detail Movie" && movie.resume_position_seconds == Some(120.0));
+      assert!(movie.can_resume && movie.can_play && movie.favorite);
+      assert!(movie.genres == ["Drama", "Mystery"] && movie.metadata.creators == ["Director A"]);
+      let cast = &movie.metadata.cast;
+      assert!(strs(cast, |m| &m.name) == ["First", "No ID", "No image", "First", "Empty tag"]);
+      let roles: Vec<_> = cast.iter().map(|m| m.role.as_deref()).collect();
+      assert!(roles == [Some("Lead"), None, None, Some("Other character"), None]);
+      let pid = if is_jf {
+        "abcdef00000000000000000000000001"
+      } else {
+        "ABCDEF00-0000-0000-0000-000000000001"
+      };
+      assert!(srv.img_tail(&cast[0].image_id, pid) == "Primary?tag=portrait");
+      assert!(cast[1..].iter().all(|m| m.image_id.is_none()));
+      assert!(srv.img_tail(&movie.logo_image_id, MOVIE_ID) == "Logo?tag=movie-logo");
+
+      let info = movie.media_info.unwrap();
+      assert!(info.container.as_deref() == Some("mkv") && info.size_bytes == Some(123_456));
+      assert!(
+        info.bitrate_bps == Some(987_654) && info.media_source_count == 2 && info.streams_known
+      );
+      assert_eq!(
+        info.video_range.as_deref(),
+        Some(if is_jf { "DoVi" } else { "HDR10" })
+      );
+      assert!(info.audio_streams.len() == 1 && info.subtitle_streams.len() == 1);
+      assert_eq!(
+        info.audio_streams[0].channel_layout.as_deref(),
+        Some("stereo")
+      );
+
+      let ep = lib.item_detail(EPISODE_ID.into()).await.unwrap();
+      assert_eq!(ep.original_language.as_deref(), is_jf.then_some("ja"));
+      assert!(ep.played && !ep.can_resume);
+      let ep_info = ep.media_info.unwrap();
+      assert!(ep_info.media_source_count == 0 && ep_info.streams_known);
+      assert!(ep_info.audio_streams[0].codec.as_deref() == Some("opus"));
+      assert!(ep_info.subtitle_streams[0].language.as_deref() == Some("jpn"));
+
+      let streams = lib.item_streams(MOVIE_ID.into()).await.unwrap();
+      assert!(streams.audio_streams.len() == 2 && streams.audio_streams[1].label == "jpn · flac");
+      assert!(streams.subtitle_streams[0].is_external);
+      assert!(lib.item_detail(SERIES_ID.into()).await.is_err());
+
+      let step = Arc::new(AtomicUsize::new(0));
+      srv.set_override(move |_| {
+        let sources = match step.fetch_add(1, Ordering::SeqCst) {
+          0 => r#"[{"Container":"mkv"}]"#,
+          1 => r#"[{"Container":"mkv","MediaStreams":[]}]"#,
+          _ => r#"[{"MediaStreams":[{"Type":"Video","Codec":"h264","AverageFrameRate":0.0,"RealFrameRate":29.97}]}]"#,
+        };
+        let b = format!(r#"{{"Id":"{MOVIE_ID}","Name":"M","Type":"Movie","MediaSources":{sources},"MediaStreams":[{{"Type":"Subtitle","Language":"must-not-leak"}}]}}"#);
+        Some(FakeResponse::ok(b))
+      });
+      for (known, fps) in [(false, None), (true, None), (true, Some(29.97))] {
+        let info = lib
+          .item_detail(MOVIE_ID.into())
+          .await
+          .unwrap()
+          .media_info
+          .unwrap();
+        assert!(info.streams_known == known && info.video_frame_rate == fps);
+        assert!(info.subtitle_streams.is_empty());
+      }
+    }
+
+    // Jellyfin dashed/uppercase UUIDs normalize to lowercase undashed form across endpoints.
+    let (jf, c) = FakeMediaServer::connected(Jellyfin).await;
+    let dashed = "330acc95-ef38-9699-9a5d-d43a379de98f";
+    let expected = "330acc95ef3896999a5dd43a379de98f";
+    let sid = "11111111222233334444555555555555";
+    jf.set_override(move |r| {
+      let body = if r.path.starts_with("/Items/") {
+        format!(r#"{{"Id":"{dashed}","Name":"Ep","Type":"Episode","SeriesId":"11111111-2222-3333-4444-555555555555"}}"#)
+      } else {
+        r#"{"Items":[{"Id":"330ACC95-EF38-9699-9A5D-D43A379DE98F","Name":"Ep","Type":"Episode"}],"TotalRecordCount":1}"#.into()
+      };
+      Some(FakeResponse::ok(body))
+    });
+    let lib = c.library();
+    let detail = lib.item_detail(dashed.into()).await.unwrap();
+    let next = lib.next_episode_item(sid.into()).await.unwrap().unwrap();
+    let freq = FavoritesPageRequest {
+      start_index: 0,
+      limit: 10,
     };
-
-    assert!(client.build_stream_url("movie-1", &source).is_none());
-  }
-
-  #[test]
-  fn session_scoped_url_rejects_encoded_path_escape() {
-    assert!(session_scoped_url(
-      "https://media.example.test/emby",
-      "https://media.example.test/emby/%2e%2e/private/video.mp4"
-    )
-    .is_none());
-  }
-
-  #[test]
-  fn normalize_server_url_rejects_embedded_credentials() {
-    let error =
-      JellyfinClient::normalize_server_url("https://user:password-secret@media.example.test/emby")
-        .expect_err("server URL userinfo should be rejected");
-
-    assert_eq!(
-      error.to_string(),
-      "Invalid server URL: URL must not include embedded credentials"
-    );
-  }
-
-  #[test]
-  fn normalize_server_url_rejects_encoded_path_escape() {
-    let error =
-      JellyfinClient::normalize_server_url("https://media.example.test/emby/%2e%2e/private")
-        .expect_err("encoded server URL path escape should be rejected");
-
-    assert_eq!(
-      error.to_string(),
-      "Invalid server URL: URL path contains an unsafe encoded segment"
-    );
-  }
-
-  #[test]
-  fn embedded_static_source_url_preserves_prefix_and_encodes_secret_parameters() {
-    let client = JellyfinClient::new();
-    connect_test_client_as_emby(&client, "http://media.example.test/emby".to_string());
-    let source = MediaSource {
-      id: "source & alternate".to_string(),
-      path: None,
-      protocol: "Http".to_string(),
-      container: Some("mkv?unsafe=true".to_string()),
-      run_time_ticks: None,
-      media_streams: Vec::new(),
-      default_subtitle_stream_index: None,
-      default_audio_stream_index: None,
-      supports_direct_play: true,
-      supports_direct_stream: false,
-      supports_transcoding: false,
-      direct_stream_url: None,
-      add_api_key_to_direct_stream_url: None,
-      transcoding_url: None,
-    };
-
-    let url = client
-      .build_static_stream_url("movie/one", &source)
-      .expect("static source URL");
-
-    assert_eq!(
-      url,
-      format!(
-        "http://media.example.test/emby/Videos/movie%2Fone/stream.mkv?Static=true&MediaSourceId=source+%26+alternate&deviceId={}&UserId=00000000000000000000000000000001&api_key=emby-token",
-        client.device_id()
-      )
-    );
+    let favs = lib.favorites(freq).await.unwrap();
+    assert!(detail.id == expected && detail.series_id.as_deref() == Some(sid));
+    assert!(next.id == expected && favs.items[0].id == expected);
   }
 
   #[tokio::test]
-  async fn embedded_playback_info_discovers_static_route_without_provider_transcoding() {
-    let client = JellyfinClient::new();
-    let (server_url, requests) = serve_owned_responses_with_requests(vec![(
-      "200 OK".to_string(),
-      r#"{"MediaSources":[],"PlaySessionId":"session-1"}"#.to_string(),
-    )])
-    .await;
-    connect_test_client_as_emby(&client, server_url);
+  async fn show_detail_concurrency_next_episode_and_season_paging_work_for_both_providers() {
+    for provider in BOTH {
+      let (srv, c) = FakeMediaServer::connected(provider).await;
+      let lib = c.library();
 
-    client
-      .get_embedded_playback_info("movie-1", Some(42), Some(3))
-      .await
-      .expect("embedded playback info");
+      let item_route = if provider == Jellyfin {
+        format!("/Items/{SERIES_ID}")
+      } else {
+        format!("/Users/{USER_ID}/Items/{SERIES_ID}")
+      };
+      let paths = vec![
+        item_route,
+        format!("/Shows/{SERIES_ID}/Seasons"),
+        "/Shows/NextUp".into(),
+      ];
+      srv.set_barrier(paths);
+      let fut = lib.show_detail(SERIES_ID.into());
+      let show = tokio::time::timeout(Duration::from_secs(2), fut)
+        .await
+        .expect("concurrent")
+        .unwrap();
+      srv.state.lock().barrier = None;
 
-    let captured = requests.lock();
-    let request = captured.first().expect("playback info request");
-    assert!(request.starts_with("POST /Items/movie-1/PlaybackInfo "));
-    assert!(request.contains(r#""EnableDirectPlay":true"#));
-    assert!(request.contains(r#""EnableDirectStream":true"#));
-    assert!(request.contains(r#""EnableTranscoding":false"#));
-    assert!(request.contains(r#""AutoOpenLiveStream":false"#));
-    assert!(request.contains(r#""SubtitleStreamIndex":-1"#));
+      assert!(show.id == SERIES_ID && show.favorite && show.can_play && show.seasons.len() == 1);
+      assert!(show.metadata.creators == ["Show Creator", "Pilot Director"]);
+      assert!(show.next_episode.as_ref().map(|e| e.id.as_str()) == Some(EPISODE_ID));
+      assert!(srv.img_tail(&show.logo_image_id, SERIES_ID) == "Logo?tag=logo-show");
+      let reqs = srv.take_requests();
+      assert_eq!(reqs.len(), 3);
+      let nu = reqs.iter().find(|r| r.path == "/Shows/NextUp").unwrap();
+      nu.assert_params(&format!("seriesId={SERIES_ID}&enableResumable=true"));
+
+      let next = lib
+        .next_episode_item(SERIES_ID.into())
+        .await
+        .unwrap()
+        .unwrap();
+      assert!(
+        next.id == EPISODE_ID && next.season_number == Some(2) && next.episode_number == Some(7)
+      );
+      assert!(next.resume_position_seconds == Some(30.0) && next.runtime_seconds == Some(1800.0));
+      assert_eq!(srv.take_requests().len(), 1);
+
+      let empty = r#"{"Items":[],"TotalRecordCount":0}"#;
+      srv.set_override(move |r| (r.path == "/Shows/NextUp").then(|| FakeResponse::ok(empty)));
+      let none = lib.next_episode_item(SERIES_ID.into()).await.unwrap();
+      assert!(none.is_none() && srv.take_requests().len() == 1);
+      srv.clear_override();
+
+      let req = VideoSeasonEpisodesRequest {
+        series_id: SERIES_ID.into(),
+        season_id: Some(SEASON_ID.into()),
+        season_number: Some(1),
+      };
+      let exact = lib.season_episodes(req).await.unwrap();
+      let ep0 = &exact.episodes[0];
+      assert!(ep0.id == EPISODE_ID && ep0.overview.as_deref() == Some("Episode synopsis."));
+
+      let req = season_page(20, 500);
+      let p1 = lib.season_episodes_page(req).await.unwrap();
+      assert!(p1.start_index == 20 && p1.limit == MAX_SEASON_EPISODE_PAGE_SIZE);
+      assert!(p1.next_start_index == 21 && p1.has_more);
+      let p2 = lib.season_episodes_page(season_page(10, 2)).await.unwrap();
+      assert!(p2.next_start_index == 12 && !p2.has_more);
+      let p3 = lib.season_episodes_page(season_page(30, 30)).await.unwrap();
+      assert!(!p3.has_more);
+    }
   }
 
-  #[test]
-  fn login_and_playback_interfaces_are_separate() {
-    let client = JellyfinClient::new();
+  #[tokio::test]
+  async fn user_data_mutations_and_watch_history_merge_work_for_both_providers() {
+    use VideoUserDataAction::{Favorite, MarkPlayed, MarkUnplayed, Unfavorite};
+    for provider in BOTH {
+      let (srv, c) = FakeMediaServer::connected(provider).await;
+      let lib = c.library();
+      let upd = |id: &str, action| VideoUserDataUpdateRequest {
+        item_id: id.into(),
+        action,
+      };
 
-    let login = client.login();
-    let _ = login.connection_state();
-    let _ = login.is_connected();
-    let _ = login.get_saved_session();
+      let ops = [
+        (Favorite, true, false),
+        (Unfavorite, false, false),
+        (MarkPlayed, false, true),
+        (MarkUnplayed, false, false),
+      ];
+      for (action, want_fav, want_played) in ops {
+        let out = lib.update_user_data(upd(MOVIE_ID, action)).await.unwrap();
+        assert!(out.favorite == want_fav && out.played == want_played);
+      }
+      let reqs = srv.take_requests();
+      assert!(strs(&reqs, |r| &r.method) == ["POST", "DELETE", "POST", "DELETE"]);
+      let is_jf = provider == Jellyfin;
+      assert!(reqs[0].path.contains(if is_jf {
+        "/UserFavoriteItems/"
+      } else {
+        "/FavoriteItems/"
+      }));
+      assert!(reqs[2].path.contains(if is_jf {
+        "/UserPlayedItems/"
+      } else {
+        "/PlayedItems/"
+      }));
 
-    let playback = client.playback();
-    let _ = playback.device_id();
+      assert!(lib.update_user_data(upd("  ", Favorite)).await.is_err());
+      srv.fail_all("200 OK", "not-json");
+      assert!(lib.update_user_data(upd(MOVIE_ID, Favorite)).await.is_err());
+      srv.fail_all("500 Internal Server Error", "{}");
+      let res = lib.update_user_data(upd(MOVIE_ID, MarkPlayed)).await;
+      assert!(res.is_err());
+      srv.clear_override();
+      let _ = srv.take_requests();
+
+      let hreq = |start_index, limit| WatchHistoryPageRequest { start_index, limit };
+      let p = lib.history(hreq(1, 3)).await.unwrap();
+      assert!(p.start_index == 1 && p.limit == 3 && p.total_record_count == 7 && p.has_more);
+      assert!(strs(&p.items, |i| &i.name) == ["Partial newest", "Completed tie", "Partial tie"]);
+      assert!(p.items[0].resume_position_seconds == Some(450.0));
+      assert!(p.items[0].community_rating.is_none() && p.items[1].community_rating == Some(8.5));
+
+      let last = lib.history(hreq(4, 3)).await.unwrap();
+      assert!(!last.has_more);
+      let want = [
+        "Completed older",
+        "Completed unknown date",
+        "Partial unknown date",
+      ];
+      assert!(strs(&last.items, |i| &i.name) == want);
+      assert!(last.items[1].last_played_date.is_none() && last.items[2].last_played_date.is_none());
+      let (older, oid) = (&last.items[0], "00000000000000000000000000000032");
+      assert!(srv.img_tail(&older.episode_thumb_image_id, oid) == "Thumb?tag=ep-thumb");
+      let bd = srv.img_tail(&older.series_backdrop_image_id, SERIES_ID);
+      assert_eq!(bd, "Backdrop/0?tag=series-backdrop");
+      let reqs = srv.take_requests();
+      assert_eq!(reqs.len(), 4);
+      for r in &reqs {
+        assert!(r.q_values("includeItemTypes") == ["Movie", "Episode"]);
+        let img = r.q_values("enableImageTypes");
+        assert!(img.iter().any(|t| t == "Backdrop") && img.iter().any(|t| t == "Thumb"));
+        r.assert_params("!parentId");
+      }
+
+      assert!(lib.history(hreq(i32::MAX, 1)).await.is_err());
+      srv.set_override(|r| {
+        let max = i32::MAX;
+        let body = if r.q("isPlayed") == Some("true") {
+          format!(r#"{{"Items":[{{"Id":"{MOVIE_ID}","Type":"Movie"}}],"TotalRecordCount":{max}}}"#)
+        } else {
+          format!(r#"{{"Items":[{{"Id":"{EPISODE_ID}","Type":"Episode"}}],"TotalRecordCount":1}}"#)
+        };
+        Some(FakeResponse::ok(body))
+      });
+      assert!(lib.history(hreq(0, 1)).await.is_err());
+      srv.fail_all("200 OK", r#"{"Items":[]}"#);
+      assert!(lib.history(hreq(0, 20)).await.is_err());
+      srv.fail_all("503 Service Unavailable", "{}");
+      assert!(lib.history(hreq(0, 20)).await.is_err());
+    }
+  }
+
+  #[tokio::test]
+  async fn playback_info_and_stream_urls_enforce_provider_routes_and_origin_boundaries() {
+    let base = "https://media.example.test/emby";
+    let emby = JellyfinClient::new();
+    adopt(&emby, Emby, base, "emby-token", None);
+    let dev = emby.device_id();
+    let stream_url = |src: &MediaSource| emby.build_stream_url("movie-1", src);
+
+    let ds = Some("/videos/direct.mp4?MediaSourceId=source-1");
+    let mut dp = media_src(ds, Some(true));
+    dp.container = Some("mkv".into());
+    dp.supports_direct_play = true;
+    dp.supports_transcoding = true;
+    dp.transcoding_url = Some("/videos/transcoded.m3u8".into());
+    let orig = format!("{base}/Videos/movie-1/stream.mkv?Static=true&MediaSourceId=source-1&deviceId={dev}&UserId={USER_ID}&api_key=emby-token");
+    assert_eq!(stream_url(&dp).as_deref(), Some(orig.as_str()));
+
+    let mut trans = dp.clone();
+    trans.supports_direct_play = false;
+    trans.supports_direct_stream = false;
+    trans.direct_stream_url = None;
+    assert_eq!(stream_url(&trans).as_deref(), Some(orig.as_str()));
+
+    for (add_key, has_key) in [(Some(true), true), (Some(false), false), (None, true)] {
+      let suffix = if has_key { "&api_key=emby-token" } else { "" };
+      let expected = format!("{base}/videos/direct.mp4?MediaSourceId=source-1{suffix}");
+      assert!(stream_url(&media_src(ds, add_key)).as_deref() == Some(expected.as_str()));
+    }
+
+    let cross = media_src(Some("https://cdn.example.test/video.mp4"), Some(true));
+    let sib_url = "https://media.example.test/private/video.mp4";
+    let sibling = media_src(Some(sib_url), Some(true));
+    for provider in BOTH {
+      let c = JellyfinClient::new();
+      adopt(&c, provider, base, "tok", None);
+      assert!(c.build_stream_url("movie-1", &cross).is_none());
+      assert!(c.build_stream_url("movie-1", &sibling).is_none());
+    }
+    assert!(session_scoped_url(
+      base,
+      "https://media.example.test/emby/%2e%2e/private/video.mp4"
+    )
+    .is_none());
+    let bad_urls = [
+      "https://u:pw@media.example.test/emby",
+      "https://media.example.test/emby/%2e%2e/p",
+    ];
+    for bad in bad_urls {
+      assert!(matches!(
+        JellyfinClient::normalize_server_url(bad),
+        Err(JellyfinError::InvalidUrl(_))
+      ));
+    }
+
+    let mut special = media_src(None, None);
+    special.id = "source & alternate".into();
+    special.container = Some("mkv?unsafe=true".into());
+    let expected = format!("{base}/Videos/movie%2Fone/stream.mkv?Static=true&MediaSourceId=source+%26+alternate&deviceId={dev}&UserId={USER_ID}&api_key=emby-token");
+    let built = emby.build_static_stream_url("movie/one", &special);
+    assert_eq!(built.as_deref(), Some(expected.as_str()));
+
+    for provider in BOTH {
+      let (srv, c) = FakeMediaServer::connected(provider).await;
+      c.get_embedded_playback_info("movie-1", Some(42), Some(3))
+        .await
+        .unwrap();
+      let req = &srv.take_requests()[0];
+      assert!(req.method == "POST" && req.path == "/Items/movie-1/PlaybackInfo");
+      let b: Json = serde_json::from_str(&req.body).unwrap();
+      assert!(b["EnableDirectPlay"] == true && b["EnableDirectStream"] == true);
+      assert!(b["EnableTranscoding"] == false && b["AutoOpenLiveStream"] == false);
+      assert_eq!(b["SubtitleStreamIndex"], -1);
+    }
+  }
+
+  #[tokio::test]
+  async fn tmdb_original_language_resolution_caching_persistence_and_key_reset() {
+    let tmdb_hits = |s: &FakeMediaServer| -> Vec<CapturedRequest> {
+      s.take_requests()
+        .into_iter()
+        .filter(|r| r.raw_path.starts_with("/3/"))
+        .collect()
+    };
+    for provider in BOTH {
+      let (srv, c) = FakeMediaServer::connected(provider).await;
+      let store = tmdb_store(&format!("e2e-{provider:?}"));
+      c.set_tmdb_base_url(srv.origin_url());
+      c.set_tmdb_store_path(store.clone());
+
+      assert!(tmdb_lang(&c, TMDB_MOVIE_ID).await.is_none() && tmdb_hits(&srv).is_empty());
+
+      c.set_tmdb_api_key(Some("tmdb-key-1".into()));
+      if provider == Jellyfin {
+        let lang = tmdb_lang(&c, MOVIE_ID).await;
+        assert!(lang.as_deref() == Some("en") && tmdb_hits(&srv).is_empty());
+      }
+
+      assert_eq!(tmdb_lang(&c, TMDB_MOVIE_ID).await.as_deref(), Some("en"));
+      let hits = tmdb_hits(&srv);
+      assert!(hits
+        .iter()
+        .any(|r| r.raw_path == "/3/movie/1339713" && r.q("api_key") == Some("tmdb-key-1")));
+
+      assert_eq!(tmdb_lang(&c, TMDB_EPISODE_ID).await.as_deref(), Some("ko"));
+      let hits = tmdb_hits(&srv);
+      assert!(hits.iter().any(|r| r.raw_path == "/3/tv/279323"));
+      assert!(!hits.iter().any(|r| r.raw_path.contains("999")));
+
+      let fresh = srv.connect_client();
+      fresh.set_tmdb_base_url(srv.origin_url());
+      fresh.set_tmdb_store_path(store.clone());
+      let lang = tmdb_lang(&fresh, TMDB_MOVIE_ID).await;
+      assert!(lang.as_deref() == Some("en") && tmdb_hits(&srv).is_empty());
+      let _ = std::fs::remove_file(store);
+    }
+
+    let (srv, c) = FakeMediaServer::connected(Jellyfin).await;
+    let store = tmdb_store("key-reset");
+    c.set_tmdb_base_url(srv.origin_url());
+    c.set_tmdb_store_path(store.clone());
+    c.set_tmdb_api_key(Some("bad-key".into()));
+    assert!(tmdb_lang(&c, TMDB_MOVIE_ID).await.is_none());
+    assert!(tmdb_lang(&c, TMDB_MOVIE_ID).await.is_none() && tmdb_hits(&srv).len() == 1);
+    c.set_tmdb_api_key(Some("tmdb-key-1".into()));
+    assert_eq!(tmdb_lang(&c, TMDB_MOVIE_ID).await.as_deref(), Some("en"));
+    let _ = std::fs::remove_file(store);
+  }
+
+  #[tokio::test]
+  async fn intro_skipper_loads_native_media_segments_filters_invalid_and_propagates_errors() {
+    use crate::IntroSkipKind::{Credits, Introduction};
+    let srv = FakeMediaServer::start(Jellyfin).await;
+    srv.set_base_path("/jellyfin");
+    let c = srv.connect_client();
+    let pb = c.playback();
+    let r = |kind, start_seconds, end_seconds| IntroSkipRange {
+      kind,
+      start_seconds,
+      end_seconds,
+    };
+
+    let ranges = pb.get_intro_skipper_ranges("item-1").await.unwrap();
+    assert!(
+      ranges
+        == [
+          r(Introduction, 8.5, 68.25),
+          r(Introduction, 100.0, 120.0),
+          r(Credits, 1200.0, 1260.0)
+        ]
+    );
+    let req = &srv.take_requests()[0];
+    assert!(
+      req.raw_path == "/jellyfin/MediaSegments/item-1" && req.has_auth(Jellyfin, Some("token-1"))
+    );
+    assert!(req.q_values("includeSegmentTypes") == ["Intro", "Outro"]);
+
+    let noisy = r#"{"Items":[{"Type":"Recap","StartTicks":0,"EndTicks":10000000},{"Type":"Preview","StartTicks":0,"EndTicks":10000000},{"Type":"Commercial","StartTicks":0,"EndTicks":10000000},{"Type":"Unknown","StartTicks":0,"EndTicks":10000000},{"Type":"Intro","StartTicks":-1,"EndTicks":10000000},{"Type":"Intro","StartTicks":20000000,"EndTicks":10000000},{"Type":"Outro","StartTicks":10000000,"EndTicks":10000000},{"Type":"Intro","EndTicks":10000000},{"Type":"Intro","StartTicks":0},{"StartTicks":0,"EndTicks":10000000},{"Type":"Intro","StartTicks":0,"EndTicks":10000000}]}"#;
+    srv.fail_all("200 OK", noisy);
+    assert!(pb.get_intro_skipper_ranges("item-1").await.unwrap() == [r(Introduction, 0.0, 1.0)]);
+    let _ = srv.take_requests();
+
+    srv.fail_all("404 Not Found", r#"{"status":404}"#);
+    http_err(pb.get_intro_skipper_ranges("item-1").await);
+    assert_eq!(srv.take_requests().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn authenticated_transports_block_off_origin_redirects_and_enforce_image_boundaries() {
+    use ImageRefKind::{Artwork, Backdrop};
+    for case in ["raw", "jellyfin-sdk", "emby-sdk", "library-image"] {
+      let provider = if case == "emby-sdk" { Emby } else { Jellyfin };
+      let target = OffOriginTarget::start().await;
+      let loc = target.url.clone();
+      let srv = FakeMediaServer::start(provider).await;
+      let tok = format!("{case}-secret-token");
+      srv.state.lock().access_token = tok.clone();
+      srv.set_override(move |_| Some(FakeResponse::Redirect(loc.clone())));
+      let url = srv.url();
+      let c = JellyfinClient::new();
+      match case {
+        "raw" => {
+          srv.attach_client(&c);
+          let msg = http_err(c.get::<Json>("/redirect").await);
+          assert_redacted(&msg, &[&tok, &target.url]);
+        }
+        "jellyfin-sdk" | "emby-sdk" => {
+          let s = session(provider, &url, &tok, None);
+          let msg = http_err(c.login().restore_session(&s).await);
+          assert_redacted(&msg, &[&tok, &target.url]);
+        }
+        "library-image" => {
+          srv.attach_client(&c);
+          let id = srv.image_id("/Items/1/Images/Primary", Artwork);
+          let img = c.library().image_request(&id).unwrap();
+          let status = c.library().fetch_image(&img).await.unwrap().status();
+          assert_eq!(status, reqwest::StatusCode::FOUND);
+        }
+        _ => unreachable!(),
+      }
+      assert!(srv.take_requests()[0].has_auth(provider, Some(&tok)));
+      target.assert_never_contacted().await;
+    }
+
+    // Second-hop redirect during restore_session is blocked; public discovery allows same-origin only.
+    let srv = FakeMediaServer::start(Jellyfin).await;
+    let url = srv.url();
+    let canon = format!("{url}/canonical-system-info");
+    srv.set_override(move |r| {
+      (r.path == "/System/Info/Public").then(|| FakeResponse::Redirect(canon.clone()))
+    });
+    let c = JellyfinClient::new();
+    let s = session(Jellyfin, &url, "hop2-secret", None);
+    let msg = http_err(c.restore_session(&s).await);
+    assert!(!c.is_connected() && srv.take_requests().len() == 2);
+    assert_redacted(&msg, &["hop2-secret", &url]);
+
+    let disc = FakeMediaServer::start(Jellyfin).await;
+    let canon = format!("{}/canonical-system-info", disc.url());
+    let pub_ok = r#"{"ServerName":"Jellyfin Home","Version":"10.11.0","Id":"s1"}"#;
+    disc.set_override(move |r| match r.path.as_str() {
+      "/System/Info/Public" => Some(FakeResponse::Redirect(canon.clone())),
+      "/canonical-system-info" => Some(FakeResponse::ok(pub_ok)),
+      _ => None,
+    });
+    let jc = JellyfinClient::new();
+    let cfg = jc.public_openapi_configuration(&disc.url()).unwrap();
+    let info = jellyfin_api::apis::system_api::get_public_system_info(&cfg)
+      .await
+      .unwrap();
+    assert_eq!(info.server_name.flatten().as_deref(), Some("Jellyfin Home"));
+    let reqs = disc.take_requests();
+    assert!(strs(&reqs, |r| &r.path) == ["/System/Info/Public", "/canonical-system-info"]);
+
+    let parse = |u| reqwest::Url::parse(u).unwrap();
+    let safe = JellyfinClient::is_safe_discovery_redirect;
+    let init = parse("https://media.example.com/base");
+    assert!(safe(
+      &init,
+      &parse("https://media.example.com:443/canonical")
+    ));
+    let bads = "http://media.example.com/c https://media.example.com:444/c https://other.example.com/c https://user@media.example.com/c";
+    assert!(bads.split_whitespace().all(|b| !safe(&init, &parse(b))));
+
+    // Library image requests enforce sizing, origin validation, and active-session binding.
+    let (img_srv, c) = FakeMediaServer::connected(Jellyfin).await;
+    let lib = c.library();
+    let id = img_srv.image_id("/Items/1/Images/Primary?tag=abc%2Fdef", Artwork);
+    let img = lib.image_request(&id).unwrap();
+    let body = lib.fetch_image(&img).await.unwrap().text().await.unwrap();
+    assert_eq!(body, "image-bytes");
+    let req = &img_srv.take_requests()[0];
+    assert!(req.target == "/Items/1/Images/Primary?tag=abc%2Fdef&maxWidth=600&quality=90");
+    assert!(req.header("accept") == Some(IMAGE_ACCEPT) && req.has_auth(Jellyfin, Some("token-1")));
+
+    let bd = img_srv.image_id("/Items/1/Images/Backdrop/0?tag=abc", Backdrop);
+    let clamped = lib.image_request_with_max_width(&bd, 600).unwrap();
+    let full = lib.image_request(&bd).unwrap();
+    assert!(clamped.origin_url().contains("maxWidth=600"));
+    assert!(full.origin_url().contains("maxWidth=1920"));
+
+    let off = img_srv.image_id("https://other.example.com/Items/1/Images/Primary", Artwork);
+    let inv = matches!(
+      lib.image_request(&off),
+      Err(JellyfinError::ImageReference(
+        ImageRefError::InvalidRemoteUrl
+      ))
+    );
+    assert!(inv);
+
+    adopt(&c, Jellyfin, "https://second.example.com", "tok-2", None);
+    let mismatch = matches!(
+      c.library().fetch_image(&img).await,
+      Err(JellyfinError::ImageReferenceServerMismatch)
+    );
+    assert!(mismatch);
   }
 }

@@ -267,407 +267,215 @@ impl Coordinator {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use jellypilot_media_server::MediaServerProvider;
 
     use super::*;
+    use crate::prop_test::{check_stateful, Rng};
     use crate::request_gate::RequestGate;
 
-    fn session() -> SessionToken {
-        RequestGate::default().begin_login()
-    }
-
-    fn scope(user_id: &str) -> ProfileScope {
+    fn scope(user: &str) -> ProfileScope {
         ProfileScope::new(
             MediaServerProvider::Jellyfin,
             "https://server.example",
-            user_id,
+            user,
         )
-        .expect("test scope should be valid")
+        .unwrap()
     }
 
-    fn update(item_id: &str, played: bool, favorite: bool) -> Outcome {
+    fn server(id: &str, played: bool, favorite: bool) -> Outcome {
         Outcome::Server(VideoUserDataUpdate {
-            item_id: item_id.to_owned(),
+            item_id: id.to_owned(),
             played,
             favorite,
         })
     }
 
-    fn watchlist() -> Outcome {
-        Outcome::Watchlist {
-            revision: 1,
-            records: Vec::new(),
+    #[test]
+    fn stateful_property_preserves_exclusivity_receipts_and_scope_fencing() {
+        #[derive(Clone, Debug)]
+        enum Wire {
+            Confirm,
+            WrongFlag,
+            WrongItem,
+            WrongKind,
+            Error,
         }
-    }
+        #[derive(Clone, Debug)]
+        enum Step {
+            SetScope(usize, Option<usize>),
+            Begin(usize, Action),
+            Settle(usize, Wire),
+            Release(usize),
+            Ack(usize),
+        }
 
-    fn server_update(
-        settled: Option<Result<Outcome, Failure>>,
-        item_id: &str,
-        played: bool,
-        favorite: bool,
-    ) -> bool {
-        matches!(
-            settled,
-            Some(Ok(Outcome::Server(update)))
-                if update.item_id == item_id && update.played == played && update.favorite == favorite
-        )
-    }
+        const ITEMS: [&str; 3] = ["item-1", "item-2", "item-3"];
+        const USERS: [&str; 2] = ["user-1", "user-2"];
+        const ACTIONS: [Action; 6] = [
+            Action::Favorite(true),
+            Action::Favorite(false),
+            Action::Played(true),
+            Action::Played(false),
+            Action::Watchlist(true),
+            Action::Watchlist(false),
+        ];
+        const WIRES: [Wire; 5] = [
+            Wire::Confirm,
+            Wire::WrongFlag,
+            Wire::WrongItem,
+            Wire::WrongKind,
+            Wire::Error,
+        ];
 
-    #[test]
-    fn pending_write_blocks_other_kinds_on_the_same_item() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-
-        assert!(coordinator.begin("item-1", Action::Played(true)).is_none());
-        assert!(coordinator
-            .begin("item-1", Action::Watchlist(true))
-            .is_none());
-        assert_eq!(coordinator.pending("item-1"), Some(Action::Favorite(true)));
-    }
-
-    #[test]
-    fn different_items_are_independently_admissible() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let first = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-        let second = coordinator
-            .begin("item-2", Action::Played(false))
-            .expect("a different item should admit its own write");
-
-        assert!(server_update(
-            coordinator.settle(&first, Ok(update("item-1", false, true))),
-            "item-1",
-            false,
-            true
-        ));
-        assert_eq!(coordinator.pending("item-2"), Some(Action::Played(false)));
-        assert!(coordinator
-            .begin("item-1", Action::Watchlist(true))
-            .is_some());
-        assert!(server_update(
-            coordinator.settle(&second, Ok(update("item-2", false, false))),
-            "item-2",
-            false,
-            false
-        ));
-    }
-
-    #[test]
-    fn begin_is_rejected_without_a_scope() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), None);
-
-        assert!(coordinator
-            .begin("item-1", Action::Favorite(true))
-            .is_none());
-    }
-
-    #[test]
-    fn scope_change_clears_pending_and_rejects_the_old_receipt() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let stale = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-
-        coordinator.set_scope(session(), Some(scope("user-2")));
-        assert_eq!(coordinator.pending("item-1"), None);
-        assert!(coordinator
-            .settle(&stale, Ok(update("item-1", false, true)))
-            .is_none());
-    }
-
-    #[test]
-    fn same_scope_set_scope_keeps_pending_writes() {
-        let session = session();
-        let scope = scope("user-1");
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session, Some(scope.clone()));
-        coordinator
-            .begin("item-1", Action::Played(true))
-            .expect("first write should be admitted");
-
-        coordinator.set_scope(session, Some(scope));
-        assert_eq!(coordinator.pending("item-1"), Some(Action::Played(true)));
-    }
-
-    #[test]
-    fn stale_receipt_cannot_clear_a_newer_write_after_scope_round_trip() {
-        let session = session();
-        let profile = scope("user-1");
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session, Some(profile.clone()));
-        let stale = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-
-        coordinator.set_scope(session, Some(scope("user-2")));
-        coordinator.set_scope(session, Some(profile));
-        let current = coordinator
-            .begin("item-1", Action::Played(true))
-            .expect("new scope should admit a fresh write");
-
-        assert!(coordinator
-            .settle(&stale, Ok(update("item-1", false, true)))
-            .is_none());
-        assert_eq!(coordinator.pending("item-1"), Some(Action::Played(true)));
-        assert!(server_update(
-            coordinator.settle(&current, Ok(update("item-1", true, false))),
-            "item-1",
-            true,
-            false
-        ));
-    }
-
-    #[test]
-    fn duplicate_settle_is_rejected() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let receipt = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-
-        assert!(server_update(
-            coordinator.settle(&receipt, Ok(update("item-1", false, true))),
-            "item-1",
-            false,
-            true
-        ));
-        assert!(coordinator
-            .settle(&receipt, Ok(update("item-1", false, true)))
-            .is_none());
-    }
-
-    #[test]
-    fn replayed_receipt_cannot_clear_a_newer_write_on_the_same_item() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let earlier = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-        assert!(server_update(
-            coordinator.settle(&earlier, Ok(update("item-1", false, true))),
-            "item-1",
-            false,
-            true
-        ));
-        let current = coordinator
-            .begin("item-1", Action::Favorite(false))
-            .expect("settled item should admit a fresh write");
-
-        assert!(coordinator
-            .settle(&earlier, Ok(update("item-1", false, true)))
-            .is_none());
-        assert_eq!(coordinator.pending("item-1"), Some(Action::Favorite(false)));
-        assert!(server_update(
-            coordinator.settle(&current, Ok(update("item-1", false, false))),
-            "item-1",
-            false,
-            false
-        ));
-    }
-
-    #[test]
-    fn server_flag_mismatch_is_not_confirmed_and_releases_admission() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let receipt = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-        assert!(matches!(
-            coordinator.settle(&receipt, Ok(update("item-1", false, false))),
-            Some(Err(Failure::NotConfirmed))
-        ));
-        assert_eq!(coordinator.pending("item-1"), None);
-    }
-
-    #[test]
-    fn server_update_for_another_item_is_not_confirmed() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let receipt = coordinator
-            .begin("item-1", Action::Played(true))
-            .expect("first write should be admitted");
-        assert!(matches!(
-            coordinator.settle(&receipt, Ok(update("item-2", true, false))),
-            Some(Err(Failure::NotConfirmed))
-        ));
-        assert_eq!(coordinator.pending("item-1"), None);
-    }
-
-    #[test]
-    fn watchlist_snapshot_does_not_confirm_a_server_write() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let receipt = coordinator
-            .begin("item-1", Action::Played(true))
-            .expect("first write should be admitted");
-        assert!(matches!(
-            coordinator.settle(&receipt, Ok(watchlist())),
-            Some(Err(Failure::NotConfirmed))
-        ));
-        assert_eq!(coordinator.pending("item-1"), None);
-    }
-
-    #[test]
-    fn server_update_does_not_confirm_a_watchlist_write() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let receipt = coordinator
-            .begin("item-1", Action::Watchlist(true))
-            .expect("first write should be admitted");
-        assert!(matches!(
-            coordinator.settle(&receipt, Ok(update("item-1", false, true))),
-            Some(Err(Failure::NotConfirmed))
-        ));
-        assert_eq!(coordinator.pending("item-1"), None);
-    }
-
-    #[test]
-    fn request_failure_releases_admission() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let receipt = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-        assert!(matches!(
-            coordinator.settle(&receipt, Err("offline".to_owned())),
-            Some(Err(Failure::Request(error))) if error == "offline"
-        ));
-        assert_eq!(coordinator.pending("item-1"), None);
-        assert!(coordinator
-            .begin("item-1", Action::Favorite(true))
-            .is_some());
-    }
-
-    #[test]
-    fn foreign_session_or_profile_cannot_settle_a_matching_sequence() {
         let mut gate = RequestGate::default();
-        let previous = gate.begin_login();
-        let current = gate.begin_login();
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(current, Some(scope("current")));
-        let receipt = coordinator.begin("item-1", Action::Favorite(true)).unwrap();
-        for (session, profile) in [(previous, scope("current")), (current, scope("other"))] {
+        let sessions = [gate.begin_login(), gate.begin_login()];
+
+        check_stateful(
+            200,
+            80,
+            |rng: &mut Rng| match rng.below(10) {
+                0 => Step::SetScope(rng.below(2), [None, Some(0), Some(1)][rng.below(3)]),
+                1..=3 => Step::Begin(rng.below(3), *rng.choose(&ACTIONS)),
+                4..=6 => Step::Settle(rng.below(8), rng.choose(&WIRES).clone()),
+                7 => Step::Release(rng.below(8)),
+                _ => Step::Ack(rng.below(8)),
+            },
+            |steps| {
+                let mut coord = Coordinator::default();
+                let (mut cur_sess, mut cur_scope): (Option<SessionToken>, Option<ProfileScope>) =
+                    (None, None);
+                let mut pending: BTreeMap<&str, (u64, Action)> = BTreeMap::new();
+                let mut settled: BTreeMap<&str, (u64, Action)> = BTreeMap::new();
+                let mut receipts: Vec<Receipt> = Vec::new();
+
+                for (idx, step) in steps.iter().enumerate() {
+                    match step {
+                        Step::SetScope(s, u) => {
+                            let next = (Some(sessions[*s]), u.map(|i| scope(USERS[i])));
+                            coord.set_scope(sessions[*s], next.1.clone());
+                            if (cur_sess, cur_scope.as_ref()) != (next.0, next.1.as_ref()) {
+                                (cur_sess, cur_scope) = next;
+                                pending.clear();
+                                settled.clear();
+                            }
+                        }
+                        Step::Begin(i, action) => {
+                            let item = ITEMS[*i];
+                            let ok = cur_scope.is_some() && !pending.contains_key(item);
+                            let got = coord.begin(item, *action);
+                            if got.is_some() != ok {
+                                return Err(format!("step {idx}: begin mismatch"));
+                            }
+                            if let Some(r) = got {
+                                pending.insert(item, (r.sequence, *action));
+                                receipts.push(r);
+                            }
+                        }
+                        Step::Settle(pick, wire_kind) if !receipts.is_empty() => {
+                            let r = receipts[*pick % receipts.len()].clone();
+                            let item = *ITEMS.iter().find(|i| **i == r.item_id()).unwrap();
+                            let current =
+                                cur_sess == Some(r.session) && cur_scope.as_ref() == Some(&r.scope);
+                            if coord.is_current(&r) != current {
+                                return Err(format!("step {idx}: is_current mismatch"));
+                            }
+                            let active =
+                                current && pending.get(item) == Some(&(r.sequence, r.action));
+                            let wl = Outcome::Watchlist {
+                                revision: 1,
+                                records: Vec::new(),
+                            };
+                            let wire = match (r.action, wire_kind) {
+                                (_, Wire::Error) => Err("offline".to_owned()),
+                                (Action::Favorite(v), Wire::Confirm) => Ok(server(item, false, v)),
+                                (Action::Favorite(v), Wire::WrongFlag) => {
+                                    Ok(server(item, false, !v))
+                                }
+                                (Action::Played(v), Wire::Confirm) => Ok(server(item, v, false)),
+                                (Action::Played(v), Wire::WrongFlag) => Ok(server(item, !v, false)),
+                                (Action::Watchlist(_), Wire::Confirm) => Ok(wl),
+                                (_, Wire::WrongItem) => Ok(server("other", true, true)),
+                                (Action::Watchlist(_), _) => Ok(server(item, true, true)),
+                                (_, Wire::WrongKind) => Ok(wl),
+                            };
+                            let got = coord.settle(&r, wire);
+                            if active {
+                                pending.remove(item);
+                                settled.insert(item, (r.sequence, r.action));
+                                let ok = match wire_kind {
+                                    Wire::Confirm => matches!(got, Some(Ok(_))),
+                                    Wire::Error => matches!(got, Some(Err(Failure::Request(_)))),
+                                    _ => matches!(got, Some(Err(Failure::NotConfirmed))),
+                                };
+                                if !ok {
+                                    return Err(format!("step {idx}: bad settle {got:?}"));
+                                }
+                            } else if got.is_some() {
+                                return Err(format!("step {idx}: stale settle accepted"));
+                            }
+                        }
+                        Step::Release(pick) if !receipts.is_empty() => {
+                            let r = &receipts[*pick % receipts.len()];
+                            let item = *ITEMS.iter().find(|i| **i == r.item_id()).unwrap();
+                            let exp = cur_sess == Some(r.session)
+                                && cur_scope.as_ref() == Some(&r.scope)
+                                && pending.get(item) == Some(&(r.sequence, r.action));
+                            if coord.release(r) != exp {
+                                return Err(format!("step {idx}: release mismatch"));
+                            }
+                            if exp {
+                                pending.remove(item);
+                            }
+                        }
+                        Step::Ack(pick) if !receipts.is_empty() => {
+                            let r = &receipts[*pick % receipts.len()];
+                            let item = *ITEMS.iter().find(|i| **i == r.item_id()).unwrap();
+                            let exp = cur_sess == Some(r.session)
+                                && cur_scope.as_ref() == Some(&r.scope)
+                                && settled.get(item).map(|(seq, _)| *seq) == Some(r.sequence);
+                            if coord.acknowledge(r) != exp {
+                                return Err(format!("step {idx}: ack mismatch"));
+                            }
+                            if exp {
+                                settled.remove(item);
+                            }
+                        }
+                        _ => {}
+                    }
+                    for item in ITEMS {
+                        if coord.pending(item) != pending.get(item).map(|(_, a)| *a)
+                            || coord.awaiting_delivery(item) != settled.get(item).map(|(_, a)| *a)
+                        {
+                            return Err(format!("step {idx}: projection diverged for {item}"));
+                        }
+                    }
+                }
+                Ok(())
+            },
+        );
+    }
+
+    #[test]
+    fn foreign_session_or_profile_with_matching_sequence_is_rejected() {
+        let mut gate = RequestGate::default();
+        let (prev, curr) = (gate.begin_login(), gate.begin_login());
+        let mut coord = Coordinator::default();
+        coord.set_scope(curr, Some(scope("current")));
+        let receipt = coord.begin("item-1", Action::Favorite(true)).unwrap();
+        for (sess, prof) in [(prev, scope("current")), (curr, scope("other"))] {
             let mut foreign = Coordinator::default();
-            foreign.set_scope(session, Some(profile));
-            let foreign_receipt = foreign.begin("item-1", Action::Favorite(true)).unwrap();
-            assert!(coordinator
-                .settle(&foreign_receipt, Ok(update("item-1", false, true)))
+            foreign.set_scope(sess, Some(prof));
+            let fr = foreign.begin("item-1", Action::Favorite(true)).unwrap();
+            assert!(coord
+                .settle(&fr, Ok(server("item-1", false, true)))
                 .is_none());
-            assert_eq!(coordinator.pending("item-1"), Some(Action::Favorite(true)));
+            assert!(!coord.release(&fr) && !coord.acknowledge(&fr));
         }
-        assert!(server_update(
-            coordinator.settle(&receipt, Ok(update("item-1", false, true))),
-            "item-1",
-            false,
-            true,
+        assert!(matches!(
+            coord.settle(&receipt, Ok(server("item-1", false, true))),
+            Some(Ok(Outcome::Server(ref u))) if u.item_id == "item-1" && u.favorite
         ));
-    }
-
-    #[test]
-    fn release_frees_admission_without_a_result() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let receipt = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-
-        assert!(coordinator.release(&receipt));
-        assert_eq!(coordinator.pending("item-1"), None);
-        assert!(!coordinator.release(&receipt));
-        assert!(coordinator.begin("item-1", Action::Played(true)).is_some());
-    }
-
-    #[test]
-    fn release_rejects_stale_receipts() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let stale = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-
-        coordinator.set_scope(session(), Some(scope("user-2")));
-        assert!(!coordinator.release(&stale));
-    }
-
-    #[test]
-    fn is_current_tracks_binding_not_pending_state() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let receipt = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-
-        assert!(coordinator.is_current(&receipt));
-        assert!(server_update(
-            coordinator.settle(&receipt, Ok(update("item-1", false, true))),
-            "item-1",
-            false,
-            true
-        ));
-        // A settled receipt still identifies the live binding: queued results
-        // stay acceptable while a foreign binding rejects them.
-        assert!(coordinator.is_current(&receipt));
-        coordinator.set_scope(session(), Some(scope("user-2")));
-        assert!(!coordinator.is_current(&receipt));
-    }
-
-    #[test]
-    fn acknowledge_delivers_only_the_newest_settled_write_once() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let first = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-        assert!(server_update(
-            coordinator.settle(&first, Ok(update("item-1", false, true))),
-            "item-1",
-            false,
-            true
-        ));
-        let second = coordinator
-            .begin("item-1", Action::Played(true))
-            .expect("settled item should admit a fresh write");
-        assert!(server_update(
-            coordinator.settle(&second, Ok(update("item-1", true, true))),
-            "item-1",
-            true,
-            true
-        ));
-
-        // The older completion arriving after the newer one settled is stale.
-        assert!(!coordinator.acknowledge(&first));
-        assert!(coordinator.acknowledge(&second));
-        // Delivery is acknowledged exactly once: replays are rejected.
-        assert!(!coordinator.acknowledge(&second));
-    }
-
-    #[test]
-    fn acknowledge_rejects_foreign_and_unsettled_receipts() {
-        let mut coordinator = Coordinator::default();
-        coordinator.set_scope(session(), Some(scope("user-1")));
-        let pending = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("first write should be admitted");
-        assert!(!coordinator.acknowledge(&pending));
-
-        coordinator.set_scope(session(), Some(scope("user-2")));
-        let foreign = coordinator
-            .begin("item-1", Action::Favorite(true))
-            .expect("new scope admits a fresh write");
-        assert!(server_update(
-            coordinator.settle(&foreign, Ok(update("item-1", false, true))),
-            "item-1",
-            false,
-            true
-        ));
-        assert!(!coordinator.acknowledge(&pending));
-        assert!(coordinator.acknowledge(&foreign));
     }
 }

@@ -254,10 +254,13 @@ mod tests {
     }
 
     #[test]
-    fn same_image_reentry_rejects_the_previous_attempt() {
+    fn token_fencing_cancellation_and_failure_retention_across_reentry_and_clear() {
         let mut lifecycle = ImageLifecycle::default();
         let image = spec("card", "poster");
+
+        // Reentry revokes the previous token and rejects stale completions.
         let old = load(&mut lifecycle, image.clone());
+        assert_eq!(lifecycle.key(old), Some("card"));
         assert_eq!(
             lifecycle.observe(image.clone(), None),
             vec![ImageChange::Remove {
@@ -265,35 +268,104 @@ mod tests {
                 key: "card".into(),
             }]
         );
-        let current = load(&mut lifecycle, image);
+        assert_eq!(lifecycle.key(old), None);
+        let current = load(&mut lifecycle, image.clone());
         assert_eq!(lifecycle.settle(old, ImageOutcome::Ready), None);
         assert_eq!(lifecycle.status("card"), Some(ImageStatus::Loading));
+
+        // Failure stays sticky across re-observation, retain, and priority changes until removed.
         assert_eq!(
-            lifecycle.settle(current, ImageOutcome::Ready),
+            lifecycle.settle(current, ImageOutcome::Failed),
             Some("card".into())
         );
-    }
+        assert!(lifecycle
+            .observe(image.clone(), Some(ImagePriority::Visible))
+            .is_empty());
+        assert!(lifecycle.retain(std::slice::from_ref(&image)).is_empty());
+        lifecycle.observe(image.clone(), Some(ImagePriority::Prefetch));
+        assert_eq!(lifecycle.status("card"), Some(ImageStatus::Failed));
+        assert_eq!(lifecycle.settle(current, ImageOutcome::Ready), None);
 
-    #[test]
-    fn clear_and_recreated_lifecycles_never_accept_old_tokens() {
-        let image = spec("card", "poster");
-        let mut lifecycle = ImageLifecycle::default();
-        let old = load(&mut lifecycle, image.clone());
+        // Cancellation forgets demand and permits a fresh attempt while fencing the cancelled token.
+        lifecycle.observe(image.clone(), None);
+        let cancelled = load(&mut lifecycle, image.clone());
+        assert_eq!(
+            lifecycle.settle(cancelled, ImageOutcome::Cancelled),
+            Some("card".into())
+        );
+        assert!(lifecycle.is_empty());
+        assert_eq!(lifecycle.key(cancelled), None);
+        let after_cancel = load(&mut lifecycle, image.clone());
+        assert_eq!(lifecycle.settle(cancelled, ImageOutcome::Ready), None);
+        assert_eq!(
+            lifecycle.settle(after_cancel, ImageOutcome::Ready),
+            Some("card".into())
+        );
+        assert_eq!(lifecycle.key(after_cancel), Some("card"));
+
+        // Clear and recreated lifecycles never accept previously issued tokens.
         lifecycle.clear();
+        assert_eq!(lifecycle.key(after_cancel), None);
         let after_clear = load(&mut lifecycle, image.clone());
-        assert_eq!(lifecycle.settle(old, ImageOutcome::Ready), None);
+        assert_eq!(lifecycle.settle(after_cancel, ImageOutcome::Ready), None);
         let mut recreated = ImageLifecycle::default();
-        let current = load(&mut recreated, image);
-        assert_eq!(recreated.settle(old, ImageOutcome::Ready), None);
+        let fresh = load(&mut recreated, image);
+        assert_eq!(recreated.settle(after_cancel, ImageOutcome::Ready), None);
         assert_eq!(recreated.settle(after_clear, ImageOutcome::Ready), None);
         assert_eq!(
-            recreated.settle(current, ImageOutcome::Ready),
+            recreated.settle(fresh, ImageOutcome::Ready),
             Some("card".into())
         );
     }
 
     #[test]
-    fn scrolling_retains_pending_overlap_without_admitting_hidden_candidates() {
+    fn priority_updates_location_isolation_and_raster_identity_replacement() {
+        let mut lifecycle = ImageLifecycle::default();
+        let season = spec("season/episode", "episode");
+        let next = spec("next-up/episode", "episode");
+        let season_token = load(&mut lifecycle, season.clone());
+        let next_token = load(&mut lifecycle, next);
+
+        for priority in [ImagePriority::Prefetch, ImagePriority::Visible] {
+            assert_eq!(
+                lifecycle.observe(season.clone(), Some(priority)),
+                vec![ImageChange::Priority {
+                    token: season_token,
+                    priority,
+                }]
+            );
+            assert!(lifecycle.observe(season.clone(), Some(priority)).is_empty());
+        }
+        lifecycle.observe(season, None);
+        assert_eq!(lifecycle.settle(season_token, ImageOutcome::Ready), None);
+        assert_eq!(
+            lifecycle.settle(next_token, ImageOutcome::Ready),
+            Some("next-up/episode".into())
+        );
+        assert_eq!(lifecycle.len(), 1);
+
+        // Changing derived variant or size class emits Remove before Load and revokes the old token.
+        let mut logo = spec("logo", "image");
+        let old = load(&mut lifecycle, logo.clone());
+        logo.derived.logo_shadow = true;
+        let changes = lifecycle.observe(logo.clone(), Some(ImagePriority::Visible));
+        assert!(matches!(
+            changes.as_slice(),
+            [ImageChange::Remove { token, .. }, ImageChange::Load { spec, .. }]
+                if *token == old && *spec == logo
+        ));
+        assert_eq!(lifecycle.settle(old, ImageOutcome::Ready), None);
+        logo.size_class = ArtworkSizeClass::Hero;
+        let removed = lifecycle.retain(&[logo]);
+        assert!(removed.iter().any(|change| matches!(
+            change,
+            ImageChange::Remove { key, .. } if key == "logo"
+        )));
+        assert_eq!(lifecycle.status("logo"), None);
+    }
+
+    #[test]
+    fn window_retain_and_scroll_churn_keep_only_active_demand() {
         let mut lifecycle = ImageLifecycle::default();
         let leaving = spec("first", "a");
         let overlap = spec("second", "b");
@@ -307,6 +379,7 @@ mod tests {
                 key: "first".into(),
             }]
         );
+        assert_eq!(lifecycle.key(first), None);
         assert!(lifecycle
             .observe(overlap, Some(ImagePriority::Visible))
             .is_empty());
@@ -315,104 +388,8 @@ mod tests {
             lifecycle.settle(second, ImageOutcome::Ready),
             Some("second".into())
         );
-    }
 
-    #[test]
-    fn priority_changes_keep_the_pending_attempt_and_emit_only_changes() {
-        let mut lifecycle = ImageLifecycle::default();
-        let image = spec("card", "poster");
-        let token = load(&mut lifecycle, image.clone());
-        for priority in [ImagePriority::Prefetch, ImagePriority::Visible] {
-            assert_eq!(
-                lifecycle.observe(image.clone(), Some(priority)),
-                vec![ImageChange::Priority { token, priority }]
-            );
-            assert!(lifecycle.observe(image.clone(), Some(priority)).is_empty());
-        }
-        assert_eq!(
-            lifecycle.settle(token, ImageOutcome::Ready),
-            Some("card".into())
-        );
-    }
-
-    #[test]
-    fn failed_demand_does_not_retry_until_removed() {
-        let mut lifecycle = ImageLifecycle::default();
-        let image = spec("card", "poster");
-        let token = load(&mut lifecycle, image.clone());
-        lifecycle.settle(token, ImageOutcome::Failed);
-        assert!(lifecycle
-            .observe(image.clone(), Some(ImagePriority::Visible))
-            .is_empty());
-        assert!(lifecycle.retain(std::slice::from_ref(&image)).is_empty());
-        lifecycle.observe(image.clone(), Some(ImagePriority::Prefetch));
-        assert_eq!(lifecycle.status("card"), Some(ImageStatus::Failed));
-        assert_eq!(lifecycle.settle(token, ImageOutcome::Ready), None);
-        lifecycle.observe(image.clone(), None);
-        let retry = load(&mut lifecycle, image);
-        assert_eq!(
-            lifecycle.settle(retry, ImageOutcome::Ready),
-            Some("card".into())
-        );
-    }
-
-    #[test]
-    fn cancellation_forgets_demand_and_allows_a_fresh_attempt() {
-        let mut lifecycle = ImageLifecycle::default();
-        let image = spec("card", "poster");
-        let cancelled = load(&mut lifecycle, image.clone());
-        assert_eq!(
-            lifecycle.settle(cancelled, ImageOutcome::Cancelled),
-            Some("card".into())
-        );
-        assert!(lifecycle.is_empty());
-        let retry = load(&mut lifecycle, image);
-        assert_eq!(lifecycle.settle(cancelled, ImageOutcome::Ready), None);
-        assert_eq!(
-            lifecycle.settle(retry, ImageOutcome::Ready),
-            Some("card".into())
-        );
-    }
-
-    #[test]
-    fn same_image_at_distinct_locations_has_independent_demand() {
-        let mut lifecycle = ImageLifecycle::default();
-        let season = spec("season/episode", "episode");
-        let next = spec("next-up/episode", "episode");
-        let season_token = load(&mut lifecycle, season.clone());
-        let next_token = load(&mut lifecycle, next);
-        lifecycle.observe(season, None);
-        assert_eq!(lifecycle.settle(season_token, ImageOutcome::Ready), None);
-        assert_eq!(
-            lifecycle.settle(next_token, ImageOutcome::Ready),
-            Some("next-up/episode".into())
-        );
-        assert_eq!(lifecycle.len(), 1);
-    }
-
-    #[test]
-    fn changed_raster_identity_removes_old_demand_before_reloading() {
-        let mut lifecycle = ImageLifecycle::default();
-        let mut image = spec("logo", "image");
-        let old = load(&mut lifecycle, image.clone());
-        image.derived.logo_shadow = true;
-        let changes = lifecycle.observe(image.clone(), Some(ImagePriority::Visible));
-        assert!(
-            matches!(changes.as_slice(), [ImageChange::Remove { token, .. }, ImageChange::Load { spec, .. }]
-      if *token == old && *spec == image)
-        );
-        assert_eq!(lifecycle.settle(old, ImageOutcome::Ready), None);
-        image.size_class = ArtworkSizeClass::Hero;
-        assert!(matches!(
-            lifecycle.retain(&[image]).as_slice(),
-            [ImageChange::Remove { .. }]
-        ));
-        assert!(lifecycle.is_empty());
-    }
-
-    #[test]
-    fn scrolling_churn_retains_only_the_current_demand_window() {
-        let mut lifecycle = ImageLifecycle::default();
+        lifecycle.clear();
         for start in 0..1_000 {
             let window: Vec<_> = (start..start + 3)
                 .map(|index| spec(&index.to_string(), "poster"))
@@ -429,29 +406,5 @@ mod tests {
         assert_eq!(lifecycle.clear().len(), 3);
         assert!(lifecycle.is_empty());
         assert!(!lifecycle.has_loading());
-    }
-
-    #[test]
-    fn token_location_queries_forget_every_revoked_attempt() {
-        let mut lifecycle = ImageLifecycle::default();
-        let image = spec("card", "poster");
-        let first = load(&mut lifecycle, image.clone());
-        assert_eq!(lifecycle.key(first), Some("card"));
-        lifecycle.observe(image.clone(), None);
-        assert_eq!(lifecycle.key(first), None);
-
-        let cancelled = load(&mut lifecycle, image.clone());
-        lifecycle.settle(cancelled, ImageOutcome::Cancelled);
-        assert_eq!(lifecycle.key(cancelled), None);
-
-        let replaced = load(&mut lifecycle, image.clone());
-        lifecycle.retain(&[spec("card", "different")]);
-        assert_eq!(lifecycle.key(replaced), None);
-
-        let cleared = load(&mut lifecycle, image);
-        lifecycle.settle(cleared, ImageOutcome::Ready);
-        assert_eq!(lifecycle.key(cleared), Some("card"));
-        lifecycle.clear();
-        assert_eq!(lifecycle.key(cleared), None);
     }
 }

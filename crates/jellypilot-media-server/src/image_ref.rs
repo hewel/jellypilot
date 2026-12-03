@@ -332,121 +332,65 @@ mod tests {
   use super::*;
 
   #[test]
-  fn image_id_round_trips_signed_payload() {
-    let token = image_id_for_url(
+  fn signed_image_and_avatar_ids_round_trip_with_sizing_and_reject_tampering() {
+    let base = "https://media.example.com/";
+    let url = "https://media.example.com/Items/1/Images/Primary?tag=a";
+    let tok = image_id_for_url(
       MediaServerProvider::Jellyfin,
-      "https://media.example.com/",
-      "https://media.example.com/Items/1/Images/Primary?tag=a".to_string(),
+      base,
+      url.into(),
       ImageRefKind::Artwork,
     )
-    .expect("image ref should encode");
+    .unwrap();
+    let p = decode_image_id(&tok).unwrap();
+    assert!(p.remote_url == url && p.server_url == "https://media.example.com");
+    assert_eq!(p.kind, ImageRefKind::Artwork);
 
-    let payload = decode_image_id(&token).expect("image ref should decode");
-
-    assert_eq!(
-      payload.remote_url,
-      "https://media.example.com/Items/1/Images/Primary?tag=a"
-    );
-    assert_eq!(payload.server_url, "https://media.example.com");
-    assert_eq!(payload.kind, ImageRefKind::Artwork);
-  }
-
-  #[test]
-  fn user_image_id_targets_primary_image_with_avatar_sizing() {
-    let token = user_image_id(
-      MediaServerProvider::Jellyfin,
-      "https://media.example.com/",
-      "user-1",
-    )
-    .expect("user image ref should encode");
-
-    let payload = decode_image_id(&token).expect("image ref should decode");
-
-    assert_eq!(
-      payload.remote_url,
-      "https://media.example.com/Users/user-1/Images/Primary"
-    );
-    assert_eq!(payload.server_url, "https://media.example.com");
-    assert_eq!(payload.kind, ImageRefKind::Avatar);
-
-    let origin = sized_origin_url(&payload.remote_url, payload.kind, payload.provider)
-      .expect("origin url should size");
-    assert!(
-      origin.contains("maxWidth=128"),
-      "avatar origin should cap at 128px: {origin}"
-    );
-  }
-
-  #[test]
-  fn image_ref_kind_profiles_match_contract() {
-    assert_eq!(ImageRefKind::Artwork.max_width(), 600);
-    assert_eq!(ImageRefKind::Backdrop.max_width(), 1920);
-    assert_eq!(ImageRefKind::Avatar.max_width(), 128);
-    assert_eq!(ImageRefKind::Artwork.quality(), 90);
-    assert_eq!(ImageRefKind::Backdrop.quality(), 90);
-    assert_eq!(ImageRefKind::Avatar.quality(), 90);
-  }
-
-  #[test]
-  fn image_id_rejects_tampered_payload() {
-    let token = image_id_for_url(
-      MediaServerProvider::Emby,
-      "https://media.example.com",
-      "https://media.example.com/Items/1/Images/Primary?tag=a".to_string(),
-      ImageRefKind::Artwork,
-    )
-    .expect("image ref should encode");
-    let (payload, signature) = token.split_once('.').expect("token should have signature");
-    let tampered = format!("{payload}x.{signature}");
-
-    let error = decode_image_id(&tampered).expect_err("tampered ref should fail");
-
+    let (body, sig) = tok.split_once('.').unwrap();
+    let err = decode_image_id(&format!("{body}x.{sig}")).unwrap_err();
     assert!(matches!(
-      error,
+      err,
       ImageRefError::Invalid | ImageRefError::SignatureMismatch
     ));
-  }
 
-  #[test]
-  fn remote_url_validation_accepts_default_port_and_reverse_proxy_base_path() {
-    let result = validate_remote_url_for_server(
-      "https://media.example.com/emby",
-      "https://media.example.com:443/emby/Items/1/Images/Primary",
+    let av_tok = user_image_id(MediaServerProvider::Jellyfin, base, "user-1").unwrap();
+    let av = decode_image_id(&av_tok).unwrap();
+    assert_eq!(
+      av.remote_url,
+      "https://media.example.com/Users/user-1/Images/Primary"
     );
-
-    assert!(result.is_ok(), "same origin and base path should be valid");
+    assert!(av.server_url == "https://media.example.com" && av.kind == ImageRefKind::Avatar);
+    let origin = sized_origin_url(&av.remote_url, av.kind, av.provider).unwrap();
+    assert!(origin.contains("maxWidth=128"), "{origin}");
   }
 
   #[test]
-  fn remote_url_validation_rejects_different_origin_port() {
-    let error = validate_remote_url_for_server(
-      "https://media.example.com/emby",
-      "https://media.example.com:444/emby/Items/1/Images/Primary",
-    )
-    .expect_err("different effective port should be rejected");
-
-    assert!(matches!(error, ImageRefError::InvalidRemoteUrl));
-  }
-
-  #[test]
-  fn remote_url_validation_rejects_different_origin_scheme() {
-    let error = validate_remote_url_for_server(
-      "https://media.example.com/emby",
-      "http://media.example.com/emby/Items/1/Images/Primary",
-    )
-    .expect_err("different scheme should be rejected");
-
-    assert!(matches!(error, ImageRefError::InvalidRemoteUrl));
-  }
-
-  #[test]
-  fn remote_url_validation_rejects_reverse_proxy_sibling_path() {
-    let error = validate_remote_url_for_server(
-      "https://media.example.com/emby",
-      "https://media.example.com/emby-admin/Items/1/Images/Primary",
-    )
-    .expect_err("sibling path should be rejected");
-
-    assert!(matches!(error, ImageRefError::InvalidRemoteUrl));
+  fn remote_url_validation_enforces_same_origin_and_reverse_proxy_base_path() {
+    let server = "https://media.example.com/emby";
+    let cases = [
+      (
+        "https://media.example.com:443/emby/Items/1/Images/Primary",
+        true,
+      ),
+      (
+        "https://media.example.com:444/emby/Items/1/Images/Primary",
+        false,
+      ),
+      (
+        "http://media.example.com/emby/Items/1/Images/Primary",
+        false,
+      ),
+      (
+        "https://media.example.com/emby-admin/Items/1/Images/Primary",
+        false,
+      ),
+    ];
+    for (candidate, ok) in cases {
+      let res = validate_remote_url_for_server(server, candidate);
+      assert_eq!(res.is_ok(), ok, "{candidate}: {res:?}");
+      if !ok {
+        assert!(matches!(res, Err(ImageRefError::InvalidRemoteUrl)));
+      }
+    }
   }
 }

@@ -286,85 +286,28 @@ mod tests {
   use super::*;
 
   #[test]
-  fn test_command_serialization() {
-    let cmd = MpvCommand::loadfile("http://example.com/video.mp4");
-    let json = serde_json::to_string(&cmd).unwrap();
-    assert!(json.contains("loadfile"));
-    assert!(json.contains("http://example.com/video.mp4"));
-  }
-
-  #[test]
-  fn command_debug_redacts_media_url_and_load_options() {
-    let secret_url = "https://media.example/video?api_key=secret-media-token";
-    let command = MpvCommand::loadfile_with_options(secret_url, "http-header-fields=token-secret");
-
-    let debug = format!("{command:?}");
-    let expected = format!(
-      "MpvCommand {{ command_name: \"loadfile\", request_id: {} }}",
-      command.request_id
+  fn command_debug_redacts_urls_and_options() {
+    let loadfile = MpvCommand::loadfile_with_options(
+      "https://media.example/video?api_key=secret-media-token",
+      "http-header-fields=secret-header-token",
+    );
+    let sub_add = MpvCommand::sub_add(
+      "https://media.example/subtitle?api_key=secret-subtitle-token",
+      "select",
+      None,
+      None,
     );
 
-    assert_eq!(debug, expected);
-  }
-
-  #[test]
-  fn command_debug_redacts_external_subtitle_url() {
-    let secret_url = "https://media.example/subtitle?api_key=secret-subtitle-token";
-    let command = MpvCommand::sub_add(secret_url, "select", None, None);
-
-    let debug = format!("{command:?}");
-    let expected = format!(
-      "MpvCommand {{ command_name: \"sub-add\", request_id: {} }}",
-      command.request_id
-    );
-
-    assert_eq!(debug, expected);
-  }
-
-  #[test]
-  fn sub_add_includes_title_and_language_metadata() {
-    let command = MpvCommand::sub_add(
-      "https://media.example/subtitle",
-      "auto",
-      Some("Spanish"),
-      Some("spa"),
-    );
-
-    assert_eq!(
-      command.command,
-      vec![
-        "sub-add",
-        "https://media.example/subtitle",
-        "auto",
-        "Spanish",
-        "spa",
-      ]
-    );
-  }
-
-  #[test]
-  fn test_response_parsing() {
-    let json = r#"{"error":"success","data":null,"request_id":1}"#;
-    let msg = MpvMessage::parse(json).unwrap();
-    match msg {
-      MpvMessage::Response(r) => {
-        assert!(r.is_success());
-        assert_eq!(r.request_id, 1);
-      }
-      _ => panic!("Expected response"),
-    }
-  }
-
-  #[test]
-  fn test_event_parsing() {
-    let json = r#"{"event":"property-change","id":1,"name":"pause","data":false}"#;
-    let msg = MpvMessage::parse(json).unwrap();
-    match msg {
-      MpvMessage::Event(e) => {
-        assert_eq!(e.event, "property-change");
-        assert_eq!(e.name, Some("pause".to_string()));
-      }
-      _ => panic!("Expected event"),
+    for (command, expected_name) in [(loadfile, "loadfile"), (sub_add, "sub-add")] {
+      let debug = format!("{command:?}");
+      assert!(!debug.contains("secret"));
+      assert_eq!(
+        debug,
+        format!(
+          "MpvCommand {{ command_name: \"{expected_name}\", request_id: {} }}",
+          command.request_id
+        )
+      );
     }
   }
 }

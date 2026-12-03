@@ -443,38 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn upcoming_queue_uses_top_row_without_replacing_season_navigation() {
-        let now = Instant::now();
-        let mut player = Player::new(now);
-        let observation = observation(true);
-        let controls = [
-            Control::Queue,
-            Control::Upcoming,
-            Control::Information,
-            Control::PlayPause,
-        ];
-        player.observe(observation, now);
-        player.input(Input::Up, observation, &controls, now);
-        player.input(Input::Up, observation, &controls, now);
-        assert_eq!(player.focused(), Some(Control::Back));
-        player.input(Input::Right, observation, &controls, now);
-        assert_eq!(player.focused(), Some(Control::Upcoming));
-        assert_eq!(
-            player.input(Input::Confirm, observation, &controls, now),
-            Some(Action::OpenUpcoming)
-        );
-        player.input(Input::Down, observation, &controls, now);
-        player.input(Input::Left, observation, &controls, now);
-        player.input(Input::Left, observation, &controls, now);
-        assert_eq!(player.focused(), Some(Control::Queue));
-        assert_eq!(
-            player.input(Input::Confirm, observation, &controls, now),
-            Some(Action::OpenPanel(Panel::Queue))
-        );
-    }
-
-    #[test]
-    fn first_remote_event_reveals_without_pausing_or_seeking() {
+    fn reveal_idle_auto_hide_paused_exit_and_top_row_navigation() {
         for input in [
             Input::Up,
             Input::Down,
@@ -493,139 +462,86 @@ mod tests {
             assert_eq!(player.focused(), Some(Control::PlayPause));
             assert_eq!(player.seek(), None);
         }
-    }
 
-    #[test]
-    fn paused_seek_is_a_single_commit_and_cancel_does_not_change_transport() {
+        // Auto-hide waits for seek, open panel, and accessibility focus.
         let now = Instant::now();
         let mut player = Player::new(now);
-        let observation = observation(true);
-        player.observe(observation, now);
-        player.input(Input::Up, observation, CONTROLS, now);
-        for _ in 0..8 {
-            player.input(Input::Right, observation, CONTROLS, now);
-        }
-        assert_eq!(player.seek().map(|seek| seek.candidate), Some(60.0));
-        assert_eq!(
-            player.input(Input::Confirm, observation, CONTROLS, now),
-            Some(Action::Seek(60.0))
-        );
-        assert_eq!(player.seek(), None);
+        player.observe(observation(false), now);
+        player.input(Input::Up, observation(false), CONTROLS, now);
         assert_eq!(player.deadline(), None);
-        player.input(Input::Up, observation, CONTROLS, now);
-        player.input(Input::Left, observation, CONTROLS, now);
-        assert_eq!(player.input(Input::Back, observation, CONTROLS, now), None);
-        assert_eq!(player.focused(), Some(Control::PlayPause));
-    }
+        player.input(Input::Back, observation(false), CONTROLS, now);
+        player.open_panel(Panel::Settings, 0, 1, now);
+        player.expire(now + Duration::from_secs(30));
+        assert!(player.full());
+        player.close_panel(now);
+        player.set_accessibility_focus(true, now);
+        player.expire(now + Duration::from_secs(30));
+        assert!(player.full());
+        player.set_accessibility_focus(false, now + Duration::from_secs(30));
+        player.expire(now + Duration::from_secs(35));
+        assert!(!player.full());
 
-    #[test]
-    fn paused_full_can_hide_and_second_back_exits_without_resuming() {
-        let now = Instant::now();
-        let mut player = Player::new(now);
-        player.observe(observation(true), now);
+        // Paused chrome hides on first Back, stays hidden across observe, and exits on second Back.
+        let paused = observation(true);
+        let mut paused_player = Player::new(now);
+        paused_player.observe(paused, now);
+        let controls = [
+            Control::Queue,
+            Control::Upcoming,
+            Control::Information,
+            Control::PlayPause,
+        ];
+        paused_player.input(Input::Up, paused, &controls, now);
+        paused_player.input(Input::Up, paused, &controls, now);
+        assert_eq!(paused_player.focused(), Some(Control::Back));
+        paused_player.input(Input::Right, paused, &controls, now);
         assert_eq!(
-            player.input(Input::Back, observation(true), CONTROLS, now),
+            paused_player.input(Input::Confirm, paused, &controls, now),
+            Some(Action::OpenUpcoming)
+        );
+        paused_player.input(Input::Down, paused, &controls, now);
+        paused_player.input(Input::Left, paused, &controls, now);
+        paused_player.input(Input::Left, paused, &controls, now);
+        assert_eq!(
+            paused_player.input(Input::Confirm, paused, &controls, now),
+            Some(Action::OpenPanel(Panel::Queue))
+        );
+        assert_eq!(
+            paused_player.input(Input::Back, paused, CONTROLS, now),
             None
         );
-        player.observe(observation(true), now + IDLE);
-        assert!(!player.full());
+        paused_player.observe(paused, now + IDLE);
+        assert!(!paused_player.full());
         assert_eq!(
-            player.input(Input::Back, observation(true), CONTROLS, now),
+            paused_player.input(Input::Back, paused, CONTROLS, now),
             Some(Action::Exit)
         );
     }
 
     #[test]
-    fn track_candidates_are_not_applied_by_navigation_or_cancel() {
+    fn seek_commit_cancel_and_transport_invalidation() {
         let now = Instant::now();
         let mut player = Player::new(now);
-        player.activate(Control::Subtitles, observation(false), now);
-        player.open_panel(Panel::Subtitles, 2, 4, now);
-        assert_eq!(
-            player.input(Input::Down, observation(false), CONTROLS, now),
-            None
-        );
-        assert_eq!(player.panel().map(|panel| panel.focused), Some(3));
-        assert_eq!(
-            player.input(Input::Back, observation(false), CONTROLS, now),
-            None
-        );
-        assert_eq!(player.focused(), Some(Control::Subtitles));
-        player.open_panel(Panel::Subtitles, 2, 4, now);
-        assert_eq!(
-            player.input(Input::Confirm, observation(false), CONTROLS, now),
-            Some(Action::ApplyChoice(2))
-        );
-    }
-
-    #[test]
-    fn child_panels_restore_parent_row_and_close_restores_the_original_control() {
-        let now = Instant::now();
-        let mut player = Player::new(now);
-        player.observe(observation(false), now);
-        player.activate(Control::Subtitles, observation(false), now);
-        player.open_panel(Panel::Subtitles, 1, 3, now);
-        player.open_subpanel(Panel::SecondarySubtitles, 2, 5, now);
-        assert_eq!(
-            player.input(Input::PlayPause, observation(false), CONTROLS, now),
-            None
-        );
-        player.input(Input::Back, observation(false), CONTROLS, now);
-        assert_eq!(
-            player.panel().map(|panel| (panel.kind, panel.focused)),
-            Some((Panel::Subtitles, 1))
-        );
-        player.open_subpanel(Panel::PrimarySubtitles, 0, 4, now);
-        player.close_panel(now);
-        assert_eq!(player.focused(), Some(Control::Subtitles));
-
-        player.input(Input::Back, observation(false), CONTROLS, now);
-        player.open_panel(Panel::Settings, 6, 8, now);
-        player.reveal(now);
-        player.open_subpanel(Panel::Loop, 0, 7, now);
-        player.back_panel(now);
-        assert_eq!(
-            player.panel().map(|panel| (panel.kind, panel.focused)),
-            Some((Panel::Settings, 6))
-        );
-        player.close_panel(now);
-        assert!(!player.full());
-    }
-
-    #[test]
-    fn settings_navigation_reaches_rows_after_skip_and_busy_panels_consume_transport() {
-        let now = Instant::now();
-        let mut player = Player::new(now);
-        player.open_panel(Panel::Settings, 4, 8, now);
-        let mut busy = observation(false);
-        busy.busy = true;
-        for expected in [5, 6, 7, 7] {
-            assert_eq!(player.input(Input::Down, busy, CONTROLS, now), None);
-            assert_eq!(player.panel().unwrap().focused, expected);
+        let paused = observation(true);
+        player.observe(paused, now);
+        player.input(Input::Up, paused, CONTROLS, now);
+        for _ in 0..8 {
+            player.input(Input::Right, paused, CONTROLS, now);
         }
-        assert_eq!(player.input(Input::PlayPause, busy, CONTROLS, now), None);
-        for expected in [6, 5, 1] {
-            player.input(Input::Up, busy, CONTROLS, now);
-            assert_eq!(player.panel().unwrap().focused, expected);
-        }
-    }
-
-    #[test]
-    fn minimal_origin_panel_returns_to_pure_video() {
-        let now = Instant::now();
-        let mut player = Player::new(now);
-        player.expire(now + IDLE);
-        player.open_panel(Panel::Information, 0, 1, now + IDLE);
+        assert_eq!(player.seek().map(|seek| seek.candidate), Some(60.0));
+        assert_eq!(
+            player.input(Input::Confirm, paused, CONTROLS, now),
+            Some(Action::Seek(60.0))
+        );
+        assert_eq!(player.seek(), None);
         assert_eq!(player.deadline(), None);
-        player.close_panel(now + IDLE);
-        assert!(!player.full());
-        assert_eq!(player.focused(), None);
-    }
 
-    #[test]
-    fn replacement_and_loss_of_seekability_retire_uncommitted_seek() {
-        let now = Instant::now();
-        let mut player = Player::new(now);
+        player.input(Input::Up, paused, CONTROLS, now);
+        player.input(Input::Left, paused, CONTROLS, now);
+        assert_eq!(player.input(Input::Back, paused, CONTROLS, now), None);
+        assert_eq!(player.focused(), Some(Control::PlayPause));
+
+        // Losing seek range retires uncommitted seek; a new generation closes open panels.
         player.observe(observation(false), now);
         player.input(Input::Up, observation(false), CONTROLS, now);
         player.observe(
@@ -649,22 +565,74 @@ mod tests {
     }
 
     #[test]
-    fn auto_hide_waits_for_panel_seek_and_accessibility_focus() {
+    fn panels_subpanels_settings_navigation_and_focus_restoration() {
         let now = Instant::now();
         let mut player = Player::new(now);
         player.observe(observation(false), now);
-        player.input(Input::Up, observation(false), CONTROLS, now);
-        assert_eq!(player.deadline(), None);
+
+        // Navigation never applies track choices until Confirm; Back restores invoking control.
+        player.activate(Control::Subtitles, observation(false), now);
+        player.open_panel(Panel::Subtitles, 2, 4, now);
+        assert_eq!(
+            player.input(Input::Down, observation(false), CONTROLS, now),
+            None
+        );
+        assert_eq!(player.panel().map(|panel| panel.focused), Some(3));
+        assert_eq!(
+            player.input(Input::Back, observation(false), CONTROLS, now),
+            None
+        );
+        assert_eq!(player.focused(), Some(Control::Subtitles));
+        player.open_panel(Panel::Subtitles, 1, 3, now);
+        assert_eq!(
+            player.input(Input::Confirm, observation(false), CONTROLS, now),
+            Some(Action::ApplyChoice(1))
+        );
+
+        // Child subpanels block transport, restore parent row on Back, and restore chrome origin.
+        player.open_subpanel(Panel::SecondarySubtitles, 2, 5, now);
+        assert_eq!(
+            player.input(Input::PlayPause, observation(false), CONTROLS, now),
+            None
+        );
         player.input(Input::Back, observation(false), CONTROLS, now);
-        player.open_panel(Panel::Settings, 0, 1, now);
-        player.expire(now + Duration::from_secs(30));
-        assert!(player.full());
+        assert_eq!(
+            player.panel().map(|panel| (panel.kind, panel.focused)),
+            Some((Panel::Subtitles, 1))
+        );
+        player.open_subpanel(Panel::PrimarySubtitles, 0, 4, now);
         player.close_panel(now);
-        player.set_accessibility_focus(true, now);
-        player.expire(now + Duration::from_secs(30));
-        assert!(player.full());
-        player.set_accessibility_focus(false, now + Duration::from_secs(30));
-        player.expire(now + Duration::from_secs(35));
+        assert_eq!(player.focused(), Some(Control::Subtitles));
+
+        // Minimal-origin panels and subpanels return to pure video on close.
+        player.input(Input::Back, observation(false), CONTROLS, now);
+        player.open_panel(Panel::Information, 0, 1, now);
+        assert_eq!(player.deadline(), None);
+        player.close_panel(now);
+        assert!(!player.full());
+        assert_eq!(player.focused(), None);
+
+        player.open_panel(Panel::Settings, 4, 8, now);
+        let mut busy = observation(false);
+        busy.busy = true;
+        for expected in [5, 6, 7, 7] {
+            assert_eq!(player.input(Input::Down, busy, CONTROLS, now), None);
+            assert_eq!(player.panel().unwrap().focused, expected);
+        }
+        assert_eq!(player.input(Input::PlayPause, busy, CONTROLS, now), None);
+        for expected in [6, 5, 1] {
+            player.input(Input::Up, busy, CONTROLS, now);
+            assert_eq!(player.panel().unwrap().focused, expected);
+        }
+        player.focus_choice(6);
+        player.reveal(now);
+        player.open_subpanel(Panel::Loop, 0, 7, now);
+        player.back_panel(now);
+        assert_eq!(
+            player.panel().map(|panel| (panel.kind, panel.focused)),
+            Some((Panel::Settings, 6))
+        );
+        player.close_panel(now);
         assert!(!player.full());
     }
 }

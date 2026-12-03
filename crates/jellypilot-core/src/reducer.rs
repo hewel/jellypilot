@@ -637,60 +637,6 @@ const fn mode_for_total(total_record_count: u32) -> LibraryBrowseMode {
 mod tests {
     use super::*;
 
-    #[test]
-    fn configure_returns_generation_exhaustion_without_mutation() {
-        let mut core = LibraryBrowseCore {
-            generation: u32::MAX,
-            ..LibraryBrowseCore::new()
-        };
-        let before = core.snapshot();
-
-        let error = core
-            .dispatch(LibraryBrowseAction::Configure {
-                source_id: "movies".to_owned(),
-                enabled: true,
-            })
-            .expect_err("generation should be exhausted");
-
-        assert_eq!(
-            (error, core.snapshot()),
-            (LibraryBrowseCoreError::GenerationExhausted, before)
-        );
-    }
-
-    #[test]
-    fn scheduling_returns_sequence_exhaustion_without_mutation() {
-        let mut core = LibraryBrowseCore {
-            source_id: Some("movies".to_owned()),
-            enabled: true,
-            generation: 1,
-            next_sequence: u32::MAX,
-            pages: BTreeMap::from([(
-                0,
-                StoredPage::Loaded(LoadedPage {
-                    total_record_count: 80,
-                    item_count: 24,
-                    has_more: true,
-                }),
-            )]),
-            pending: BTreeMap::new(),
-            retry_requested: BTreeSet::new(),
-            display_indexes: Vec::new(),
-            retain_loaded_pages: false,
-        };
-        let before = core.snapshot();
-
-        let error = core
-            .dispatch(LibraryBrowseAction::WindowChanged {
-                display_indexes: vec![24],
-            })
-            .expect_err("sequence should be exhausted");
-        assert_eq!(
-            (error, core.snapshot()),
-            (LibraryBrowseCoreError::SequenceExhausted, before)
-        );
-    }
-
     const TOTAL: u32 = LIBRARY_BROWSE_PAGE_SIZE * 10;
 
     fn configure_enabled(core: &mut LibraryBrowseCore) -> LibraryBrowseLoadToken {
@@ -699,17 +645,15 @@ mod tests {
                 source_id: "movies".to_owned(),
                 enabled: true,
             })
-            .expect("configure should succeed");
+            .unwrap();
         update
             .commands
             .iter()
-            .find_map(|command| match command {
+            .find_map(|cmd| match cmd {
                 LibraryBrowseCommand::LoadPage { token, .. } => Some(*token),
-                LibraryBrowseCommand::ResetViewport
-                | LibraryBrowseCommand::CancelLoad { .. }
-                | LibraryBrowseCommand::ReleasePages { .. } => None,
+                _ => None,
             })
-            .expect("bootstrap load should be scheduled")
+            .expect("bootstrap load")
     }
 
     fn settle_loaded(
@@ -727,44 +671,24 @@ mod tests {
                 has_more: start_index + LIBRARY_BROWSE_PAGE_SIZE < TOTAL,
             },
         })
-        .expect("loaded page should settle")
-    }
-
-    fn settle_failed(core: &mut LibraryBrowseCore, token: LibraryBrowseLoadToken) {
-        core.dispatch(LibraryBrowseAction::PageSettled {
-            token,
-            outcome: LibraryBrowsePageOutcome::Failed {
-                failure: LibraryBrowseFailure {
-                    message: "flaky".to_owned(),
-                    retryable: true,
-                },
-            },
-        })
-        .expect("failed page should settle");
+        .unwrap()
     }
 
     fn move_window(core: &mut LibraryBrowseCore, start: u32) -> LibraryBrowseUpdate {
         core.dispatch(LibraryBrowseAction::WindowChanged {
             display_indexes: (start..start + LIBRARY_BROWSE_PAGE_SIZE).collect(),
         })
-        .expect("window change should dispatch")
+        .unwrap()
     }
 
     fn settle_all_loads(core: &mut LibraryBrowseCore, update: &LibraryBrowseUpdate) {
-        let loads: Vec<(LibraryBrowseLoadToken, u32)> = update
-            .commands
-            .iter()
-            .filter_map(|command| match command {
-                LibraryBrowseCommand::LoadPage {
-                    token, start_index, ..
-                } => Some((*token, *start_index)),
-                LibraryBrowseCommand::ResetViewport
-                | LibraryBrowseCommand::CancelLoad { .. }
-                | LibraryBrowseCommand::ReleasePages { .. } => None,
-            })
-            .collect();
-        for (token, start_index) in loads {
-            settle_loaded(core, token, start_index);
+        for cmd in &update.commands {
+            if let LibraryBrowseCommand::LoadPage {
+                token, start_index, ..
+            } = cmd
+            {
+                settle_loaded(core, *token, *start_index);
+            }
         }
     }
 
@@ -772,67 +696,96 @@ mod tests {
         update
             .commands
             .iter()
-            .filter_map(|command| match command {
+            .filter_map(|cmd| match cmd {
                 LibraryBrowseCommand::LoadPage { start_index, .. } => Some(*start_index),
-                LibraryBrowseCommand::ResetViewport
-                | LibraryBrowseCommand::CancelLoad { .. }
-                | LibraryBrowseCommand::ReleasePages { .. } => None,
+                _ => None,
             })
             .collect()
     }
 
     fn released_starts(update: &LibraryBrowseUpdate) -> Vec<u32> {
-        let mut released = Vec::new();
-        for command in &update.commands {
-            if let LibraryBrowseCommand::ReleasePages { page_starts } = command {
-                released.extend(page_starts.iter().copied());
-            }
+        update
+            .commands
+            .iter()
+            .flat_map(|cmd| match cmd {
+                LibraryBrowseCommand::ReleasePages { page_starts } => page_starts.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn exhausted_generation_or_sequence_fails_without_mutation() {
+        let mut gen_core = LibraryBrowseCore {
+            generation: u32::MAX,
+            ..LibraryBrowseCore::new()
+        };
+        let before = gen_core.snapshot();
+        let err = gen_core
+            .dispatch(LibraryBrowseAction::Configure {
+                source_id: "movies".to_owned(),
+                enabled: true,
+            })
+            .unwrap_err();
+        assert_eq!(
+            (err, gen_core.snapshot()),
+            (LibraryBrowseCoreError::GenerationExhausted, before)
+        );
+
+        let mut seq_core = LibraryBrowseCore {
+            source_id: Some("movies".to_owned()),
+            enabled: true,
+            generation: 1,
+            next_sequence: u32::MAX,
+            pages: BTreeMap::from([(
+                0,
+                StoredPage::Loaded(LoadedPage {
+                    total_record_count: 80,
+                    item_count: 24,
+                    has_more: true,
+                }),
+            )]),
+            ..LibraryBrowseCore::new()
+        };
+        let before = seq_core.snapshot();
+        let err = seq_core
+            .dispatch(LibraryBrowseAction::WindowChanged {
+                display_indexes: vec![24],
+            })
+            .unwrap_err();
+        assert_eq!(
+            (err, seq_core.snapshot()),
+            (LibraryBrowseCoreError::SequenceExhausted, before)
+        );
+    }
+
+    #[test]
+    fn loaded_page_retention_policy_evicts_by_default_and_releases_failed_pages() {
+        for retain in [false, true] {
+            let mut core = LibraryBrowseCore::new();
+            core.set_retain_loaded_pages(retain);
+            let bootstrap = configure_enabled(&mut core);
+            settle_loaded(&mut core, bootstrap, 0);
+            let forward = move_window(&mut core, LIBRARY_BROWSE_PAGE_SIZE);
+            settle_all_loads(&mut core, &forward);
+
+            let further = move_window(&mut core, LIBRARY_BROWSE_PAGE_SIZE * 2);
+            let expected = if retain {
+                vec![]
+            } else {
+                vec![LIBRARY_BROWSE_PAGE_SIZE]
+            };
+            assert_eq!(released_starts(&further), expected);
+            settle_all_loads(&mut core, &further);
+
+            let back = move_window(&mut core, LIBRARY_BROWSE_PAGE_SIZE);
+            assert_eq!(
+                requested_starts(&back).contains(&LIBRARY_BROWSE_PAGE_SIZE),
+                !retain
+            );
         }
-        released
-    }
 
-    #[test]
-    fn default_policy_evicts_loaded_pages_outside_the_window() {
-        let mut core = LibraryBrowseCore::new();
-        let bootstrap = configure_enabled(&mut core);
-        settle_loaded(&mut core, bootstrap, 0);
-        let forward = move_window(&mut core, LIBRARY_BROWSE_PAGE_SIZE);
-        settle_all_loads(&mut core, &forward);
-
-        let further = move_window(&mut core, LIBRARY_BROWSE_PAGE_SIZE * 2);
-        assert_eq!(released_starts(&further), vec![LIBRARY_BROWSE_PAGE_SIZE]);
-        settle_all_loads(&mut core, &further);
-
-        let back = move_window(&mut core, LIBRARY_BROWSE_PAGE_SIZE);
-        assert!(
-            requested_starts(&back).contains(&LIBRARY_BROWSE_PAGE_SIZE),
-            "evicted page should be refetched on return"
-        );
-    }
-
-    #[test]
-    fn retain_policy_keeps_loaded_pages_across_window_moves() {
-        let mut core = LibraryBrowseCore::new();
-        core.set_retain_loaded_pages(true);
-        let bootstrap = configure_enabled(&mut core);
-        settle_loaded(&mut core, bootstrap, 0);
-        let forward = move_window(&mut core, LIBRARY_BROWSE_PAGE_SIZE);
-        settle_all_loads(&mut core, &forward);
-
-        let further = move_window(&mut core, LIBRARY_BROWSE_PAGE_SIZE * 2);
-        assert!(released_starts(&further).is_empty());
-        settle_all_loads(&mut core, &further);
-
-        let back = move_window(&mut core, LIBRARY_BROWSE_PAGE_SIZE);
-        assert!(released_starts(&back).is_empty());
-        assert!(
-            requested_starts(&back).is_empty(),
-            "retained page should not be refetched on return"
-        );
-    }
-
-    #[test]
-    fn retain_policy_still_releases_failed_pages_outside_the_window() {
+        // Retain policy still releases failed pages outside the window so returning retries them.
         let mut core = LibraryBrowseCore::new();
         core.set_retain_loaded_pages(true);
         let bootstrap = configure_enabled(&mut core);
@@ -841,24 +794,112 @@ mod tests {
         let lookahead = initial
             .commands
             .iter()
-            .find_map(|command| match command {
+            .find_map(|cmd| match cmd {
                 LibraryBrowseCommand::LoadPage { token, .. } => Some(*token),
-                LibraryBrowseCommand::ResetViewport
-                | LibraryBrowseCommand::CancelLoad { .. }
-                | LibraryBrowseCommand::ReleasePages { .. } => None,
+                _ => None,
             })
-            .expect("lookahead load should be scheduled");
-        settle_failed(&mut core, lookahead);
-
+            .unwrap();
+        core.dispatch(LibraryBrowseAction::PageSettled {
+            token: lookahead,
+            outcome: LibraryBrowsePageOutcome::Failed {
+                failure: LibraryBrowseFailure {
+                    message: "flaky".to_owned(),
+                    retryable: true,
+                },
+            },
+        })
+        .unwrap();
         let away = move_window(&mut core, LIBRARY_BROWSE_PAGE_SIZE * 2);
         assert_eq!(released_starts(&away), vec![LIBRARY_BROWSE_PAGE_SIZE]);
         settle_all_loads(&mut core, &away);
+        assert!(requested_starts(&move_window(&mut core, 0)).contains(&LIBRARY_BROWSE_PAGE_SIZE));
+    }
 
-        let back = move_window(&mut core, 0);
-        assert!(
-            requested_starts(&back).contains(&LIBRARY_BROWSE_PAGE_SIZE),
-            "released failed page should be refetched on return"
+    #[test]
+    fn external_payload_release_handles_malformed_empty_and_out_of_window_pages() {
+        // Malformed metadata releases page 0 payload immediately and refuses Retry.
+        let mut core = LibraryBrowseCore::new();
+        let token = configure_enabled(&mut core);
+        let update = core
+            .dispatch(LibraryBrowseAction::PageSettled {
+                token,
+                outcome: LibraryBrowsePageOutcome::Loaded {
+                    start_index: 0,
+                    limit: LIBRARY_BROWSE_PAGE_SIZE,
+                    total_record_count: 80,
+                    item_count: 20,
+                    has_more: false,
+                },
+            })
+            .unwrap();
+        assert_eq!(released_starts(&update), vec![0]);
+        assert!(core
+            .dispatch(LibraryBrowseAction::Retry)
+            .unwrap()
+            .commands
+            .is_empty());
+
+        // Filtered empty page with remaining records stays Ready so continuation can load.
+        let mut core = LibraryBrowseCore::new();
+        let token = configure_enabled(&mut core);
+        let update = core
+            .dispatch(LibraryBrowseAction::PageSettled {
+                token,
+                outcome: LibraryBrowsePageOutcome::Loaded {
+                    start_index: 0,
+                    limit: LIBRARY_BROWSE_PAGE_SIZE,
+                    total_record_count: 25,
+                    item_count: 0,
+                    has_more: true,
+                },
+            })
+            .unwrap();
+        assert!(matches!(
+            update.snapshot.status,
+            LibraryBrowseStatus::Ready {
+                mode: LibraryBrowseMode::Virtual,
+                total_record_count: 25,
+                ..
+            }
+        ));
+        assert_eq!(
+            requested_starts(&move_window(&mut core, LIBRARY_BROWSE_PAGE_SIZE)),
+            vec![LIBRARY_BROWSE_PAGE_SIZE]
         );
+
+        // Settling an out-of-window page releases its payload before scheduling the newly visible page.
+        let mut core = LibraryBrowseCore::new();
+        let page_zero = configure_enabled(&mut core);
+        settle_loaded(&mut core, page_zero, 0);
+        let window = core
+            .dispatch(LibraryBrowseAction::WindowChanged {
+                display_indexes: vec![49, 48, 49, 999, 72],
+            })
+            .unwrap();
+        assert_eq!(window.snapshot.slots.len(), 3);
+        let first_pending = window
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                LibraryBrowseCommand::LoadPage { token, .. } => Some(*token),
+                _ => None,
+            })
+            .unwrap();
+        assert!(core
+            .dispatch(LibraryBrowseAction::WindowChanged {
+                display_indexes: vec![192]
+            })
+            .unwrap()
+            .commands
+            .is_empty());
+        let settled = settle_loaded(&mut core, first_pending, 48);
+        assert!(matches!(
+            settled.commands.as_slice(),
+            [
+                LibraryBrowseCommand::ReleasePages { page_starts },
+                LibraryBrowseCommand::LoadPage { start_index: 192, .. }
+            ] if page_starts == &[48]
+        ));
     }
 
     #[test]

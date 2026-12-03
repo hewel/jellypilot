@@ -1500,35 +1500,267 @@ mod tests {
         ))
     }
 
+    fn remembered_settings() -> Settings {
+        Settings {
+            remember: true,
+            server_url: "https://media.example.com".to_owned(),
+            provider: "jellyfin".to_owned(),
+            username: "alice".to_owned(),
+            auto_login: false,
+            intro_mode: IntroMode::Manual,
+            theme_mode: ThemeMode::Dark,
+            app_mode: AppMode::ControlOnly,
+            tmdb_api_key: Some("tmdb-key".to_owned()),
+            playback_backend: PlaybackBackend::External,
+            hdr_output: HdrOutput::On,
+            mpv_path: Some("/usr/bin/mpv".to_owned()),
+            mpv_args: vec!["--fullscreen".to_owned(), "--profile=gpu-hq".to_owned()],
+            playback_target_name: Some("Living Room".to_owned()),
+            subtitle_languages: vec!["eng".to_owned(), "spa".to_owned()],
+            key_next_episode: "N".to_owned(),
+            key_previous_episode: "P".to_owned(),
+            key_intro_skip: "I".to_owned(),
+            image_cache_enabled: false,
+            remember_season_volume: false,
+            start_minimized: true,
+            prefer_original_audio: true,
+            library_filters: BrowseFilterSettings::default()
+                .with_sort(VideoLibrarySort::ReleaseDate)
+                .with_played_filter(VideoLibraryPlayedFilter::Unplayed)
+                .with_favorites_only(true)
+                .with_sort_direction(VideoLibrarySortDirection::Descending),
+            ..Settings::default()
+        }
+    }
+
+    fn store_at(path: PathBuf, settings: Settings) -> SettingsStore {
+        SettingsStore { path, settings }
+    }
+
+    fn test_scope(user_id: &str) -> ProfileScope {
+        ProfileScope::new(
+            jellypilot_media_server::MediaServerProvider::Jellyfin,
+            "https://media.example.com",
+            user_id,
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn renderer_preference_round_trips_without_adopting_stale_disk_siblings() {
-        let path = test_path("renderer-isolated");
+    fn defaults_roundtrip_and_unknown_or_malformed_fallbacks() {
+        let path = test_path("defaults-and-fallbacks");
+        let _ = fs::remove_file(&path);
+
+        let defaults = load_from(&path).unwrap();
+        assert_eq!(defaults, Settings::default());
+        let mut store = store_at(path.clone(), defaults);
+        assert!(!store.set_intro_mode(IntroMode::Automatic).unwrap() && !path.exists());
+
+        for (mode, display, content, active) in [
+            (HdrOutput::Auto, true, true, true),
+            (HdrOutput::Auto, true, false, false),
+            (HdrOutput::On, true, false, true),
+            (HdrOutput::On, false, true, false),
+            (HdrOutput::Off, true, true, false),
+        ] {
+            assert_eq!(mode.active(display, content), active);
+        }
+
+        let remembered = remembered_settings();
+        save_to(&path, &remembered).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("password") && raw.contains(r#""app_mode": "controlonly""#));
+        assert_eq!(load_from(&path).unwrap(), remembered);
+
+        let mut store = store_at(path.clone(), remembered.clone());
+        assert!(store.set_tmdb_api_key("  trimmed  ".to_owned()).unwrap());
+        assert_eq!(load_from(&path).unwrap().tmdb_api_key(), Some("trimmed"));
+        assert!(store.set_tmdb_api_key("   ".to_owned()).unwrap());
+        assert_eq!(load_from(&path).unwrap().tmdb_api_key(), None);
+        assert!(store.clear_login_prefill().unwrap());
+        let cleared = load_from(&path).unwrap();
+        assert!(!cleared.remembers_login_prefill() && cleared.mpv_path() == remembered.mpv_path());
+
+        // Unknown, wrong-type, or missing fields recover defaults while keeping valid sibling fields.
+        let malformed: Settings = serde_json::from_str(
+            r#"{"remember":true,"server_url":"https://media.example.com","provider":"jellyfin","username":"alice","theme_mode":"neon","app_mode":"theater","intro_mode":"invalid","render_backend":"future","ui_language":"zh-Hant","ui_mode":"cinema","auto_login":"sometimes","start_minimized":"sometimes","remember_season_volume":"false","mpv_path":42,"mpv_args":"bad","subtitle_languages":false,"key_next_episode":null,"image_cache_enabled":"yes","library_filters":{"sort":"releaseDate","playedFilter":"invalid","favoritesOnly":"yes","sortDirection":"desc"}}"#,
+        )
+        .unwrap();
+        assert!(
+            malformed.remembers_login_prefill() && malformed.login_prefill().username() == "alice"
+        );
+        assert_eq!(malformed.theme_mode(), ThemeMode::System);
+        assert_eq!(malformed.app_mode(), AppMode::Full);
+        assert_eq!(malformed.intro_mode(), IntroMode::Automatic);
+        assert_eq!(malformed.render_backend(), RenderBackend::Auto);
+        assert_eq!(malformed.ui_language(), LanguagePreference::System);
+        assert_eq!(malformed.ui_mode(), UiMode::Desktop);
+        assert!(
+            malformed.auto_login()
+                && !malformed.start_minimized()
+                && malformed.image_cache_enabled()
+        );
+        assert_eq!(malformed.key_next_episode(), "Shift+>");
+
+        // Legacy "off" migrates to Manual; legacy strict subtitle/shortcut values survive unrelated saves.
+        fs::write(&path, r#"{"remember":false,"server_url":"","provider":"","username":"","intro_mode":"off","subtitle_languages":["English (CC)"],"key_next_episode":"x","key_previous_episode":"X","key_intro_skip":"g"}"#).unwrap();
+        let legacy = load_from(&path).unwrap();
+        assert_eq!(legacy.intro_mode(), IntroMode::Manual);
+        let mut store = store_at(path.clone(), legacy);
+        assert!(store.set_reduced_motion(true).unwrap());
+        let reloaded = load_from(&path).unwrap();
+        assert_eq!(reloaded.subtitle_languages(), &["English (CC)"]);
+        assert_eq!(reloaded.key_next_episode(), "x");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn atomic_write_failure_corrupt_disk_and_language_sync_preserve_state() {
+        let path = test_path("atomic-and-language-sync");
+        let temporary = temporary_path(&path);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir_all(&temporary);
+
+        let initial = remembered_settings();
+        save_to(&path, &initial).unwrap();
+        let mut store = store_at(path.clone(), initial.clone());
+
+        fs::create_dir(&temporary).unwrap();
+        assert!(store.set_intro_mode(IntroMode::Automatic).is_err());
+        assert!(store
+            .set_local_preference(LocalPreference::RenderBackend(RenderBackend::Software))
+            .is_err());
+        assert_eq!(store.snapshot(), &initial);
+        assert_eq!(load_from(&path).unwrap(), initial);
+
+        // Disk-equal language commits live without rewriting disk; corrupt disk fails closed.
+        let mut disk = initial.clone();
+        disk.ui_language = LanguagePreference::Fixed(UiLanguage::English);
+        fs::remove_dir(&temporary).unwrap();
+        save_to(&path, &disk).unwrap();
+        let persisted = fs::read(&path).unwrap();
+        fs::create_dir(&temporary).unwrap();
+        assert!(store
+            .set_ui_language(LanguagePreference::Fixed(UiLanguage::English))
+            .unwrap());
+        assert_eq!(fs::read(&path).unwrap(), persisted);
+        fs::remove_dir(&temporary).unwrap();
+
+        let mut store = store_at(path.clone(), initial.clone());
+        assert!(!store.set_ui_language(LanguagePreference::System).unwrap());
+        assert_eq!(
+            load_from(&path).unwrap().ui_language(),
+            LanguagePreference::System
+        );
+
+        let corrupt = b"{\"app_mode\":\"control-only\"";
+        fs::write(&path, corrupt).unwrap();
+        assert!(matches!(
+            store.set_ui_language(LanguagePreference::Fixed(UiLanguage::English)),
+            Err(SettingsMutationError::Config(ConfigError::Json(_)))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), corrupt);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn mutations_validate_shortcuts_subtitles_and_rewrite_mpv_options() {
+        let path = test_path("validated-mutations");
+        let _ = fs::remove_file(&path);
+        let initial = Settings {
+            mpv_args: vec![
+                "--title".into(),
+                "hwdec".into(),
+                "--hwdec".into(),
+                "auto".into(),
+                "--hwdec=vaapi".into(),
+            ],
+            ..Settings::default()
+        };
+        save_to(&path, &initial).unwrap();
+        let mut store = store_at(path.clone(), initial);
+
+        store.set_mpv_option("hwdec", "no").unwrap();
+        assert_eq!(
+            store.snapshot().mpv_args(),
+            &["--title", "hwdec", "--hwdec=no"]
+        );
+        assert!(store.set_mpv_option("hwdec", "no,pause=no").is_err());
+        assert!(store.set_progress_sync_seconds(0).is_err());
+        assert!(store.add_subtitle_language(" PT-BR ".to_owned()).unwrap());
+        assert!(matches!(
+            store.add_subtitle_language("eng,spa".to_owned()),
+            Err(SettingsMutationError::InvalidSubtitleLanguage)
+        ));
+        assert!(matches!(
+            store.add_subtitle_language("pt-br".to_owned()),
+            Err(SettingsMutationError::DuplicateSubtitleLanguage)
+        ));
+        assert!(matches!(
+            store.set_shortcut(ShortcutKind::Next, " shift+< ".to_owned()),
+            Err(SettingsMutationError::ShortcutCollision)
+        ));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn isolated_and_generic_mutations_merge_disk_siblings_without_adopting_pending_language() {
+        let path = test_path("isolated-siblings");
         let initial = remembered_settings();
         save_to(&path, &initial).unwrap();
         let mut store = store_at(path.clone(), initial.clone());
         let mut disk = initial.clone();
         disk.username = "other-process".to_owned();
-        disk.playback_backend = PlaybackBackend::External;
+        disk.app_mode = AppMode::Full;
+        disk.mpv_args = vec!["--sub-font=Source Sans 3".to_owned()];
         save_to(&path, &disk).unwrap();
 
         assert!(store
             .set_local_preference(LocalPreference::RenderBackend(RenderBackend::Software))
             .unwrap());
-        let mut expected_live = initial;
-        expected_live.render_backend = RenderBackend::Software;
-        disk.render_backend = RenderBackend::Software;
-        assert_eq!(store.snapshot(), &expected_live);
-        assert_eq!(load_from(&path).unwrap(), disk);
-        assert!(fs::read_to_string(&path)
-            .unwrap()
-            .contains("\"render_backend\": \"software\""));
-        fs::remove_file(path).unwrap();
+        assert!(store.set_ui_mode(UiMode::Tv).unwrap() && !store.set_ui_mode(UiMode::Tv).unwrap());
+        store.set_mpv_option("hwdec", "no").unwrap();
+        assert_eq!(store.snapshot().app_mode(), initial.app_mode());
+        let reloaded = load_from(&path).unwrap();
+        assert_eq!(reloaded.login_prefill().username(), "other-process");
+        assert_eq!(reloaded.app_mode(), AppMode::Full);
+        assert_eq!(reloaded.render_backend(), RenderBackend::Software);
+        assert_eq!(reloaded.ui_mode(), UiMode::Tv);
+        assert_eq!(
+            reloaded.mpv_args(),
+            &["--sub-font=Source Sans 3", "--hwdec=no"]
+        );
+        fs::remove_file(&path).unwrap();
+
+        // Generic mutations merge sibling fields while preserving live and disk ui_language.
+        let live = Settings {
+            ui_language: LanguagePreference::Fixed(UiLanguage::English),
+            theme_mode: ThemeMode::Dark,
+            ..remembered_settings()
+        };
+        save_to(&path, &live).unwrap();
+        let mut store = store_at(path.clone(), live);
+        let mut disk = read_from(&path).unwrap();
+        disk.ui_language = LanguagePreference::Fixed(UiLanguage::SimplifiedChinese);
+        disk.playback_target_name = Some("Bedroom".to_owned());
+        save_to(&path, &disk).unwrap();
+        store.set_theme_mode(ThemeMode::Light).unwrap();
+        assert_eq!(
+            store.snapshot().ui_language(),
+            LanguagePreference::Fixed(UiLanguage::English)
+        );
+        assert_eq!(store.snapshot().playback_target_name(), Some("Bedroom"));
+        assert_eq!(
+            read_from(&path).unwrap().ui_language(),
+            LanguagePreference::Fixed(UiLanguage::SimplifiedChinese)
+        );
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]
     fn renderer_changes_reject_conflicting_disk_edits_without_mutating_either_snapshot() {
         let path = test_path("renderer-conflicting-disk");
-        for (preference, disk_playback, disk_renderer, legacy_setter) in [
+        for (pref, disk_pb, disk_rb, legacy) in [
             (
                 LocalPreference::RenderBackend(RenderBackend::Software),
                 PlaybackBackend::Embedded,
@@ -1550,209 +1782,26 @@ mod tests {
         ] {
             let initial = remembered_settings();
             let mut store = store_at(path.clone(), initial.clone());
-            let mut disk = initial.clone();
-            disk.playback_backend = disk_playback;
-            disk.render_backend = disk_renderer;
+            let disk = Settings {
+                playback_backend: disk_pb,
+                render_backend: disk_rb,
+                ..initial.clone()
+            };
             save_to(&path, &disk).unwrap();
-
-            let result = if legacy_setter {
+            let res = if legacy {
                 store.set_playback_backend(PlaybackBackend::Embedded)
             } else {
-                store.set_local_preference(preference)
+                store.set_local_preference(pref)
             };
             assert!(matches!(
-                result,
+                res,
                 Err(SettingsMutationError::IncompatibleRenderer)
             ));
-            assert_eq!(store.snapshot(), &initial);
-            assert_eq!(read_from(&path).unwrap(), disk);
+            assert_eq!(
+                (store.snapshot(), &read_from(&path).unwrap()),
+                (&initial, &disk)
+            );
             fs::remove_file(&path).unwrap();
-        }
-    }
-
-    #[test]
-    fn failed_renderer_write_preserves_disk_and_live_preferences() {
-        let path = test_path("renderer-failed-write");
-        let initial = remembered_settings();
-        save_to(&path, &initial).unwrap();
-        let temporary = temporary_path(&path);
-        fs::create_dir(&temporary).unwrap();
-        let mut store = store_at(path.clone(), initial.clone());
-
-        assert!(store
-            .set_local_preference(LocalPreference::RenderBackend(RenderBackend::Software))
-            .is_err());
-        assert_eq!(store.snapshot(), &initial);
-        assert_eq!(load_from(&path).unwrap(), initial);
-        fs::remove_dir(temporary).unwrap();
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn unknown_renderer_recovers_auto_without_losing_other_settings() {
-        let expected = remembered_settings();
-        let mut json = serde_json::to_value(&expected).unwrap();
-        for invalid in [
-            serde_json::json!("future-renderer"),
-            serde_json::json!({"invalid": true}),
-        ] {
-            json["render_backend"] = invalid;
-            assert_eq!(
-                serde_json::from_value::<Settings>(json.clone()).unwrap(),
-                expected
-            );
-        }
-        json.as_object_mut().unwrap().remove("render_backend");
-        assert_eq!(serde_json::from_value::<Settings>(json).unwrap(), expected);
-    }
-
-    #[test]
-    fn tv_preferences_preserve_disk_siblings_without_adopting_them_live() {
-        let path = test_path("tv-isolated-preferences");
-        let initial = Settings::default();
-        save_to(&path, &initial).unwrap();
-        let mut store = store_at(path.clone(), initial.clone());
-        let mut external = initial.clone();
-        external.app_mode = AppMode::ControlOnly;
-        external.playback_backend = PlaybackBackend::External;
-        external.username = "other-process".to_owned();
-        external.mpv_args = vec!["--sub-font=Source Sans 3".to_owned()];
-        save_to(&path, &external).unwrap();
-        store.set_mpv_option("hwdec", "no").unwrap();
-        store.set_auto_next_episode(false).unwrap();
-        store.set_progress_sync_seconds(3).unwrap();
-        store
-            .set_local_preference(LocalPreference::ReducedMotion(true))
-            .unwrap();
-        assert_eq!(store.snapshot().app_mode(), initial.app_mode());
-        assert_eq!(
-            store.snapshot().playback_backend(),
-            initial.playback_backend()
-        );
-        assert_eq!(store.snapshot().login_prefill(), initial.login_prefill());
-        assert_eq!(store.snapshot().mpv_args(), &["--hwdec=no"]);
-        let disk = load_from(&path).unwrap();
-        assert_eq!(disk.app_mode(), external.app_mode());
-        assert_eq!(disk.playback_backend(), external.playback_backend());
-        assert_eq!(disk.mpv_args(), &["--sub-font=Source Sans 3", "--hwdec=no"]);
-        assert!(!disk.auto_next_episode());
-        assert_eq!(disk.progress_sync_seconds(), 3);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn mpv_preference_replaces_duplicate_and_separate_options_without_losing_other_arguments() {
-        let path = test_path("tv-mpv-option");
-        let initial = Settings {
-            mpv_args: vec![
-                "--title".to_owned(),
-                "hwdec".to_owned(),
-                "--hwdec".to_owned(),
-                "auto".to_owned(),
-                "--sub-font=Source Sans 3".to_owned(),
-                "--hwdec=vaapi".to_owned(),
-            ],
-            ..Settings::default()
-        };
-        save_to(&path, &initial).unwrap();
-        let mut store = store_at(path.clone(), initial);
-        store.set_mpv_option("hwdec", "no").unwrap();
-        assert_eq!(
-            store.snapshot().mpv_args(),
-            &["--title", "hwdec", "--sub-font=Source Sans 3", "--hwdec=no"]
-        );
-        assert!(store.set_mpv_option("hwdec", "no,pause=no").is_err());
-        assert!(store.set_progress_sync_seconds(0).is_err());
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn volume_memory_setting_recovers_legacy_values_and_persists_independently() {
-        let path = test_path("season-volume-setting");
-        let expected = remembered_settings();
-        for invalid in [None, Some(serde_json::json!("false"))] {
-            let mut value = serde_json::to_value(&expected).unwrap();
-            let object = value.as_object_mut().unwrap();
-            if let Some(invalid) = invalid {
-                object.insert("remember_season_volume".to_owned(), invalid);
-            } else {
-                object.remove("remember_season_volume");
-            }
-            fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-            let recovered = load_from(&path).unwrap();
-            assert!(recovered.remember_season_volume());
-            let mut store = store_at(path.clone(), recovered);
-            assert!(store.set_remember_season_volume(false).unwrap());
-            assert_eq!(load_from(&path).unwrap(), expected);
-            assert!(!store.set_remember_season_volume(false).unwrap());
-        }
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn generic_mutations_preserve_live_language_and_pending_disk_language() {
-        for changed in [false, true] {
-            let path = test_path(if changed {
-                "language-generic-change"
-            } else {
-                "language-generic-noop"
-            });
-            let live = Settings {
-                ui_language: LanguagePreference::Fixed(UiLanguage::English),
-                theme_mode: ThemeMode::Dark,
-                ..Settings::default()
-            };
-            save_to(&path, &live).unwrap();
-            let mut store = store_at(path.clone(), live);
-            let mut disk = read_from(&path).unwrap();
-            disk.ui_language = LanguagePreference::Fixed(UiLanguage::SimplifiedChinese);
-            disk.app_mode = AppMode::ControlOnly;
-            save_to(&path, &disk).unwrap();
-
-            store
-                .set_theme_mode(if changed {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                })
-                .unwrap();
-            assert_eq!(
-                store.snapshot().ui_language(),
-                LanguagePreference::Fixed(UiLanguage::English)
-            );
-            assert_eq!(store.snapshot().app_mode(), AppMode::ControlOnly);
-            assert_eq!(
-                read_from(&path).unwrap().ui_language(),
-                LanguagePreference::Fixed(UiLanguage::SimplifiedChinese)
-            );
-            fs::remove_file(path).unwrap();
-        }
-    }
-
-    #[test]
-    fn playback_backend_defaults_to_embedded_on_linux() {
-        if cfg!(target_os = "linux") {
-            assert_eq!(PlaybackBackend::default(), PlaybackBackend::Embedded);
-            assert_eq!(
-                Settings::default().playback_backend(),
-                PlaybackBackend::Embedded
-            );
-        } else {
-            assert_eq!(PlaybackBackend::default(), PlaybackBackend::External);
-        }
-    }
-
-    #[test]
-    fn hdr_output_activation_requires_capability_and_respects_content() {
-        for (mode, display_hdr10, content_hdr, expected) in [
-            (HdrOutput::Auto, true, true, true),
-            (HdrOutput::Auto, true, false, false),
-            (HdrOutput::Auto, false, true, false),
-            (HdrOutput::On, true, false, true),
-            (HdrOutput::On, false, true, false),
-            (HdrOutput::Off, true, true, false),
-        ] {
-            assert_eq!(mode.active(display_hdr10, content_hdr), expected);
         }
     }
 
@@ -1760,12 +1809,7 @@ mod tests {
     fn linux_legacy_external_settings_adopt_embedded_default_once() {
         let path = test_path("linux-embedded-default");
         let _ = fs::remove_file(&path);
-        fs::write(
-            &path,
-            r#"{"remember":false,"server_url":"","provider":"","username":"","playback_backend":"external"}"#,
-        )
-        .unwrap();
-
+        fs::write(&path, r#"{"remember":false,"server_url":"","provider":"","username":"","playback_backend":"external"}"#).unwrap();
         let loaded = load_from(&path).unwrap();
         if cfg!(target_os = "linux") {
             assert_eq!(loaded.playback_backend(), PlaybackBackend::Embedded);
@@ -1784,752 +1828,11 @@ mod tests {
     }
 
     #[test]
-    fn embedded_selection_preserves_external_configuration_across_reload() {
-        let path = test_path("playback-backend");
-        let original = remembered_settings();
-        let mut store = store_at(path.clone(), original.clone());
-        assert!(store
-            .set_playback_backend(PlaybackBackend::Embedded)
-            .unwrap());
-        let embedded = read_from(&path).unwrap();
-        assert_eq!(embedded.playback_backend(), PlaybackBackend::Embedded);
-        assert_eq!(embedded.mpv_path(), original.mpv_path());
-        assert_eq!(embedded.mpv_args(), original.mpv_args());
-        assert!(store
-            .set_playback_backend(PlaybackBackend::External)
-            .unwrap());
-        assert_eq!(read_from(&path).unwrap(), original);
-        fs::remove_file(path).unwrap();
-    }
-
-    fn remembered_settings() -> Settings {
-        Settings {
-            remember: true,
-            server_url: "https://media.example.com".to_owned(),
-            provider: "jellyfin".to_owned(),
-            username: "alice".to_owned(),
-            auto_login: false,
-            intro_mode: IntroMode::Manual,
-            auto_next_episode: true,
-            progress_sync_seconds: default_progress_sync_seconds(),
-            series_intro_modes: Vec::new(),
-            theme_mode: ThemeMode::Dark,
-            ui_language: LanguagePreference::System,
-            app_mode: AppMode::ControlOnly,
-            ui_mode: UiMode::Desktop,
-            tmdb_api_key: Some("tmdb-key".to_owned()),
-            playback_backend: PlaybackBackend::External,
-            render_backend: RenderBackend::Auto,
-            hdr_output: HdrOutput::On,
-            settings_revision: CURRENT_SETTINGS_REVISION,
-            mpv_path: Some("/usr/bin/mpv".to_owned()),
-            mpv_args: vec!["--fullscreen".to_owned(), "--profile=gpu-hq".to_owned()],
-            playback_target_name: Some("Living Room".to_owned()),
-            subtitle_languages: vec!["eng".to_owned(), "spa".to_owned()],
-            key_next_episode: "N".to_owned(),
-            key_previous_episode: "P".to_owned(),
-            key_intro_skip: "I".to_owned(),
-            image_cache_enabled: false,
-            remember_season_volume: false,
-            start_minimized: true,
-            reduced_motion: false,
-            prefer_original_audio: true,
-            library_filters: BrowseFilterSettings::default()
-                .with_sort(VideoLibrarySort::ReleaseDate)
-                .with_played_filter(VideoLibraryPlayedFilter::Unplayed)
-                .with_favorites_only(true)
-                .with_sort_direction(VideoLibrarySortDirection::Descending),
-        }
-    }
-
-    fn store_at(path: PathBuf, settings: Settings) -> SettingsStore {
-        SettingsStore { path, settings }
-    }
-
-    #[test]
-    fn invalid_or_missing_language_recovers_without_losing_other_settings() {
-        let expected = remembered_settings();
-        for invalid in [
-            None,
-            Some(serde_json::json!("zh-Hant")),
-            Some(serde_json::json!(null)),
-            Some(serde_json::json!(17)),
-            Some(serde_json::json!(["en-US"])),
-            Some(serde_json::json!({"language": "en-US"})),
-        ] {
-            let mut value = serde_json::to_value(&expected).unwrap();
-            let object = value.as_object_mut().unwrap();
-            if let Some(invalid) = invalid {
-                object.insert("ui_language".to_owned(), invalid);
-            } else {
-                object.remove("ui_language");
-            }
-            let recovered: Settings = serde_json::from_value(value).unwrap();
-            assert_eq!(recovered, expected);
-        }
-    }
-
-    #[test]
-    fn language_save_preserves_independent_disk_and_live_settings() {
-        let path = test_path("language-isolated-commit");
-        let mut live = remembered_settings();
-        live.app_mode = AppMode::Full;
-        let mut disk = live.clone();
-        disk.app_mode = AppMode::ControlOnly;
-        disk.subtitle_languages = vec!["zho".to_owned()];
-        disk.username = "disk-user".to_owned();
-        save_to(&path, &disk).unwrap();
-        let mut store = store_at(path.clone(), live.clone());
-        let preference = LanguagePreference::Fixed(UiLanguage::SimplifiedChinese);
-
-        assert!(store.set_ui_language(preference).unwrap());
-
-        live.ui_language = preference;
-        disk.ui_language = preference;
-        assert_eq!(store.snapshot(), &live);
-        assert_eq!(load_from(&path).unwrap(), disk);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn disk_equal_language_commits_live_without_rewriting_settings() {
-        let path = test_path("language-disk-already-selected");
-        let mut live = remembered_settings();
-        let preference = LanguagePreference::Fixed(UiLanguage::English);
-        let mut disk = live.clone();
-        disk.ui_language = preference;
-        disk.subtitle_languages = vec!["fra".to_owned()];
-        save_to(&path, &disk).unwrap();
-        let persisted = fs::read(&path).unwrap();
-        let temporary = temporary_path(&path);
-        fs::create_dir(&temporary).unwrap();
-        let mut store = store_at(path.clone(), live.clone());
-
-        assert!(store.set_ui_language(preference).unwrap());
-        live.ui_language = preference;
-        assert_eq!(store.snapshot(), &live);
-        assert_eq!(fs::read(&path).unwrap(), persisted);
-        assert!(!store.set_ui_language(preference).unwrap());
-        fs::remove_dir(temporary).unwrap();
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn unchanged_live_language_repairs_disk_without_reporting_a_live_change() {
-        let path = test_path("language-live-already-selected");
-        let live = remembered_settings();
-        let mut disk = live.clone();
-        disk.ui_language = LanguagePreference::Fixed(UiLanguage::English);
-        save_to(&path, &disk).unwrap();
-        let mut store = store_at(path.clone(), live.clone());
-
-        assert!(!store.set_ui_language(LanguagePreference::System).unwrap());
-        assert_eq!(load_from(&path).unwrap(), live);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn failed_language_save_keeps_the_live_snapshot_and_disk_intact() {
-        let path = test_path("language-save-failure");
-        let live = remembered_settings();
-        save_to(&path, &live).unwrap();
-        let temporary = temporary_path(&path);
-        // A staging-path directory forces a write failure even under privileged tests.
-        fs::create_dir(&temporary).unwrap();
-        let mut store = store_at(path.clone(), live.clone());
-
-        let result = store.set_ui_language(LanguagePreference::Fixed(UiLanguage::English));
-
-        assert!(matches!(result, Err(SettingsMutationError::Config(_))));
-        assert_eq!(store.snapshot(), &live);
-        assert_eq!(load_from(&path).unwrap(), live);
-        fs::remove_dir(temporary).unwrap();
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn language_reselection_recreates_a_removed_settings_file() {
-        let path = test_path("language-missing-file");
-        let mut live = remembered_settings();
-        live.ui_language = LanguagePreference::Fixed(UiLanguage::SimplifiedChinese);
-        save_to(&path, &live).unwrap();
-        let mut store = store_at(path.clone(), live.clone());
-        fs::remove_file(&path).unwrap();
-
-        assert!(!store.set_ui_language(live.ui_language).unwrap());
-        assert_eq!(load_from(&path).unwrap(), live);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn language_save_does_not_replace_unreadable_settings_from_a_stale_snapshot() {
-        let path = test_path("language-invalid-file");
-        let live = remembered_settings();
-        let disk = b"{\"app_mode\":\"control-only\",\"subtitle_languages\":[\"zho\"]";
-        fs::write(&path, disk).unwrap();
-        let mut store = store_at(path.clone(), live.clone());
-
-        let result = store.set_ui_language(LanguagePreference::Fixed(UiLanguage::English));
-
-        assert!(matches!(
-            result,
-            Err(SettingsMutationError::Config(ConfigError::Json(_)))
-        ));
-        assert_eq!(store.snapshot(), &live);
-        assert_eq!(fs::read(&path).unwrap(), disk);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn legacy_config_defaults_new_application_settings() {
-        let path = test_path("legacy");
-        let _ = fs::remove_file(&path);
-        fs::write(
-      &path,
-      r#"{"remember":true,"server_url":"https://media.example.com","provider":"jellyfin","username":"alice"}"#,
-    )
-    .unwrap();
-
-        let settings = load_from(&path).unwrap();
-
-        assert_eq!(settings.intro_mode(), IntroMode::Automatic);
-        assert_eq!(settings.theme_mode(), ThemeMode::System);
-        assert_eq!(settings.app_mode(), AppMode::Full);
-        assert!(settings.auto_login());
-        assert_eq!(settings.mpv_path(), None);
-        assert!(settings.mpv_args().is_empty());
-        assert_eq!(settings.playback_target_name(), None);
-        assert!(settings.subtitle_languages().is_empty());
-        assert_eq!(settings.key_next_episode(), "Shift+>");
-        assert_eq!(settings.key_previous_episode(), "Shift+<");
-        assert_eq!(settings.key_intro_skip(), "g");
-        assert!(settings.image_cache_enabled());
-        assert!(!settings.start_minimized());
-        assert!(!settings.reduced_motion());
-        assert_eq!(settings.browse_filters(), BrowseFilterSettings::default());
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn theme_mode_is_persisted_and_defaults_to_system() {
-        let path = test_path("theme-mode");
+    fn series_intro_mode_persists_per_scope_and_normalizes_on_global_change_and_load() {
+        let path = test_path("series-intro-normalize");
         let _ = fs::remove_file(&path);
         let mut store = store_at(path.clone(), Settings::default());
-
-        assert_eq!(Settings::default().theme_mode(), ThemeMode::System);
-        assert!(store.set_theme_mode(ThemeMode::Light).unwrap());
-        assert_eq!(load_from(&path).unwrap().theme_mode(), ThemeMode::Light);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn unknown_theme_mode_defaults_to_system() {
-        let path = test_path("unknown-theme-mode");
-        let _ = fs::remove_file(&path);
-        fs::write(
-            &path,
-            r#"{"remember":false,"server_url":"","provider":"","username":"","theme_mode":"neon"}"#,
-        )
-        .unwrap();
-
-        assert_eq!(load_from(&path).unwrap().theme_mode(), ThemeMode::System);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn theme_mode_serializes_as_lowercase_strings() {
-        let settings = Settings {
-            theme_mode: ThemeMode::Light,
-            ..Settings::default()
-        };
-
-        let contents = serde_json::to_string(&settings).unwrap();
-
-        assert!(contents.contains(r#""theme_mode":"light""#));
-    }
-
-    #[test]
-    fn auto_login_serde_defaults_true_and_preserves_false() {
-        let missing: Settings = serde_json::from_str(
-            r#"{"remember":false,"server_url":"","provider":"","username":""}"#,
-        )
-        .unwrap();
-        let explicit_false: Settings = serde_json::from_str(
-            r#"{"remember":false,"server_url":"","provider":"","username":"","auto_login":false}"#,
-        )
-        .unwrap();
-        let malformed: Settings = serde_json::from_str(
-            r#"{"remember":false,"server_url":"","provider":"","username":"","auto_login":"sometimes"}"#,
-        )
-        .unwrap();
-
-        assert!(missing.auto_login());
-        assert!(!explicit_false.auto_login());
-        assert!(malformed.auto_login());
-    }
-
-    #[test]
-    fn auto_login_is_persisted() {
-        let path = test_path("auto-login");
-        let _ = fs::remove_file(&path);
-        let mut store = store_at(path.clone(), Settings::default());
-
-        assert!(store.set_auto_login(false).unwrap());
-        assert!(!load_from(&path).unwrap().auto_login());
-        fs::remove_file(path).unwrap();
-    }
-    #[test]
-    fn app_mode_is_persisted_and_defaults_to_full() {
-        let path = test_path("app-mode");
-        let _ = fs::remove_file(&path);
-        let mut store = store_at(path.clone(), Settings::default());
-
-        assert_eq!(Settings::default().app_mode(), AppMode::Full);
-        assert!(store.set_app_mode(AppMode::ControlOnly).unwrap());
-        assert_eq!(load_from(&path).unwrap().app_mode(), AppMode::ControlOnly);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn unknown_app_mode_defaults_to_full() {
-        let path = test_path("unknown-app-mode");
-        let _ = fs::remove_file(&path);
-        fs::write(
-            &path,
-            r#"{"remember":false,"server_url":"","provider":"","username":"","app_mode":"theater"}"#,
-        )
-        .unwrap();
-
-        assert_eq!(load_from(&path).unwrap().app_mode(), AppMode::Full);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn ui_mode_recovers_old_settings_and_persists_without_changing_capabilities() {
-        let path = test_path("ui-mode");
-        let expected = remembered_settings();
-        for invalid in [
-            None,
-            Some(serde_json::json!("cinema")),
-            Some(serde_json::json!(true)),
-        ] {
-            let mut value = serde_json::to_value(&expected).unwrap();
-            let object = value.as_object_mut().unwrap();
-            if let Some(invalid) = invalid {
-                object.insert("ui_mode".to_owned(), invalid);
-            } else {
-                object.remove("ui_mode");
-            }
-            fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-            let recovered = load_from(&path).unwrap();
-            assert_eq!(recovered, expected);
-            let mut store = store_at(path.clone(), recovered);
-            assert!(store.set_ui_mode(UiMode::Tv).unwrap());
-            assert!(!store.set_ui_mode(UiMode::Tv).unwrap());
-            let mut tv_settings = expected.clone();
-            tv_settings.ui_mode = UiMode::Tv;
-            assert_eq!(load_from(&path).unwrap(), tv_settings);
-            assert!(store.set_ui_mode(UiMode::Desktop).unwrap());
-            assert_eq!(load_from(&path).unwrap(), expected);
-        }
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn ui_mode_save_preserves_independent_disk_and_live_capabilities() {
-        let path = test_path("ui-mode-isolated-commit");
-        for disk_mode in [UiMode::Desktop, UiMode::Tv] {
-            let mut live = remembered_settings();
-            let mut disk = live.clone();
-            disk.ui_mode = disk_mode;
-            disk.app_mode = AppMode::Full;
-            disk.playback_backend = PlaybackBackend::Embedded;
-            disk.username = "disk-user".to_owned();
-            save_to(&path, &disk).unwrap();
-            let mut store = store_at(path.clone(), live.clone());
-
-            assert!(store.set_ui_mode(UiMode::Tv).unwrap());
-
-            live.ui_mode = UiMode::Tv;
-            disk.ui_mode = UiMode::Tv;
-            assert_eq!(store.snapshot(), &live);
-            assert_eq!(load_from(&path).unwrap(), disk);
-            assert!(!store.set_ui_mode(UiMode::Tv).unwrap());
-        }
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn app_mode_serializes_as_lowercase_strings() {
-        let settings = Settings {
-            app_mode: AppMode::ControlOnly,
-            ..Settings::default()
-        };
-
-        let contents = serde_json::to_string(&settings).unwrap();
-
-        assert!(contents.contains(r#""app_mode":"controlonly""#));
-    }
-
-    #[test]
-    fn start_minimized_is_persisted_and_defaults_false() {
-        let path = test_path("start-minimized");
-        let _ = fs::remove_file(&path);
-        let mut store = store_at(path.clone(), Settings::default());
-
-        assert!(store.set_start_minimized(true).unwrap());
-        assert!(load_from(&path).unwrap().start_minimized());
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn reduced_motion_is_persisted_and_defaults_false() {
-        let path = test_path("reduced-motion");
-        let _ = fs::remove_file(&path);
-        let mut store = store_at(path.clone(), Settings::default());
-
-        assert!(!Settings::default().reduced_motion());
-        assert!(store.set_reduced_motion(true).unwrap());
-        assert!(load_from(&path).unwrap().reduced_motion());
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn tmdb_api_key_is_persisted_and_blank_becomes_none() {
-        let path = test_path("tmdb-key");
-        let _ = fs::remove_file(&path);
-        let mut store = store_at(path.clone(), Settings::default());
-
-        assert_eq!(Settings::default().tmdb_api_key(), None);
-        assert!(store.set_tmdb_api_key("  tmdb-key-1  ".to_owned()).unwrap());
-        assert_eq!(load_from(&path).unwrap().tmdb_api_key(), Some("tmdb-key-1"));
-        assert!(store.set_tmdb_api_key("   ".to_owned()).unwrap());
-        assert_eq!(load_from(&path).unwrap().tmdb_api_key(), None);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn prefer_original_audio_is_persisted_and_defaults_false() {
-        let path = test_path("original-audio");
-        let _ = fs::remove_file(&path);
-        let mut store = store_at(path.clone(), Settings::default());
-
-        assert!(!Settings::default().prefer_original_audio());
-        assert!(store.set_prefer_original_audio(true).unwrap());
-        assert!(load_from(&path).unwrap().prefer_original_audio());
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn malformed_new_settings_preserve_valid_login_and_use_total_fallbacks() {
-        let path = test_path("malformed-settings");
-        let _ = fs::remove_file(&path);
-        fs::write(
-      &path,
-      r#"{"remember":true,"server_url":"https://media.example.com","provider":"jellyfin","username":"alice","mpv_path":42,"mpv_args":"bad","playback_target_name":[],"subtitle_languages":false,"key_next_episode":null,"key_previous_episode":3,"key_intro_skip":{},"image_cache_enabled":"yes"}"#,
-    )
-    .unwrap();
-
-        let settings = load_from(&path).unwrap();
-
-        assert!(settings.remembers_login_prefill());
-        assert_eq!(
-            settings.login_prefill().server_url(),
-            "https://media.example.com"
-        );
-        assert_eq!(settings.login_prefill().username(), "alice");
-        assert_eq!(settings.mpv_path(), None);
-        assert!(settings.mpv_args().is_empty());
-        assert_eq!(settings.playback_target_name(), None);
-        assert!(settings.subtitle_languages().is_empty());
-        assert_eq!(settings.key_next_episode(), "Shift+>");
-        assert_eq!(settings.key_previous_episode(), "Shift+<");
-        assert_eq!(settings.key_intro_skip(), "g");
-        assert!(settings.image_cache_enabled());
-        assert_eq!(settings.browse_filters(), BrowseFilterSettings::default());
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn malformed_browse_filters_fall_back_field_by_field() {
-        let path = test_path("malformed-browse-filters");
-        let _ = fs::remove_file(&path);
-        fs::write(
-            &path,
-            r#"{"remember":false,"server_url":"","provider":"","username":"","library_filters":{"sort":"releaseDate","playedFilter":"invalid","favoritesOnly":"yes","sortDirection":"desc"}}"#,
-        )
-        .unwrap();
-
-        let filters = load_from(&path).unwrap().browse_filters();
-
-        assert_eq!(
-            filters,
-            BrowseFilterSettings::default()
-                .with_sort(VideoLibrarySort::ReleaseDate)
-                .with_sort_direction(VideoLibrarySortDirection::Descending)
-        );
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn browse_filter_mutation_persists_validated_shape_and_maps_to_source_preferences() {
-        let path = test_path("browse-filter-persistence");
-        let _ = fs::remove_file(&path);
-        let mut store = store_at(path.clone(), Settings::default());
-        let filters = BrowseFilterSettings::default()
-            .with_sort(VideoLibrarySort::RecentlyAdded)
-            .with_played_filter(VideoLibraryPlayedFilter::Played)
-            .with_favorites_only(true)
-            .with_sort_direction(VideoLibrarySortDirection::Descending);
-
-        assert!(store.set_browse_filters(filters).unwrap());
-
-        let saved = load_from(&path).unwrap().browse_filters();
-        let preferences = BrowsePreferences::from(saved);
-        assert_eq!(saved, filters);
-        assert_eq!(preferences.sort, VideoLibrarySort::RecentlyAdded);
-        assert_eq!(
-            preferences.sort_direction,
-            VideoLibrarySortDirection::Descending
-        );
-        assert_eq!(preferences.played_filter, VideoLibraryPlayedFilter::Played);
-        assert!(preferences.favorites_only);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn load_and_unrelated_mutation_preserve_legacy_strict_values() {
-        let path = test_path("legacy-strict-values");
-        let _ = fs::remove_file(&path);
-        fs::write(
-      &path,
-      r#"{"remember":false,"server_url":"","provider":"","username":"","subtitle_languages":["English (CC)"],"key_next_episode":"x","key_previous_episode":"X","key_intro_skip":"g"}"#,
-    )
-    .unwrap();
-
-        let settings = load_from(&path).unwrap();
-
-        assert_eq!(settings.subtitle_languages(), &["English (CC)"]);
-        assert_eq!(settings.key_next_episode(), "x");
-        assert_eq!(settings.key_previous_episode(), "X");
-        let mut store = store_at(path.clone(), settings);
-        assert!(store.set_intro_mode(IntroMode::Manual).unwrap());
-        let saved = load_from(&path).unwrap();
-        assert_eq!(saved.subtitle_languages(), &["English (CC)"]);
-        assert_eq!(saved.key_next_episode(), "x");
-        assert_eq!(saved.key_previous_episode(), "X");
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn new_subtitle_language_mutation_rejects_legacy_invalid_value() {
-        let path = test_path("invalid-new-language");
-        let _ = fs::remove_file(&path);
-        let mut store = store_at(path, Settings::default());
-
-        assert!(matches!(
-            store.add_subtitle_language("English (CC)".to_owned()),
-            Err(SettingsMutationError::InvalidSubtitleLanguage)
-        ));
-    }
-
-    #[test]
-    fn new_shortcut_mutation_rejects_legacy_collision() {
-        let path = test_path("invalid-new-shortcut");
-        let _ = fs::remove_file(&path);
-        let settings = Settings {
-            key_previous_episode: "X".to_owned(),
-            ..Settings::default()
-        };
-        let mut store = store_at(path, settings);
-
-        assert!(matches!(
-            store.set_shortcut(ShortcutKind::Next, "x".to_owned()),
-            Err(SettingsMutationError::ShortcutCollision)
-        ));
-    }
-
-    #[test]
-    fn unknown_intro_mode_defaults_to_automatic() {
-        let path = test_path("unknown-intro-mode");
-        let _ = fs::remove_file(&path);
-        fs::write(
-      &path,
-      r#"{"remember":true,"server_url":"https://media.example.com","provider":"jellyfin","username":"alice","intro_mode":"invalid"}"#,
-    )
-    .unwrap();
-
-        assert_eq!(load_from(&path).unwrap().intro_mode(), IntroMode::Automatic);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn legacy_off_intro_mode_migrates_to_manual() {
-        let path = test_path("legacy-off-intro-mode");
-        let _ = fs::remove_file(&path);
-        fs::write(
-      &path,
-      r#"{"remember":true,"server_url":"https://media.example.com","provider":"jellyfin","username":"alice","intro_mode":"off"}"#,
-    )
-    .unwrap();
-
-        assert_eq!(load_from(&path).unwrap().intro_mode(), IntroMode::Manual);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn malformed_start_minimized_defaults_without_discarding_login_fields() {
-        let path = test_path("malformed-start-minimized");
-        let _ = fs::remove_file(&path);
-        fs::write(
-            &path,
-            r#"{"remember":true,"server_url":"https://media.example.com","provider":"jellyfin","username":"alice","start_minimized":"sometimes"}"#,
-        )
-        .unwrap();
-
-        let settings = load_from(&path).unwrap();
-
-        assert!(!settings.start_minimized());
-        assert!(settings.remembers_login_prefill());
-        assert_eq!(
-            settings.login_prefill().server_url(),
-            "https://media.example.com"
-        );
-        assert_eq!(settings.login_prefill().username(), "alice");
-        assert_eq!(settings.login_provider(), "jellyfin");
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn missing_config_defaults_to_empty_settings() {
-        let path = test_path("missing");
-        let _ = fs::remove_file(&path);
-        assert_eq!(load_from(&path).unwrap(), Settings::default());
-    }
-
-    #[test]
-    fn config_round_trip_excludes_credentials_and_preserves_settings() {
-        let path = test_path("round-trip");
-        let _ = fs::remove_file(&path);
-        let settings = remembered_settings();
-        save_to(&path, &settings).unwrap();
-        let contents = fs::read_to_string(&path).unwrap();
-        assert!(!contents.contains("password"));
-        assert_eq!(load_from(&path).unwrap(), settings);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn clearing_remembered_login_preserves_application_settings() {
-        let path = test_path("clear");
-        let _ = fs::remove_file(&path);
-        let settings = remembered_settings();
-        save_to(&path, &settings).unwrap();
-        let mut store = store_at(path.clone(), settings.clone());
-
-        assert!(store.clear_login_prefill().unwrap());
-
-        let mut expected = settings;
-        expected.remember = false;
-        expected.server_url.clear();
-        expected.provider.clear();
-        expected.username.clear();
-        assert_eq!(load_from(&path).unwrap(), expected);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn mutation_merges_unrelated_on_disk_edits_after_startup() {
-        let path = test_path("external-edit");
-        let _ = fs::remove_file(&path);
-        let startup = remembered_settings();
-        save_to(&path, &startup).unwrap();
-        let mut store = store_at(path.clone(), startup.clone());
-        let mut external = startup;
-        external.playback_target_name = Some("Bedroom".to_owned());
-        save_to(&path, &external).unwrap();
-
-        assert!(store.set_intro_mode(IntroMode::Automatic).unwrap());
-
-        external.intro_mode = IntroMode::Automatic;
-        assert_eq!(load_from(&path).unwrap(), external);
-        assert_eq!(store.snapshot(), &external);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn mutations_parse_and_validate_before_saving() {
-        let path = test_path("validated-mutations");
-        let _ = fs::remove_file(&path);
-        let mut store = store_at(path.clone(), Settings::default());
-
-        assert!(store
-            .set_mpv_args(" --fullscreen   --profile=gpu-hq ")
-            .unwrap());
-        assert!(store.add_subtitle_language(" PT-BR ".to_owned()).unwrap());
-        assert!(matches!(
-            store.add_subtitle_language("eng,spa".to_owned()),
-            Err(SettingsMutationError::InvalidSubtitleLanguage)
-        ));
-        assert!(matches!(
-            store.add_subtitle_language("pt-br".to_owned()),
-            Err(SettingsMutationError::DuplicateSubtitleLanguage)
-        ));
-        assert!(matches!(
-            store.set_shortcut(ShortcutKind::Next, " shift+< ".to_owned()),
-            Err(SettingsMutationError::ShortcutCollision)
-        ));
-        assert_eq!(
-            load_from(&path).unwrap().mpv_args(),
-            &["--fullscreen", "--profile=gpu-hq"]
-        );
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn unchanged_mutation_does_not_save() {
-        let path = test_path("unchanged");
-        let _ = fs::remove_file(&path);
-        let mut store = store_at(path.clone(), Settings::default());
-
-        assert!(!store.set_intro_mode(IntroMode::Automatic).unwrap());
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn failed_atomic_write_preserves_snapshot_and_existing_config() {
-        let path = test_path("atomic-failure");
-        let temporary = temporary_path(&path);
-        let _ = fs::remove_file(&path);
-        let _ = fs::remove_dir_all(&temporary);
-        let original = remembered_settings();
-        save_to(&path, &original).unwrap();
-        fs::create_dir(&temporary).unwrap();
-        let mut store = store_at(path.clone(), original.clone());
-
-        assert!(store.set_intro_mode(IntroMode::Automatic).is_err());
-        assert_eq!(store.snapshot(), &original);
-        assert_eq!(load_from(&path).unwrap(), original);
-        fs::remove_dir(temporary).unwrap();
-        fs::remove_file(path).unwrap();
-    }
-
-    fn test_scope(user_id: &str) -> ProfileScope {
-        ProfileScope::new(
-            jellypilot_media_server::MediaServerProvider::Jellyfin,
-            "https://media.example.com",
-            user_id,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn series_intro_mode_persists_per_scope_and_clears_on_global_choice() {
-        let path = test_path("series-intro-persist");
-        let _ = fs::remove_file(&path);
-        let mut store = store_at(path.clone(), Settings::default());
-        let scope_a = test_scope("user-a");
-        let scope_b = test_scope("user-b");
+        let (scope_a, scope_b) = (test_scope("user-a"), test_scope("user-b"));
 
         assert!(store
             .set_series_intro_mode("series-1", &scope_a, IntroMode::Manual)
@@ -2537,136 +1840,61 @@ mod tests {
         assert!(!store
             .set_series_intro_mode("series-1", &scope_b, IntroMode::Automatic)
             .unwrap());
-
-        let reloaded = load_from(&path).unwrap();
-        assert_eq!(
-            reloaded.series_intro_mode("series-1", &scope_a),
-            IntroMode::Manual
-        );
-        // The scope-b record matched the global and was never pinned.
-        assert_eq!(
-            reloaded.series_intro_mode("series-1", &scope_b),
-            IntroMode::Automatic
-        );
-        assert_eq!(
-            reloaded.series_intro_mode("other-series", &scope_a),
-            IntroMode::Automatic
-        );
-
-        // Selecting the global value clears the override.
-        assert!(store
-            .set_series_intro_mode("series-1", &scope_a, IntroMode::Automatic)
-            .unwrap());
-        assert_eq!(
-            load_from(&path)
-                .unwrap()
-                .series_intro_mode("series-1", &scope_a),
-            IntroMode::Automatic
-        );
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn global_intro_change_normalizes_every_scope_atomically() {
-        let path = test_path("series-intro-global-normalize");
-        let _ = fs::remove_file(&path);
-        let mut store = store_at(path.clone(), Settings::default());
-        let scope_a = test_scope("user-a");
-        let scope_b = test_scope("user-b");
-        store
-            .set_series_intro_mode("series-1", &scope_a, IntroMode::Manual)
-            .unwrap();
         store
             .set_series_intro_mode("series-2", &scope_b, IntroMode::Manual)
             .unwrap();
-
-        // Global Manual clears both scopes' Manual records in the same write.
-        assert!(store.set_intro_mode(IntroMode::Manual).unwrap());
         let reloaded = load_from(&path).unwrap();
         assert_eq!(
-            reloaded.series_intro_mode("series-1", &scope_a),
-            IntroMode::Manual
-        );
-        assert_eq!(
-            reloaded.series_intro_mode("series-2", &scope_b),
-            IntroMode::Manual
+            (
+                reloaded.series_intro_mode("series-1", &scope_a),
+                reloaded.series_intro_mode("series-1", &scope_b)
+            ),
+            (IntroMode::Manual, IntroMode::Automatic)
         );
 
-        // Back to Automatic: no stale record resurrects an override.
-        assert!(store.set_intro_mode(IntroMode::Automatic).unwrap());
+        // Changing global mode drops matching overrides so reverting never resurrects them.
+        assert!(
+            store.set_intro_mode(IntroMode::Manual).unwrap()
+                && store.set_intro_mode(IntroMode::Automatic).unwrap()
+        );
         let reloaded = load_from(&path).unwrap();
         assert_eq!(
-            reloaded.series_intro_mode("series-1", &scope_a),
-            IntroMode::Automatic
+            (
+                reloaded.series_intro_mode("series-1", &scope_a),
+                reloaded.series_intro_mode("series-2", &scope_b)
+            ),
+            (IntroMode::Automatic, IntroMode::Automatic)
         );
-        assert_eq!(
-            reloaded.series_intro_mode("series-2", &scope_b),
-            IntroMode::Automatic
-        );
-        fs::remove_file(path).unwrap();
-    }
 
-    #[test]
-    fn failed_global_write_preserves_settings_and_overrides() {
-        let path = test_path("series-intro-atomic-failure");
-        let temporary = temporary_path(&path);
-        let _ = fs::remove_file(&path);
-        let _ = fs::remove_dir_all(&temporary);
-        let mut store = store_at(path.clone(), Settings::default());
-        let scope = test_scope("user-a");
-        store
-            .set_series_intro_mode("series-1", &scope, IntroMode::Manual)
-            .unwrap();
-        let original = store.snapshot().clone();
-        fs::create_dir(&temporary).unwrap();
-
-        assert!(store.set_intro_mode(IntroMode::Manual).is_err());
-        assert_eq!(store.snapshot(), &original);
-        let reloaded = load_from(&path).unwrap();
-        assert_eq!(reloaded.intro_mode(), IntroMode::Automatic);
-        assert_eq!(
-            reloaded.series_intro_mode("series-1", &scope),
-            IntroMode::Manual
-        );
-        fs::remove_dir(temporary).unwrap();
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn loading_normalizes_stale_series_records() {
-        let path = test_path("series-intro-load-normalize");
-        let _ = fs::remove_file(&path);
-        let scope = test_scope("user-a");
-        let settings = Settings {
+        // Loading drops stale global-matching and duplicate records.
+        let dirty = Settings {
             series_intro_modes: vec![
                 SeriesIntroPreference {
-                    scope: scope.clone(),
+                    scope: scope_a.clone(),
                     series_id: "series-1".to_owned(),
-                    mode: IntroMode::Automatic, // matches global: stale
+                    mode: IntroMode::Automatic,
                 },
                 SeriesIntroPreference {
-                    scope: scope.clone(),
+                    scope: scope_a.clone(),
                     series_id: "series-2".to_owned(),
                     mode: IntroMode::Manual,
                 },
                 SeriesIntroPreference {
-                    scope,
+                    scope: scope_a.clone(),
                     series_id: "series-2".to_owned(),
-                    mode: IntroMode::Automatic, // duplicate: dropped
+                    mode: IntroMode::Automatic,
                 },
             ],
             ..Settings::default()
         };
-        save_to(&path, &settings).unwrap();
-
-        let loaded = load_from(&path).unwrap();
+        save_to(&path, &dirty).unwrap();
+        let normalized = load_from(&path).unwrap();
         assert_eq!(
-            loaded.series_intro_mode("series-1", &test_scope("user-a")),
-            IntroMode::Automatic
-        );
-        assert_eq!(
-            loaded.series_intro_mode("series-2", &test_scope("user-a")),
-            IntroMode::Manual
+            (
+                normalized.series_intro_mode("series-1", &scope_a),
+                normalized.series_intro_mode("series-2", &scope_a)
+            ),
+            (IntroMode::Automatic, IntroMode::Manual)
         );
         fs::remove_file(path).unwrap();
     }

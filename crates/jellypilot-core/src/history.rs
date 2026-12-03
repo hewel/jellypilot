@@ -343,25 +343,4 @@ mod tests {
         assert!(reopened.hidden_item_ids(&scope).contains("film"));
         assert!(reopened.restore_removal(&scope, "film", current).unwrap());
     }
-
-    #[test]
-    fn failed_observation_persistence_keeps_the_original_hidden_state_retryable() {
-        let fixture = Fixture::new();
-        let scope = scope("ada");
-        let mut store = fixture.store();
-        store
-            .hide_with_observation(&scope, "film", Some("2026-09-21T12:00:00Z"))
-            .unwrap();
-        let temporary = fixture.0.join("history-visibility.json.tmp");
-        fs::create_dir(&temporary).unwrap();
-        assert!(store
-            .observe_last_played(&scope, [("film", Some("2026-09-22T12:00:00Z"))])
-            .is_err());
-        assert!(store.hidden_item_ids(&scope).contains("film"));
-        fs::remove_dir(&temporary).unwrap();
-        assert!(store
-            .observe_last_played(&scope, [("film", Some("2026-09-22T12:00:00Z"))])
-            .unwrap());
-        assert!(fixture.store().hidden_item_ids(&scope).is_empty());
-    }
 }

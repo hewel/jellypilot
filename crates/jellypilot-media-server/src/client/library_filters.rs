@@ -543,82 +543,29 @@ mod tests {
   use tokio::io::{AsyncReadExt, AsyncWriteExt};
   use tokio::net::TcpListener;
 
+  use super::super::fake_server::{FakeMediaServer, FakeResponse};
   use super::*;
+  use MediaServerProvider::{Emby, Jellyfin};
 
-  struct Server {
-    url: String,
-    requests: Arc<parking_lot::Mutex<Vec<String>>>,
-    task: tokio::task::JoinHandle<()>,
-  }
-
-  impl Drop for Server {
-    fn drop(&mut self) {
-      self.task.abort();
-    }
-  }
-
-  async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
-    let mut raw = Vec::new();
-    loop {
-      let mut chunk = [0; 4096];
-      let read = socket.read(&mut chunk).await.expect("read request");
-      assert!(read > 0, "request closed before complete headers");
-      raw.extend_from_slice(&chunk[..read]);
-      if raw.windows(4).any(|window| window == b"\r\n\r\n") {
-        return String::from_utf8(raw).expect("HTTP request");
-      }
-    }
-  }
-
-  async fn server(responses: Vec<Value>) -> Server {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind server");
-    let url = format!("http://{}", listener.local_addr().expect("server address"));
-    let requests = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    let mut responses = VecDeque::from(responses);
-    let task = tokio::spawn(async move {
-      loop {
-        let (mut socket, _) = listener.accept().await.expect("accept request");
-        let raw = read_request(&mut socket).await;
-        captured.lock().push(raw);
-        let next = responses.pop_front();
-        let status = if next.is_some() {
-          "200 OK"
-        } else {
-          "500 Unexpected Request"
-        };
-        let body = next.unwrap_or(Value::Null).to_string();
-        let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-        socket
-          .write_all(response.as_bytes())
-          .await
-          .expect("write response");
-      }
+  async fn queued(
+    provider: MediaServerProvider,
+    responses: Vec<Value>,
+  ) -> (FakeMediaServer, JellyfinClient) {
+    let (srv, c) = FakeMediaServer::connected(provider).await;
+    let q = Arc::new(parking_lot::Mutex::new(VecDeque::from(responses)));
+    srv.set_override(move |_| {
+      let next = q
+        .lock()
+        .pop_front()
+        .map(|v| FakeResponse::ok(v.to_string()));
+      Some(next.unwrap_or_else(|| FakeResponse::status("500 Unexpected Request", "null")))
     });
-    Server {
-      url,
-      requests,
-      task,
-    }
-  }
-
-  fn client(server: &Server, provider: MediaServerProvider) -> JellyfinClient {
-    let client = JellyfinClient::with_storage_dir(
-      std::env::temp_dir().join(format!("filter-test-{}", Uuid::new_v4())),
-    );
-    {
-      let mut state = client.state.write();
-      state.provider = provider;
-      state.server_url = Some(server.url.clone());
-      state.user_id = Some("00000000000000000000000000000001".to_string());
-      state.replace_access_token(Some("test-token".to_string()));
-    }
-    client
+    (srv, c)
   }
 
   fn request() -> VideoLibraryPageRequest {
     VideoLibraryPageRequest {
-      library_id: "00000000000000000000000000000002".to_string(),
+      library_id: "00000000000000000000000000000002".into(),
       collection_type: VideoLibraryKind::Movies,
       start_index: 0,
       limit: 2,
@@ -627,7 +574,7 @@ mod tests {
       played_filter: VideoLibraryPlayedFilter::All,
       favorites_only: false,
       filters: VideoLibraryFilters {
-        country: Some("Japan".to_string()),
+        country: Some("Japan".into()),
         ..VideoLibraryFilters::default()
       },
     }
@@ -643,109 +590,127 @@ mod tests {
   }
 
   fn page(items: Vec<Value>, start: usize, total: usize) -> Value {
-    json!({"Items":items,"StartIndex":start,"TotalRecordCount":total})
+    json!({"Items": items, "StartIndex": start, "TotalRecordCount": total})
   }
 
-  fn query(request: &str) -> BTreeMap<String, String> {
-    let target = request.split_whitespace().nth(1).expect("request target");
-    url::Url::parse(&format!("http://localhost{target}"))
-      .expect("query URL")
-      .query_pairs()
-      .into_owned()
-      .collect()
+  async fn blocking_client(
+    body: Option<String>,
+  ) -> (
+    JellyfinClient,
+    tokio::task::JoinHandle<()>,
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+  ) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+      let (mut sock, _) = listener.accept().await.unwrap();
+      let (mut raw, mut buf) = (Vec::new(), [0_u8; 4096]);
+      while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = sock.read(&mut buf).await.unwrap();
+        if n == 0 {
+          break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+      }
+      let _ = arrived_tx.send(());
+      let _ = release_rx.await;
+      if let Some(body) = body {
+        let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let _ = sock.write_all(resp.as_bytes()).await;
+      }
+    });
+    let c = JellyfinClient::new();
+    {
+      let mut s = c.state.write();
+      s.provider = Jellyfin;
+      s.server_url = Some(url);
+      s.user_id = Some("00000000000000000000000000000001".into());
+      s.replace_access_token(Some("test-token".into()));
+    }
+    (c, task, arrived_rx, release_tx)
+  }
+
+  async fn browse(
+    c: &JellyfinClient,
+    r: VideoLibraryPageRequest,
+  ) -> Result<VideoLibraryPage, JellyfinError> {
+    c.library().browse_video(r).await
+  }
+
+  fn names(page: &VideoLibraryPage) -> Vec<&str> {
+    page.items.iter().map(|i| i.name.as_str()).collect()
+  }
+
+  fn next_req(start_index: i32) -> VideoLibraryPageRequest {
+    let mut r = request();
+    r.start_index = start_index;
+    r
   }
 
   #[tokio::test]
   async fn both_providers_filter_the_complete_library_before_counting_and_paging() {
-    for provider in [MediaServerProvider::Jellyfin, MediaServerProvider::Emby] {
-      let items = (0..205)
-        .map(|index| movie(index, if index < 100 { "France" } else { "Japan" }))
-        .collect::<Vec<_>>();
-      let responses = vec![
+    for provider in [Jellyfin, Emby] {
+      let items: Vec<_> = (0..205)
+        .map(|i| movie(i, if i < 100 { "France" } else { "Japan" }))
+        .collect();
+      let pages = vec![
         page(items[..100].to_vec(), 0, 205),
         page(items[100..200].to_vec(), 100, 205),
         page(items[200..].to_vec(), 200, 205),
       ];
-      let server = server(responses).await;
-      let client = client(&server, provider);
-      let mut request = request();
-      request.sort = VideoLibrarySort::RecentlyAdded;
-      request.sort_direction = VideoLibrarySortDirection::Descending;
-      request.played_filter = VideoLibraryPlayedFilter::Unplayed;
-      request.favorites_only = true;
-      request.filters.genre = Some("drama".to_string());
-      request.filters.quality = Some(VideoLibraryQuality::Uhd);
-      let first = client
-        .library()
-        .browse_video(request.clone())
-        .await
-        .expect("first filtered page");
-      assert_eq!(first.total_record_count, 105);
-      assert_eq!(
-        first
-          .items
-          .iter()
-          .map(|item| item.name.as_str())
-          .collect::<Vec<_>>(),
-        vec!["Movie 100", "Movie 101"]
-      );
-      assert!(first.has_more);
+      let (srv, c) = queued(provider, pages).await;
+      let mut req = request();
+      req.sort = VideoLibrarySort::RecentlyAdded;
+      req.sort_direction = VideoLibrarySortDirection::Descending;
+      req.played_filter = VideoLibraryPlayedFilter::Unplayed;
+      req.favorites_only = true;
+      req.filters.genre = Some("drama".into());
+      req.filters.quality = Some(VideoLibraryQuality::Uhd);
+
+      let first = browse(&c, req.clone()).await.unwrap();
+      assert!(first.total_record_count == 105 && first.has_more);
+      assert_eq!(names(&first), ["Movie 100", "Movie 101"]);
+
       // TTL is intentionally ignored for every page in an active browse query.
-      client
-        .filter_catalog
+      c.filter_catalog
         .catalog
         .lock()
         .await
         .as_mut()
-        .expect("catalog")
+        .unwrap()
         .completed = Instant::now() - FRESH_FOR - Duration::from_secs(1);
-      request.start_index = 2;
-      let second = client
-        .library()
-        .browse_video(request.clone())
-        .await
-        .expect("next filtered page");
-      assert_eq!(second.total_record_count, 105);
+      req.start_index = 2;
+      let second = browse(&c, req.clone()).await.unwrap();
+      assert!(second.total_record_count == 105 && names(&second) == ["Movie 102", "Movie 103"]);
+      req.start_index = 0;
+      let reloaded = browse(&c, req).await.unwrap();
+      assert!(reloaded.total_record_count == 105 && reloaded.items[0].id == first.items[0].id);
+
+      let reqs = srv.take_requests();
       assert_eq!(
-        second
-          .items
-          .iter()
-          .map(|item| item.name.as_str())
-          .collect::<Vec<_>>(),
-        vec!["Movie 102", "Movie 103"]
-      );
-      request.start_index = 0;
-      let reloaded = client
-        .library()
-        .browse_video(request)
-        .await
-        .expect("evicted first page reload");
-      assert_eq!(reloaded.total_record_count, first.total_record_count);
-      assert_eq!(reloaded.items[0].id, first.items[0].id);
-      let requests = server.requests.lock();
-      assert_eq!(
-        requests.len(),
+        reqs.len(),
         3,
         "continuation must reuse the same complete snapshot"
       );
-      for (index, raw) in requests.iter().enumerate() {
-        let query = query(raw);
-        assert_eq!(query["StartIndex"], (index * 100).to_string());
-        assert_eq!(query["Limit"], "100");
-        assert_eq!(query["IsPlayed"], "false");
-        assert_eq!(query["IsFavorite"], "true");
-        assert_eq!(query["SortBy"], "DateCreated");
-        assert_eq!(query["SortOrder"], "Descending");
-        assert_eq!(query["ParentId"], "00000000000000000000000000000002");
-        assert!(query["Fields"].contains("ProductionLocations,Genres,MediaSources,MediaStreams"));
-        match provider {
-          MediaServerProvider::Jellyfin => {
-            assert!(raw.starts_with("GET /Items?"));
-            assert_eq!(query["UserId"], "00000000000000000000000000000001");
-          }
-          MediaServerProvider::Emby => {
-            assert!(raw.starts_with("GET /Users/00000000000000000000000000000001/Items?"))
-          }
+      for (i, r) in reqs.iter().enumerate() {
+        let spec = format!(
+          "StartIndex={}&Limit=100&IsPlayed=false&IsFavorite=true&SortBy=DateCreated&SortOrder=Descending&ParentId=00000000000000000000000000000002",
+          i * 100
+        );
+        r.assert_params(&spec);
+        assert!(r
+          .q("Fields")
+          .unwrap()
+          .contains("ProductionLocations,Genres,MediaSources,MediaStreams"));
+        if provider == Jellyfin {
+          assert!(
+            r.raw_path == "/Items" && r.q("UserId") == Some("00000000000000000000000000000001")
+          );
+        } else {
+          assert_eq!(r.raw_path, "/Users/00000000000000000000000000000001/Items");
         }
       }
     }
@@ -753,115 +718,84 @@ mod tests {
 
   #[tokio::test]
   async fn facets_and_dolby_vision_use_actual_same_version_metadata_for_both_providers() {
-    for provider in [MediaServerProvider::Jellyfin, MediaServerProvider::Emby] {
-      let mut separate_versions = movie(0, " Japan ");
-      separate_versions["MediaSources"] = json!([
+    use VideoLibraryQuality::{DolbyVision, FullHd, Hd, Uhd};
+    for provider in [Jellyfin, Emby] {
+      let mut sep = movie(0, " Japan ");
+      sep["MediaSources"] = json!([
         {"Id":"4k-sdr","MediaStreams":[{"Type":"Video","Width":3840,"Height":1600}]},
         {"Id":"1080-dv","MediaStreams":[{"Type":"Video","Width":1920,"Height":800,"VideoRangeType":"DOVI","ExtendedVideoType":"DolbyVision"}]}
       ]);
-      let mut dolby_vision = movie(1, "France");
-      dolby_vision["Genres"] = json!(["Action", "Drama"]);
-      dolby_vision["MediaSources"][0]["MediaStreams"][0]["VideoRangeType"] = json!("DOVIWithHDR10");
-      dolby_vision["MediaSources"][0]["MediaStreams"][0]["ExtendedVideoType"] =
-        json!("DolbyVision");
-      let mut unknown = movie(2, "japan");
-      unknown["MediaSources"] = json!([]);
-      unknown["MediaStreams"] = json!([{"Type":"Video","Width":3840,"Height":2160,"VideoRangeType":"DOVIInvalid","ExtendedVideoType":"None"}]);
+      let mut dv = movie(1, "France");
+      dv["Genres"] = json!(["Action", "Drama"]);
+      dv["MediaSources"][0]["MediaStreams"][0]["VideoRangeType"] = json!("DOVIWithHDR10");
+      dv["MediaSources"][0]["MediaStreams"][0]["ExtendedVideoType"] = json!("DolbyVision");
+      let mut unk = movie(2, "japan");
+      unk["MediaSources"] = json!([]);
+      unk["MediaStreams"] = json!([{"Type":"Video","Width":3840,"Height":2160,"VideoRangeType":"DOVIInvalid","ExtendedVideoType":"None"}]);
       let mut hd = movie(3, "France");
       hd["MediaSources"][0]["MediaStreams"] = json!([{"Type":"Video","Height":720}]);
-      let server = server(vec![page(
-        vec![separate_versions, dolby_vision, unknown, hd],
-        0,
-        4,
-      )])
-      .await;
-      let client = client(&server, provider);
-      let mut request = request();
-      let facets = client
+
+      let (srv, c) = queued(provider, vec![page(vec![sep, dv, unk, hd], 0, 4)]).await;
+      let mut req = request();
+      let lib_id = req.library_id.clone();
+      let facets = c
         .library()
-        .filter_options(request.library_id.clone(), VideoLibraryKind::Movies)
+        .filter_options(lib_id, VideoLibraryKind::Movies)
         .await
-        .expect("complete facets");
-      assert_eq!(facets.countries, vec!["France", "Japan"]);
-      assert_eq!(facets.genres, vec!["Action", "Drama"]);
-      assert_eq!(
-        facets.qualities,
-        vec![
-          VideoLibraryQuality::Hd,
-          VideoLibraryQuality::FullHd,
-          VideoLibraryQuality::Uhd,
-          VideoLibraryQuality::DolbyVision
-        ]
-      );
-      request.filters = VideoLibraryFilters {
-        quality: Some(VideoLibraryQuality::DolbyVision),
+        .unwrap();
+      assert!(facets.countries == ["France", "Japan"] && facets.genres == ["Action", "Drama"]);
+      assert_eq!(facets.qualities, [Hd, FullHd, Uhd, DolbyVision]);
+
+      req.filters = VideoLibraryFilters {
+        quality: Some(DolbyVision),
         ..VideoLibraryFilters::default()
       };
-      let filtered = client
-        .library()
-        .browse_video(request)
-        .await
-        .expect("DV page");
+      let filtered = browse(&c, req).await.unwrap();
       assert_eq!(
         filtered.total_record_count, 1,
-        "DV cannot combine the 4k SDR and 1080 DV versions"
+        "DV cannot combine 4k SDR and 1080 DV versions"
       );
-      assert_eq!(filtered.items[0].name, "Movie 1");
-      assert_eq!(server.requests.lock().len(), 1);
+      assert!(filtered.items[0].name == "Movie 1" && srv.take_requests().len() == 1);
     }
   }
 
   #[tokio::test]
   async fn series_never_claim_episode_quality_but_keep_country_and_genre_facets() {
-    for provider in [MediaServerProvider::Jellyfin, MediaServerProvider::Emby] {
+    for provider in [Jellyfin, Emby] {
       let mut series = movie(0, "Japan");
       series["Type"] = json!("Series");
-      let server = server(vec![page(vec![series], 0, 1)]).await;
-      let client = client(&server, provider);
-      let options = client
+      let (_srv, c) = queued(provider, vec![page(vec![series], 0, 1)]).await;
+      let opts = c
         .library()
         .filter_options(request().library_id, VideoLibraryKind::TvShows)
         .await
-        .expect("series facets");
-      assert!(options.qualities.is_empty());
-      assert_eq!(options.countries, vec!["Japan"]);
-      assert_eq!(options.genres, vec!["Drama"]);
+        .unwrap();
+      assert!(opts.qualities.is_empty() && opts.countries == ["Japan"] && opts.genres == ["Drama"]);
     }
   }
 
   #[tokio::test]
   async fn facet_scan_preserves_an_active_restricted_browse_snapshot() {
     let items = vec![movie(0, "Japan"), movie(1, "Japan"), movie(2, "Japan")];
-    let server = server(vec![
-      page(items, 0, 3),
-      page(vec![movie(3, "France")], 0, 1),
-    ])
+    let (srv, c) = queued(
+      Jellyfin,
+      vec![page(items, 0, 3), page(vec![movie(3, "France")], 0, 1)],
+    )
     .await;
-    let client = client(&server, MediaServerProvider::Jellyfin);
-    let mut request = request();
-    request.played_filter = VideoLibraryPlayedFilter::Unplayed;
-    let first = client
+    let mut req = request();
+    req.played_filter = VideoLibraryPlayedFilter::Unplayed;
+    assert_eq!(browse(&c, req.clone()).await.unwrap().total_record_count, 3);
+    let facets = c
       .library()
-      .browse_video(request.clone())
+      .filter_options(req.library_id.clone(), req.collection_type)
       .await
-      .expect("restricted page");
-    assert_eq!(first.total_record_count, 3);
-    let facets = client
-      .library()
-      .filter_options(request.library_id.clone(), request.collection_type)
-      .await
-      .expect("whole-library facets");
-    assert_eq!(facets.countries, vec!["France"]);
-    request.start_index = 2;
-    let next = client
-      .library()
-      .browse_video(request)
-      .await
-      .expect("unchanged continuation after panel cancellation");
-    assert_eq!(next.items[0].name, "Movie 2");
-    assert_eq!(next.total_record_count, 3);
-    assert_eq!(server.requests.lock().len(), 2);
-    assert!(!query(&server.requests.lock()[1]).contains_key("IsPlayed"));
+      .unwrap();
+    assert_eq!(facets.countries, ["France"]);
+    req.start_index = 2;
+    let next = browse(&c, req).await.unwrap();
+    assert!(next.items[0].name == "Movie 2" && next.total_record_count == 3);
+    let reqs = srv.take_requests();
+    assert!(reqs.len() == 2 && reqs[1].q("IsPlayed").is_none());
   }
 
   #[tokio::test]
@@ -879,16 +813,16 @@ mod tests {
       vec![page(vec![movie(0, "Japan")], 10, 1)],
     ];
     for responses in cases {
-      let server = server(responses).await;
-      let client = client(&server, MediaServerProvider::Jellyfin);
-      assert!(client.library().browse_video(request()).await.is_err());
-      assert!(client.filter_catalog.catalog.lock().await.is_none());
+      let (srv, c) = queued(Jellyfin, responses).await;
+      assert!(browse(&c, request()).await.is_err());
+      let _ = srv.take_requests();
+      assert!(browse(&c, next_req(1)).await.is_err() && srv.take_requests().is_empty());
     }
   }
 
   #[tokio::test]
   async fn invalidation_and_session_changes_reject_continuation_without_rescanning() {
-    let responses = vec![
+    let pages = vec![
       page(
         vec![movie(0, "Japan"), movie(1, "Japan"), movie(2, "Japan")],
         0,
@@ -897,171 +831,90 @@ mod tests {
       page(vec![movie(3, "Japan")], 0, 1),
       page(vec![movie(4, "Japan")], 0, 1),
     ];
-    let server = server(responses).await;
-    let client = client(&server, MediaServerProvider::Jellyfin);
-    client
-      .library()
-      .browse_video(request())
-      .await
-      .expect("first snapshot");
-    client.library().invalidate_filter_catalog();
-    let mut next = request();
-    next.start_index = 2;
-    assert!(client
-      .library()
-      .browse_video(next.clone())
-      .await
-      .expect_err("stale continuation")
-      .to_string()
-      .contains("stale"));
-    assert_eq!(server.requests.lock().len(), 1);
+    let (srv, c) = queued(Jellyfin, pages).await;
+    browse(&c, request()).await.unwrap();
+    c.library().invalidate_filter_catalog();
+    let err = browse(&c, next_req(2)).await.unwrap_err().to_string();
+    assert!(err.contains("stale") && srv.take_requests().len() == 1);
     assert_eq!(
-      client
-        .library()
-        .browse_video(request())
-        .await
-        .expect("refreshed snapshot")
-        .items[0]
-        .name,
+      browse(&c, request()).await.unwrap().items[0].name,
       "Movie 3"
     );
-    {
-      let mut state = client.state.write();
-      // Even reauthentication as the same server/user has a distinct epoch.
-      state.replace_access_token(Some("new-session-token".to_string()));
-    }
-    assert!(client.library().browse_video(next).await.is_err());
-    assert_eq!(server.requests.lock().len(), 2);
+
+    // Even reauthentication as the same server/user has a distinct epoch.
+    c.state
+      .write()
+      .replace_access_token(Some("new-session-token".into()));
+    assert!(browse(&c, next_req(2)).await.is_err() && srv.take_requests().len() == 1);
     assert_eq!(
-      client
-        .library()
-        .browse_video(request())
-        .await
-        .expect("new session snapshot")
-        .items[0]
-        .name,
+      browse(&c, request()).await.unwrap().items[0].name,
       "Movie 4"
     );
-    assert!(server.requests.lock()[2].contains("new-session-token"));
+    assert!(srv.take_requests()[0].has_auth(Jellyfin, Some("new-session-token")));
   }
 
   #[tokio::test]
   async fn confirmed_user_data_mutations_invalidate_shared_filter_snapshots() {
-    for provider in [MediaServerProvider::Jellyfin, MediaServerProvider::Emby] {
-      let server = server(vec![
+    for provider in [Jellyfin, Emby] {
+      let pages = vec![
         page(vec![movie(0, "Japan"), movie(1, "Japan")], 0, 2),
         json!({"Key":"item","IsFavorite":true,"Played":false}),
         page(vec![movie(0, "Japan"), movie(1, "Japan")], 0, 2),
         Value::Null,
-      ])
-      .await;
-      let client = client(&server, provider);
-      let first = client
-        .library()
-        .browse_video(request())
-        .await
-        .expect("initial page");
-      client
-        .library()
-        .update_user_data(VideoUserDataUpdateRequest {
-          item_id: first.items[0].id.clone(),
-          action: VideoUserDataAction::Favorite,
-        })
-        .await
-        .expect("confirmed favorite mutation");
-      let mut continuation = request();
-      continuation.start_index = 1;
-      assert!(client
-        .library()
-        .browse_video(continuation.clone())
-        .await
-        .is_err());
-      assert_eq!(server.requests.lock().len(), 2);
-      client
-        .library()
-        .browse_video(request())
-        .await
-        .expect("new snapshot after favorite");
-      client
-        .playback()
-        .report_playback_stop(&PlaybackStopInfo {
-          item_id: first.items[0].id.clone(),
-          media_source_id: None,
-          play_session_id: None,
-          position_ticks: Some(1_000_000),
-        })
-        .await
-        .expect("confirmed playback stop");
-      assert!(client.library().browse_video(continuation).await.is_err());
-      assert_eq!(server.requests.lock().len(), 4);
+      ];
+      let (srv, c) = queued(provider, pages).await;
+      let first = browse(&c, request()).await.unwrap();
+      let upd = VideoUserDataUpdateRequest {
+        item_id: first.items[0].id.clone(),
+        action: VideoUserDataAction::Favorite,
+      };
+      c.library().update_user_data(upd).await.unwrap();
+      assert!(browse(&c, next_req(1)).await.is_err() && srv.take_requests().len() == 2);
+
+      browse(&c, request()).await.unwrap();
+      let stop = PlaybackStopInfo {
+        item_id: first.items[0].id.clone(),
+        media_source_id: None,
+        play_session_id: None,
+        position_ticks: Some(1_000_000),
+      };
+      c.playback().report_playback_stop(&stop).await.unwrap();
+      assert!(browse(&c, next_req(1)).await.is_err() && srv.take_requests().len() == 2);
     }
   }
 
   #[tokio::test]
   async fn cancelled_scan_releases_the_cache_without_publishing_partial_metadata() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let url = format!("http://{}", listener.local_addr().expect("address"));
-    let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
-    let server = Server {
-      url,
-      requests: Arc::default(),
-      task: tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.expect("accept");
-        let _request = read_request(&mut socket).await;
-        arrived_tx.send(()).expect("notify request");
-        let _ = release_rx.await;
-      }),
-    };
-    let client = client(&server, MediaServerProvider::Jellyfin);
-    let scanning = client.clone();
-    let task = tokio::spawn(async move { scanning.library().browse_video(request()).await });
-    arrived_rx.await.expect("scan started");
+    let (c, srv, arrived, release) = blocking_client(None).await;
+    let scanning = c.clone();
+    let task = tokio::spawn(async move { browse(&scanning, request()).await });
+    arrived.await.unwrap();
     task.abort();
-    assert!(task.await.expect_err("cancelled task").is_cancelled());
-    assert!(client
-      .filter_catalog
-      .catalog
-      .try_lock()
-      .expect("released cache")
-      .is_none());
-    drop(release_tx);
+    assert!(task.await.unwrap_err().is_cancelled());
+    let res = tokio::time::timeout(Duration::from_secs(1), browse(&c, next_req(1))).await;
+    assert!(res
+      .expect("cache lock released after cancellation")
+      .is_err());
+    drop(release);
+    srv.abort();
   }
 
   #[tokio::test]
   async fn session_change_during_http_scan_cannot_publish_old_metadata() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let url = format!("http://{}", listener.local_addr().expect("address"));
-    let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    let server = Server {
-      url,
-      requests: Arc::default(),
-      task: tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.expect("accept");
-        let _request = read_request(&mut socket).await;
-        arrived_tx.send(()).expect("notify request");
-        release_rx.await.expect("release response");
-        let body = page(vec![movie(0, "Japan")], 0, 1).to_string();
-        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.expect("response");
-      }),
-    };
-    let client = client(&server, MediaServerProvider::Jellyfin);
-    let scanning = client.clone();
-    let task = tokio::spawn(async move { scanning.library().browse_video(request()).await });
-    arrived_rx.await.expect("scan started");
+    let body = page(vec![movie(0, "Japan")], 0, 1).to_string();
+    let (c, srv, arrived, release) = blocking_client(Some(body)).await;
+    let scanning = c.clone();
+    let task = tokio::spawn(async move { browse(&scanning, request()).await });
+    arrived.await.unwrap();
     {
-      let mut state = client.state.write();
-      state.user_id = Some("00000000000000000000000000000003".to_string());
-      state.replace_access_token(Some("other-account".to_string()));
+      let mut s = c.state.write();
+      s.user_id = Some("00000000000000000000000000000003".into());
+      s.replace_access_token(Some("other-account".into()));
     }
-    release_tx.send(()).expect("release");
-    assert!(task
-      .await
-      .expect("scan task")
-      .expect_err("stale account scan")
-      .to_string()
-      .contains("stale"));
-    assert!(client.filter_catalog.catalog.lock().await.is_none());
+    release.send(()).unwrap();
+    let err = task.await.unwrap().unwrap_err().to_string();
+    assert!(err.contains("stale"));
+    assert!(browse(&c, next_req(1)).await.is_err());
+    srv.abort();
   }
 }

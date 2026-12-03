@@ -245,9 +245,11 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_seek_leaves_volume_gesture_and_issued_targets_intact() {
+    fn drag_preview_cancel_and_replace_lifecycle() {
         let mut adjustments = Adjustments::default();
         let playing = Some(values(10.0, Some(100.0), 40.0));
+
+        // Cancelling seek preserves an active volume drag and committed seek target.
         let _ = adjustments.handle(Input::Adjust(Control::Seek, 20.0), playing);
         let _ = adjustments.handle(Input::DragStarted(Control::Volume), playing);
         let _ = adjustments.handle(Input::Preview(Control::Volume, 65.0), playing);
@@ -272,129 +274,120 @@ mod tests {
             adjustments.handle(Input::Step(Control::Seek, 5.0), playing),
             Some(Command::Seek(25.0))
         );
-    }
 
-    #[test]
-    fn release_commits_the_target_and_steps_accumulate_over_a_lagging_transport() {
-        let mut adjustments = Adjustments::default();
-        let playing = values(10.0, Some(100.0), 40.0);
-        let _ = adjustments.handle(Input::DragStarted(Control::Seek), Some(playing));
-        let _ = adjustments.handle(Input::Preview(Control::Seek, 42.0), Some(playing));
+        // Preview + release without DragStarted still commits; invalid preview clears draft.
+        let _ = adjustments.handle(Input::Preview(Control::Seek, 30.0), playing);
         assert_eq!(
-            adjustments.handle(Input::Release(Control::Seek), Some(playing)),
-            Some(Command::Seek(42.0))
+            adjustments.handle(Input::Release(Control::Seek), playing),
+            Some(Command::Seek(30.0))
         );
-        // The transport still reports the pre-seek position; steps accumulate
-        // from the committed target instead of snapping back.
+        let _ = adjustments.handle(Input::DragStarted(Control::Seek), playing);
+        let _ = adjustments.handle(Input::Preview(Control::Seek, 45.0), playing);
+        let _ = adjustments.handle(Input::Preview(Control::Seek, f64::NAN), playing);
+        assert_eq!(adjustments.view().seek_preview, None);
         assert_eq!(
-            adjustments.handle(Input::Step(Control::Seek, 5.0), Some(playing)),
-            Some(Command::Seek(47.0))
-        );
-        assert_eq!(
-            adjustments.handle(Input::Step(Control::Seek, 5.0), Some(playing)),
-            Some(Command::Seek(52.0))
-        );
-    }
-
-    #[test]
-    fn settlement_retires_only_the_drafts_of_channels_not_being_dragged() {
-        let mut adjustments = Adjustments::default();
-        let playing = values(10.0, Some(100.0), 40.0);
-        let _ = adjustments.handle(Input::DragStarted(Control::Seek), Some(playing));
-        let _ = adjustments.handle(Input::Preview(Control::Seek, 30.0), Some(playing));
-        let _ = adjustments.handle(Input::Preview(Control::Volume, 80.0), Some(playing));
-        assert_eq!(
-            adjustments.handle(Input::ControllerSettled { busy: false }, Some(playing)),
+            adjustments.handle(Input::Release(Control::Seek), playing),
             None
         );
-        let view = adjustments.view();
-        assert_eq!(view.seek_preview, Some(30.0));
-        assert!(view.seek_dragging);
-        assert_eq!(view.volume_preview, None);
-    }
 
-    #[test]
-    fn committed_target_survives_busy_settlements_until_the_transport_settles() {
-        let mut adjustments = Adjustments::default();
-        let playing = values(10.0, Some(100.0), 40.0);
-        let _ = adjustments.handle(Input::Preview(Control::Seek, 42.0), Some(playing));
-        assert_eq!(
-            adjustments.handle(Input::Release(Control::Seek), Some(playing)),
-            Some(Command::Seek(42.0))
-        );
-        // A busy settlement keeps the pending draft on screen and the
-        // committed target accumulating.
-        let _ = adjustments.handle(Input::ControllerSettled { busy: true }, Some(playing));
-        assert_eq!(adjustments.view().seek_preview, Some(42.0));
-        assert_eq!(
-            adjustments.handle(Input::Step(Control::Seek, 3.0), Some(playing)),
-            Some(Command::Seek(45.0))
-        );
-        // Once the transport settles the committed target retires; the next
-        // step bases on the reported position again.
-        let _ = adjustments.handle(
-            Input::Presentation {
-                active: true,
-                settled: true,
-            },
-            Some(playing),
-        );
-        assert_eq!(
-            adjustments.handle(Input::Step(Control::Seek, 3.0), Some(playing)),
-            Some(Command::Seek(13.0))
-        );
-    }
-
-    #[test]
-    fn cancelled_drag_makes_a_late_release_a_no_op_but_keeps_committed_targets() {
-        let mut adjustments = Adjustments::default();
-        let playing = values(10.0, Some(100.0), 40.0);
-        assert_eq!(
-            adjustments.handle(Input::Adjust(Control::Volume, 60.0), Some(playing)),
-            Some(Command::SetVolume(60.0))
-        );
-        let _ = adjustments.handle(Input::DragStarted(Control::Seek), Some(playing));
-        let _ = adjustments.handle(Input::Preview(Control::Seek, 30.0), Some(playing));
-        let _ = adjustments.handle(Input::CancelDrags, Some(playing));
+        // CancelDrags drops drafts but preserves committed targets; Replace clears both.
+        let _ = adjustments.handle(Input::DragStarted(Control::Seek), playing);
+        let _ = adjustments.handle(Input::Preview(Control::Seek, 55.0), playing);
+        let _ = adjustments.handle(Input::CancelDrags, playing);
         assert_eq!(adjustments.view(), View::default());
         assert_eq!(
-            adjustments.handle(Input::Release(Control::Seek), Some(playing)),
+            adjustments.handle(Input::Release(Control::Seek), playing),
             None
         );
-        // The committed volume target survives cancellation: already sent
-        // commands cannot be unsent, so steps keep accumulating from it.
         assert_eq!(
-            adjustments.handle(Input::Step(Control::Volume, 5.0), Some(playing)),
-            Some(Command::SetVolume(65.0))
+            adjustments.handle(Input::Step(Control::Volume, 5.0), playing),
+            Some(Command::SetVolume(70.0))
         );
-    }
 
-    #[test]
-    fn replace_discards_drafts_and_committed_targets() {
-        let mut adjustments = Adjustments::default();
-        let playing = values(10.0, Some(100.0), 40.0);
-        let _ = adjustments.handle(Input::DragStarted(Control::Seek), Some(playing));
-        let _ = adjustments.handle(Input::Preview(Control::Seek, 42.0), Some(playing));
-        assert_eq!(
-            adjustments.handle(Input::Release(Control::Seek), Some(playing)),
-            Some(Command::Seek(42.0))
-        );
-        let _ = adjustments.handle(Input::Replace, Some(playing));
+        let _ = adjustments.handle(Input::Replace, playing);
         assert_eq!(adjustments.view(), View::default());
-        // The old target is gone: a step accumulates from the new transport
-        // position, not from the replaced item's committed target.
-        let next = values(5.0, Some(200.0), 40.0);
+        let next = Some(values(5.0, Some(200.0), 40.0));
         assert_eq!(
-            adjustments.handle(Input::Step(Control::Seek, 5.0), Some(next)),
+            adjustments.handle(Input::Step(Control::Seek, 5.0), next),
             Some(Command::Seek(10.0))
         );
     }
 
     #[test]
-    fn seek_requires_active_playback_and_a_positive_finite_duration() {
+    fn lagging_steps_and_settlement_transitions_retire_state_selectively() {
+        let mut adjustments = Adjustments::default();
+        let playing = Some(values(10.0, Some(100.0), 40.0));
+
+        let _ = adjustments.handle(Input::DragStarted(Control::Seek), playing);
+        let _ = adjustments.handle(Input::Preview(Control::Seek, 42.0), playing);
+        assert_eq!(
+            adjustments.handle(Input::Release(Control::Seek), playing),
+            Some(Command::Seek(42.0))
+        );
+        // Busy settlement keeps draft and committed target accumulating over lagging transport.
+        let _ = adjustments.handle(Input::ControllerSettled { busy: true }, playing);
+        assert_eq!(adjustments.view().seek_preview, Some(42.0));
+        assert_eq!(
+            adjustments.handle(Input::Step(Control::Seek, 5.0), playing),
+            Some(Command::Seek(47.0))
+        );
+        assert_eq!(
+            adjustments.handle(Input::Step(Control::Seek, 5.0), playing),
+            Some(Command::Seek(52.0))
+        );
+
+        // Idle settlement retires only non-dragged drafts.
+        let _ = adjustments.handle(Input::DragStarted(Control::Seek), playing);
+        let _ = adjustments.handle(Input::Preview(Control::Seek, 30.0), playing);
+        let _ = adjustments.handle(Input::Preview(Control::Volume, 80.0), playing);
+        let _ = adjustments.handle(Input::ControllerSettled { busy: false }, playing);
+        assert_eq!(adjustments.view().seek_preview, Some(30.0));
+        assert!(adjustments.view().seek_dragging);
+        assert_eq!(adjustments.view().volume_preview, None);
+
+        // Active settled presentation retires committed targets so steps follow transport again.
+        let _ = adjustments.handle(
+            Input::Presentation {
+                active: true,
+                settled: true,
+            },
+            playing,
+        );
+        assert_eq!(
+            adjustments.handle(Input::Step(Control::Seek, 3.0), playing),
+            Some(Command::Seek(13.0))
+        );
+
+        // Transitioning active -> inactive clears drags, preserves drafts, and retires targets once.
+        let _ = adjustments.handle(Input::DragStarted(Control::Seek), playing);
+        let _ = adjustments.handle(Input::Preview(Control::Seek, 42.0), playing);
+        assert_eq!(
+            adjustments.handle(Input::Adjust(Control::Volume, 60.0), playing),
+            Some(Command::SetVolume(60.0))
+        );
+        for _ in 0..2 {
+            let _ = adjustments.handle(
+                Input::Presentation {
+                    active: false,
+                    settled: false,
+                },
+                playing,
+            );
+        }
+        assert!(!adjustments.view().seek_dragging);
+        assert_eq!(adjustments.view().seek_preview, Some(42.0));
+        assert_eq!(adjustments.view().volume_preview, Some(60.0));
+        assert_eq!(
+            adjustments.handle(Input::Step(Control::Volume, 5.0), playing),
+            Some(Command::SetVolume(45.0))
+        );
+    }
+
+    #[test]
+    fn validation_guards_and_clamping_for_seek_and_volume() {
         let mut adjustments = Adjustments::default();
         let playing = values(10.0, Some(100.0), 40.0);
-        for (input, playing) in [
+        for (input, state) in [
             (Input::Adjust(Control::Seek, 50.0), None),
             (
                 Input::Adjust(Control::Seek, 50.0),
@@ -410,11 +403,13 @@ mod tests {
             ),
             (Input::Adjust(Control::Seek, f64::NAN), Some(playing)),
             (Input::Step(Control::Seek, 5.0), None),
+            (Input::Adjust(Control::Volume, 50.0), None),
+            (Input::Adjust(Control::Volume, f64::NAN), Some(playing)),
         ] {
-            assert_eq!(adjustments.handle(input, playing), None);
+            assert_eq!(adjustments.handle(input, state), None);
         }
         assert_eq!(adjustments.view(), View::default());
-        // Targets clamp into the timeline instead of being rejected.
+
         assert_eq!(
             adjustments.handle(Input::Adjust(Control::Seek, -5.0), Some(playing)),
             Some(Command::Seek(0.0))
@@ -423,20 +418,6 @@ mod tests {
             adjustments.handle(Input::Adjust(Control::Seek, 150.0), Some(playing)),
             Some(Command::Seek(100.0))
         );
-    }
-
-    #[test]
-    fn volume_requires_active_playback_and_a_finite_value() {
-        let mut adjustments = Adjustments::default();
-        let playing = values(10.0, Some(100.0), 40.0);
-        assert_eq!(
-            adjustments.handle(Input::Adjust(Control::Volume, 50.0), None),
-            None
-        );
-        assert_eq!(
-            adjustments.handle(Input::Adjust(Control::Volume, f64::NAN), Some(playing)),
-            None
-        );
         assert_eq!(
             adjustments.handle(Input::Adjust(Control::Volume, -5.0), Some(playing)),
             Some(Command::SetVolume(0.0))
@@ -444,78 +425,6 @@ mod tests {
         assert_eq!(
             adjustments.handle(Input::Adjust(Control::Volume, 125.0), Some(playing)),
             Some(Command::SetVolume(100.0))
-        );
-    }
-
-    #[test]
-    fn preview_and_release_without_drag_start_still_commit() {
-        let mut adjustments = Adjustments::default();
-        let playing = values(10.0, Some(100.0), 40.0);
-        let _ = adjustments.handle(Input::Preview(Control::Seek, 25.0), Some(playing));
-        assert_eq!(
-            adjustments.handle(Input::Release(Control::Seek), Some(playing)),
-            Some(Command::Seek(25.0))
-        );
-        assert!(!adjustments.view().seek_dragging);
-        assert_eq!(adjustments.view().seek_preview, Some(25.0));
-    }
-
-    #[test]
-    fn invalid_preview_clears_the_staged_draft() {
-        let mut adjustments = Adjustments::default();
-        let playing = values(10.0, Some(100.0), 40.0);
-        let _ = adjustments.handle(Input::DragStarted(Control::Seek), Some(playing));
-        let _ = adjustments.handle(Input::Preview(Control::Seek, 30.0), Some(playing));
-        let _ = adjustments.handle(Input::Preview(Control::Seek, f64::NAN), Some(playing));
-        assert_eq!(adjustments.view().seek_preview, None);
-        assert_eq!(
-            adjustments.handle(Input::Release(Control::Seek), Some(playing)),
-            None
-        );
-    }
-
-    #[test]
-    fn presentation_inactive_clears_drags_and_only_the_transition_retires_targets() {
-        let mut adjustments = Adjustments::default();
-        let playing = values(10.0, Some(100.0), 40.0);
-        let _ = adjustments.handle(
-            Input::Presentation {
-                active: true,
-                settled: false,
-            },
-            Some(playing),
-        );
-        let _ = adjustments.handle(Input::DragStarted(Control::Seek), Some(playing));
-        let _ = adjustments.handle(Input::Preview(Control::Seek, 42.0), Some(playing));
-        assert_eq!(
-            adjustments.handle(Input::Adjust(Control::Volume, 60.0), Some(playing)),
-            Some(Command::SetVolume(60.0))
-        );
-        // Going inactive drops the drag flags but keeps drafts and, on the
-        // transition edge, retires committed targets.
-        let _ = adjustments.handle(
-            Input::Presentation {
-                active: false,
-                settled: false,
-            },
-            Some(playing),
-        );
-        let view = adjustments.view();
-        assert!(!view.seek_dragging);
-        assert_eq!(view.seek_preview, Some(42.0));
-        assert_eq!(view.volume_preview, Some(60.0));
-        // The edge already retired the targets; staying inactive is
-        // idempotent and a step bases on the transport again.
-        let _ = adjustments.handle(
-            Input::Presentation {
-                active: false,
-                settled: false,
-            },
-            Some(playing),
-        );
-        assert_eq!(
-            adjustments.handle(Input::Step(Control::Volume, 5.0), Some(playing)),
-            Some(Command::SetVolume(45.0))
         );
     }
 }

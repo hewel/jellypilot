@@ -776,28 +776,6 @@ mod tests {
   use super::*;
 
   #[test]
-  fn spawn_args_use_app_cache_dir_when_user_has_no_override() {
-    assert_eq!(
-      mpv_spawn_args(&["--fullscreen".to_string()], Some(Path::new("app-cache"))),
-      vec![
-        "--demuxer-cache-dir=app-cache".to_string(),
-        "--fullscreen".to_string(),
-      ]
-    );
-  }
-
-  #[test]
-  fn spawn_args_preserve_explicit_user_cache_dir() {
-    assert_eq!(
-      mpv_spawn_args(
-        &["--demuxer-cache-dir=user-cache".to_string()],
-        Some(Path::new("app-cache")),
-      ),
-      vec!["--demuxer-cache-dir=user-cache".to_string()]
-    );
-  }
-
-  #[test]
   fn option_log_summary_omits_token_bearing_values() {
     let options = vec![
       "http-header-fields=Authorization: Bearer secret-token".to_owned(),

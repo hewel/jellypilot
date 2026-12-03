@@ -343,8 +343,31 @@ mod tests {
   use super::*;
   use serde_json::json;
 
+  fn stage_fixture() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+  ) {
+    let parent = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir_in(parent.path()).unwrap();
+    let output = parent.path().join("client");
+    fs::create_dir(&output).unwrap();
+    fs::write(output.join("old.rs"), "original client").unwrap();
+    let snapshot = parent.path().join("snapshot.json");
+    fs::write(&snapshot, "original spec").unwrap();
+    let staged_client = work.path().join("client");
+    fs::create_dir(&staged_client).unwrap();
+    fs::write(staged_client.join("new.rs"), "new client").unwrap();
+    let staged_spec = work.path().join("snapshot.json");
+    fs::write(&staged_spec, "new spec").unwrap();
+    (parent, work, output, snapshot, staged_client, staged_spec)
+  }
+
   #[test]
-  fn emby_patch_only_adds_the_missing_image_index_to_post() {
+  fn emby_patch_adds_missing_index_once_and_rejects_unexpected_shapes() {
     let index =
       json!({"name": "Index", "in": "path", "required": true, "schema": {"type": "integer"}});
     let mut spec = json!({"paths": {"/Users/{Id}/Images/{Type}/{Index}": {
@@ -355,28 +378,13 @@ mod tests {
     let path = &spec["paths"]["/Users/{Id}/Images/{Type}/{Index}"];
     assert_eq!(path["post"]["parameters"][1], index);
     assert_eq!(path["delete"]["parameters"].as_array().unwrap().len(), 1);
-    assert!(patch_emby(&mut spec).is_err());
+    assert!(patch_emby(&mut spec).is_err() && patch_emby(&mut json!({"paths": {}})).is_err());
   }
 
   #[test]
-  fn emby_patch_rejects_changed_upstream_shape() {
-    assert!(patch_emby(&mut json!({"paths": {}})).is_err());
-  }
-
-  #[test]
-  fn failed_second_publication_restores_client_and_spec() {
-    let parent = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir_in(parent.path()).unwrap();
-    let output = parent.path().join("client");
-    fs::create_dir(&output).unwrap();
-    fs::write(output.join("old.rs"), "original client").unwrap();
-    let snapshot = parent.path().join("snapshot.json");
-    fs::write(&snapshot, "original spec").unwrap();
-    let staged = work.path().join("client");
-    fs::create_dir(&staged).unwrap();
-    fs::write(staged.join("new.rs"), "new client").unwrap();
-    let missing_spec = work.path().join("missing.json");
-    let result = publish(
+  fn publication_commits_atomically_and_rolls_back_partial_failures() {
+    let (parent, work, output, snapshot, staged, _) = stage_fixture();
+    let res = publish(
       work,
       &[
         Replacement {
@@ -384,27 +392,19 @@ mod tests {
           target: output.clone(),
         },
         Replacement {
-          staged: missing_spec,
+          staged: parent.path().join("missing.json"),
           target: snapshot.clone(),
         },
       ],
     );
-    assert!(result.is_err());
+    assert!(res.is_err() && !output.join("new.rs").exists());
     assert_eq!(
       fs::read_to_string(output.join("old.rs")).unwrap(),
       "original client"
     );
-    assert!(!output.join("new.rs").exists());
-    assert_eq!(fs::read_to_string(snapshot).unwrap(), "original spec");
-  }
+    assert_eq!(fs::read_to_string(&snapshot).unwrap(), "original spec");
 
-  #[test]
-  fn successful_publication_replaces_the_complete_client() {
-    let parent = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir_in(parent.path()).unwrap();
-    let output = parent.path().join("client");
-    fs::create_dir(&output).unwrap();
-    fs::write(output.join("stale.rs"), "old").unwrap();
     let staged = work.path().join("client");
     fs::create_dir(&staged).unwrap();
     fs::write(staged.join("current.rs"), "new").unwrap();
@@ -416,66 +416,30 @@ mod tests {
       }],
     )
     .unwrap();
-    assert!(!output.join("stale.rs").exists());
-    assert_eq!(
-      fs::read_to_string(output.join("current.rs")).unwrap(),
-      "new"
+    assert!(
+      !output.join("old.rs").exists()
+        && fs::read_to_string(output.join("current.rs")).unwrap() == "new"
     );
   }
 
   #[test]
-  fn cancellation_before_publication_preserves_existing_client() {
-    let parent = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir_in(parent.path()).unwrap();
-    let output = parent.path().join("client");
-    fs::create_dir(&output).unwrap();
-    fs::write(output.join("old.rs"), "original client").unwrap();
-    let staged = work.path().join("client");
-    fs::create_dir(&staged).unwrap();
-    fs::write(staged.join("new.rs"), "new client").unwrap();
-    let result = publish_unless_cancelled(
-      work,
-      &[Replacement {
-        staged,
-        target: output.clone(),
-      }],
-      || true,
-    );
-    assert!(result.is_err());
-    assert_eq!(
-      fs::read_to_string(output.join("old.rs")).unwrap(),
-      "original client"
-    );
-    assert!(!output.join("new.rs").exists());
-  }
-
-  #[test]
-  fn cancellation_during_publication_restores_every_original_before_commit() {
+  fn cancellation_at_any_publication_checkpoint_restores_originals() {
     enum Checkpoint {
+      BeforeStart,
       ClientBackup,
       ClientInstalled,
       SpecInstalled,
     }
-    for checkpoint in [
+    for cp in [
+      Checkpoint::BeforeStart,
       Checkpoint::ClientBackup,
       Checkpoint::ClientInstalled,
       Checkpoint::SpecInstalled,
     ] {
-      let parent = tempfile::tempdir().unwrap();
-      let work = tempfile::tempdir_in(parent.path()).unwrap();
-      let output = parent.path().join("client");
-      fs::create_dir(&output).unwrap();
-      fs::write(output.join("old.rs"), "original client").unwrap();
-      let snapshot = parent.path().join("snapshot.json");
-      fs::write(&snapshot, "original spec").unwrap();
-      let staged_client = work.path().join("client");
-      fs::create_dir(&staged_client).unwrap();
-      fs::write(staged_client.join("new.rs"), "new client").unwrap();
-      let staged_spec = work.path().join("snapshot.json");
-      fs::write(&staged_spec, "new spec").unwrap();
+      let (_parent, work, output, snapshot, staged_client, staged_spec) = stage_fixture();
       let backup = work.path().join("backup-0");
-      let mut observed_cancellation = false;
-      let result = publish_unless_cancelled(
+      let mut observed = false;
+      let res = publish_unless_cancelled(
         work,
         &[
           Replacement {
@@ -488,24 +452,23 @@ mod tests {
           },
         ],
         || {
-          let cancelled = match checkpoint {
+          let cancelled = match cp {
+            Checkpoint::BeforeStart => true,
             Checkpoint::ClientBackup => backup.exists() && !output.exists(),
             Checkpoint::ClientInstalled => output.join("new.rs").exists(),
             Checkpoint::SpecInstalled => {
               fs::read_to_string(&snapshot).ok().as_deref() == Some("new spec")
             }
           };
-          observed_cancellation |= cancelled;
+          observed |= cancelled;
           cancelled
         },
       );
-      assert!(observed_cancellation);
-      assert!(result.is_err());
+      assert!(observed && res.is_err() && !output.join("new.rs").exists());
       assert_eq!(
         fs::read_to_string(output.join("old.rs")).unwrap(),
         "original client"
       );
-      assert!(!output.join("new.rs").exists());
       assert_eq!(fs::read_to_string(&snapshot).unwrap(), "original spec");
     }
   }

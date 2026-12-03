@@ -1180,20 +1180,19 @@ mod tests {
   }
 
   #[test]
-  fn missing_cpp_runtime_is_not_treated_as_android_system_library() {
-    let needed = BTreeSet::from(["libc.so".into(), "libc++_shared.so".into()]);
-    assert!(validate_dependencies(&needed, &BTreeSet::new()).is_err());
-    assert!(validate_dependencies(&needed, &BTreeSet::from(["libc++_shared.so".into()])).is_ok());
+  fn dependency_closure_requires_staged_runtime_and_transitive_libraries() {
+    let cpp_needed = BTreeSet::from(["libc.so".into(), "libc++_shared.so".into()]);
+    assert!(validate_dependencies(&cpp_needed, &BTreeSet::new()).is_err());
+    assert!(
+      validate_dependencies(&cpp_needed, &BTreeSet::from(["libc++_shared.so".into()])).is_ok()
+    );
+
+    let transitive = BTreeSet::from(["libavcodec.so.63".into(), "libm.so".into()]);
+    assert!(validate_dependencies(&transitive, &BTreeSet::from(["libmpv.so".into()])).is_err());
   }
 
   #[test]
-  fn dependency_closure_rejects_unstaged_transitive_libraries() {
-    let needed = BTreeSet::from(["libavcodec.so.63".into(), "libm.so".into()]);
-    assert!(validate_dependencies(&needed, &BTreeSet::from(["libmpv.so".into()])).is_err());
-  }
-
-  #[test]
-  fn every_load_segment_must_support_sixteen_kilobyte_pages() {
+  fn elf_alignment_and_dynamic_fields_validate_16k_pages_and_fail_closed() -> Result<()> {
     assert!(
       validate_alignment("libmpv.so", " LOAD 0 0 0 R E 0x4000\n LOAD 0 0 0 RW 0x1000").is_err()
     );
@@ -1202,17 +1201,10 @@ mod tests {
       " LOAD 0 0 0 R E 0x4000\n LOAD 0 0 0 RW 0x10000"
     )
     .is_ok());
-  }
-
-  #[test]
-  fn malformed_or_absent_elf_headers_fail_closed() {
     assert!(validate_alignment("bad.so", "not an ELF").is_err());
     assert!(validate_alignment("bad.so", "LOAD 0 0 invalid").is_err());
     assert!(elf_fields("0x01 (NEEDED) missing brackets", "NEEDED").is_err());
-  }
 
-  #[test]
-  fn soname_and_needed_are_parsed_separately() -> Result<()> {
     let output = " 0x01 (NEEDED) Shared library: [libc++_shared.so]\n 0x0e (SONAME) Library soname: [libmpv.so]";
     assert_eq!(elf_fields(output, "SONAME")?, ["libmpv.so"]);
     assert_eq!(elf_fields(output, "NEEDED")?, ["libc++_shared.so"]);

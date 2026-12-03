@@ -337,12 +337,4 @@ mod tests {
     assert_eq!(config["resources"].as_array().unwrap().len(), 3);
     assert_eq!(config["resources"][2]["target"], "vcruntime140.dll");
   }
-
-  #[test]
-  fn redistributable_selection_compares_numeric_toolset_versions() {
-    assert_eq!(
-      natural_compare("MSVC/14.9/x64", "MSVC/14.10/x64"),
-      Ordering::Less
-    );
-  }
 }

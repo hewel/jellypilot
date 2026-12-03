@@ -299,184 +299,77 @@ pub async fn collect_player_state(mpv: &MpvClient) -> PlayerState {
 mod tests {
   use super::*;
 
-  fn successful_property_sample() -> PropertySample {
-    PropertySample {
-      paused: Ok(PropertyValue::Bool(false)),
-      time_pos: Ok(PropertyValue::Number(42.5)),
-      duration: Ok(PropertyValue::Number(1420.0)),
-      volume: Ok(PropertyValue::Number(64.0)),
-      muted: Ok(PropertyValue::Bool(false)),
-    }
-  }
-
-  fn observed(properties: &[(&str, serde_json::Value)]) -> TransportSnapshot {
+  #[test]
+  fn transport_snapshot_projects_observations_fallbacks_reseed_and_clear() {
     let mut snapshot = TransportSnapshot::default();
-    for (name, data) in properties {
-      snapshot.apply_property(name, data);
-    }
-    snapshot
-  }
+    snapshot.apply_property("chapter", &serde_json::json!(3));
+    assert!(!snapshot.project(None).connected);
 
-  #[test]
-  fn snapshot_projects_pause_observation() {
-    let snapshot = observed(&[("pause", serde_json::json!(true))]);
-    let player = snapshot.project(None);
-
-    assert!(player.connected);
-    assert!(player.paused);
-  }
-
-  #[test]
-  fn snapshot_preserves_amplification_and_rejects_negative_volume() {
-    let mut loud = observed(&[("volume", serde_json::json!(130.0))]);
-    assert_eq!(loud.project(None).volume, 130.0);
-
-    loud.apply_property("volume", &serde_json::json!(-5.0));
-    assert_eq!(loud.project(None).volume, 130.0);
-  }
-
-  #[test]
-  fn snapshot_projects_mute_observation() {
-    let snapshot = observed(&[("mute", serde_json::json!(true))]);
-
-    assert!(snapshot.project(None).muted);
-  }
-
-  #[test]
-  fn snapshot_projects_position_observation() {
-    let snapshot = observed(&[("time-pos", serde_json::json!(42.5))]);
-
-    assert_eq!(snapshot.project(None).time_pos, 42.5);
-  }
-
-  #[test]
-  fn snapshot_projects_duration_observation() {
-    let snapshot = observed(&[("duration", serde_json::json!(1420.0))]);
-
-    assert_eq!(snapshot.project(Some(60.0)).duration, 1420.0);
-  }
-
-  #[test]
-  fn snapshot_duration_falls_back_to_media_runtime_when_observation_missing() {
-    let snapshot = observed(&[("pause", serde_json::json!(false))]);
-
+    snapshot.mark_connected();
+    assert!(snapshot.project(None).connected);
+    assert_eq!(snapshot.project(None).duration, 0.0);
     assert_eq!(snapshot.project(Some(1500.0)).duration, 1500.0);
-  }
 
-  #[test]
-  fn snapshot_duration_falls_back_to_media_runtime_when_observation_invalid() {
     for invalid in [
       serde_json::json!(-1.0),
       serde_json::json!(f64::NAN),
       serde_json::json!(f64::INFINITY),
       serde_json::json!(null),
     ] {
-      let snapshot = observed(&[("duration", invalid)]);
+      snapshot.apply_property("duration", &invalid);
       assert_eq!(snapshot.project(Some(1500.0)).duration, 1500.0);
     }
-  }
 
-  #[test]
-  fn snapshot_duration_falls_back_to_zero_without_observation_or_runtime() {
-    let snapshot = observed(&[("pause", serde_json::json!(false))]);
-    let player = snapshot.project(None);
-
-    assert_eq!(player.duration, 0.0);
-    assert!(player.duration.is_finite());
-    assert!(player.duration >= 0.0);
-  }
-
-  #[test]
-  fn snapshot_ignores_invalid_property_values() {
-    let snapshot = observed(&[
+    for (name, value) in [
       ("pause", serde_json::json!(true)),
       ("pause", serde_json::json!(null)),
+      ("mute", serde_json::json!(true)),
       ("time-pos", serde_json::json!(42.5)),
       ("time-pos", serde_json::json!("later")),
-      ("volume", serde_json::json!(64.0)),
+      ("duration", serde_json::json!(1420.0)),
+      ("volume", serde_json::json!(130.0)),
+      ("volume", serde_json::json!(-5.0)),
       ("volume", serde_json::json!(f64::NAN)),
-    ]);
-    let player = snapshot.project(None);
-
-    assert!(player.paused);
-    assert_eq!(player.time_pos, 42.5);
-    assert_eq!(player.volume, 64.0);
-  }
-
-  #[test]
-  fn snapshot_ignores_unknown_properties_without_marking_connected() {
-    let snapshot = observed(&[("chapter", serde_json::json!(3))]);
-
-    assert!(!snapshot.project(None).connected);
-  }
-
-  #[test]
-  fn cleared_snapshot_projects_disconnected_zeroed_transport() {
-    let mut snapshot = observed(&[
-      ("pause", serde_json::json!(true)),
-      ("volume", serde_json::json!(64.0)),
-      ("mute", serde_json::json!(true)),
-      ("time-pos", serde_json::json!(42.5)),
-      ("duration", serde_json::json!(1420.0)),
-    ]);
-
-    snapshot.clear();
-    let player = snapshot.project(Some(1500.0));
-
-    assert!(!player.connected);
-    assert!(!player.paused);
-    assert!(!player.muted);
-    assert_eq!(player.time_pos, 0.0);
-    assert_eq!(player.volume, 0.0);
-    assert_eq!(player.duration, 1500.0);
-  }
-
-  #[test]
-  fn new_session_reseed_preserves_volume_and_mute() {
-    let mut snapshot = observed(&[
-      ("pause", serde_json::json!(true)),
-      ("volume", serde_json::json!(64.0)),
-      ("mute", serde_json::json!(true)),
-      ("time-pos", serde_json::json!(42.5)),
-      ("duration", serde_json::json!(1420.0)),
-    ]);
+    ] {
+      snapshot.apply_property(name, &value);
+    }
+    let player = snapshot.project(Some(60.0));
+    assert!(player.connected && player.paused && player.muted);
+    assert_eq!(
+      (player.time_pos, player.duration, player.volume),
+      (42.5, 1420.0, 130.0)
+    );
 
     snapshot.reset_for_new_session(120.0);
-    let player = snapshot.project(Some(1500.0));
+    let reseeded = snapshot.project(Some(1500.0));
+    assert!(reseeded.connected && !reseeded.paused && reseeded.muted);
+    assert_eq!(
+      (reseeded.time_pos, reseeded.duration, reseeded.volume),
+      (120.0, 1500.0, 130.0)
+    );
+    for bad_start in [f64::NAN, -5.0] {
+      snapshot.reset_for_new_session(bad_start);
+      assert_eq!(snapshot.project(None).time_pos, 0.0);
+    }
 
-    assert!(player.connected);
-    assert!(!player.paused);
-    assert!(player.muted);
-    assert_eq!(player.time_pos, 120.0);
-    assert_eq!(player.volume, 64.0);
-    assert_eq!(player.duration, 1500.0);
+    snapshot.clear();
+    let cleared = snapshot.project(Some(1500.0));
+    assert!(!cleared.connected && !cleared.paused && !cleared.muted);
+    assert_eq!(
+      (cleared.time_pos, cleared.volume, cleared.duration),
+      (0.0, 0.0, 1500.0)
+    );
   }
 
   #[test]
-  fn new_session_reseed_sanitizes_invalid_start_position() {
-    let mut snapshot = observed(&[("pause", serde_json::json!(true))]);
-
-    snapshot.reset_for_new_session(f64::NAN);
-    assert_eq!(snapshot.project(None).time_pos, 0.0);
-
-    snapshot.reset_for_new_session(-5.0);
-    assert_eq!(snapshot.project(None).time_pos, 0.0);
-  }
-
-  #[test]
-  fn mark_connected_projects_idle_connected_transport() {
-    let mut snapshot = TransportSnapshot::default();
-    snapshot.mark_connected();
-    let player = snapshot.project(None);
-
-    assert!(player.connected);
-    assert_eq!(player.duration, 0.0);
-  }
-
-  #[test]
-  fn property_sample_preserves_successful_fields_when_one_property_is_unavailable() {
-    let mut sample = successful_property_sample();
-    sample.duration = Err(MpvError::CommandFailed);
+  fn property_sample_merges_partial_observations_and_clears_when_disconnected() {
+    let base = || PropertySample {
+      paused: Ok(PropertyValue::Bool(false)),
+      time_pos: Ok(PropertyValue::Number(42.5)),
+      duration: Ok(PropertyValue::Number(1420.0)),
+      volume: Ok(PropertyValue::Number(64.0)),
+      muted: Ok(PropertyValue::Bool(false)),
+    };
     let previous = PlayerState {
       connected: true,
       paused: true,
@@ -486,40 +379,28 @@ mod tests {
       volume: 12.0,
     };
 
-    assert!(sample.transport_is_healthy());
-    let player = sample.into_sample(true).merge(&previous);
+    assert!(
+      base()
+        .into_sample(true)
+        .merge(&PlayerState::default())
+        .connected
+    );
 
-    assert!(player.connected);
-    assert!(!player.paused);
-    assert_eq!(player.time_pos, 42.5);
-    assert_eq!(player.duration, 900.0);
-    assert_eq!(player.volume, 64.0);
-  }
+    let mut partial = base();
+    partial.duration = Err(MpvError::CommandFailed);
+    assert!(partial.transport_is_healthy());
+    let merged = partial.into_sample(true).merge(&previous);
+    assert!(merged.connected && !merged.paused);
+    assert_eq!(
+      (merged.time_pos, merged.duration, merged.volume),
+      (42.5, 900.0, 64.0)
+    );
 
-  #[test]
-  fn disconnected_sample_does_not_project_partial_property_values() {
-    let mut sample = successful_property_sample();
-    sample.duration = Err(MpvError::IpcTimeout);
-
-    assert!(!sample.transport_is_healthy());
-    let player = sample.into_sample(false).merge(&PlayerState {
-      connected: true,
-      paused: false,
-      muted: true,
-      time_pos: 42.0,
-      duration: 100.0,
-      volume: 50.0,
-    });
-
-    assert!(!player.connected);
-    assert_eq!(player.time_pos, 0.0);
-  }
-
-  #[test]
-  fn property_sample_marks_state_connected_when_every_query_succeeds() {
-    let sample = successful_property_sample().into_sample(true);
-    let player = sample.merge(&PlayerState::default());
-
-    assert!(player.connected);
+    let mut timed_out = base();
+    timed_out.duration = Err(MpvError::IpcTimeout);
+    assert!(!timed_out.transport_is_healthy());
+    let disconnected = timed_out.into_sample(false).merge(&previous);
+    assert!(!disconnected.connected);
+    assert_eq!(disconnected.time_pos, 0.0);
   }
 }

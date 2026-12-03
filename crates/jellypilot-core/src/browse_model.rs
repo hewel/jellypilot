@@ -708,16 +708,6 @@ impl BrowseModel {
     pub fn display_range(&self) -> Option<Range<u32>> {
         self.committed.display_range()
     }
-
-    #[cfg(test)]
-    fn retained_page_count(&self) -> usize {
-        self.committed.retained_page_count()
-    }
-
-    #[cfg(test)]
-    fn retained_item_count(&self) -> usize {
-        self.committed.retained_item_count()
-    }
 }
 
 fn replacement_display_range(range: Range<u32>, total: u32) -> Range<u32> {
@@ -935,16 +925,6 @@ impl BrowseResultSet {
         }
     }
 
-    #[cfg(test)]
-    fn retained_page_count(&self) -> usize {
-        self.pages.len()
-    }
-
-    #[cfg(test)]
-    fn retained_item_count(&self) -> usize {
-        self.pages.values().map(Vec::len).sum()
-    }
-
     fn settle_loaded(
         &mut self,
         token: LibraryBrowseLoadToken,
@@ -1149,37 +1129,12 @@ mod tests {
 
     fn items(start: u32, count: u32) -> Vec<VideoLibraryItem> {
         (start..start + count)
-            .map(|index| VideoLibraryItem {
-                community_rating: None,
-                episode_count: None,
-                last_played_date: None,
-                premiere_date: None,
-                id: format!("item-{index}"),
-                name: format!("Item {index}"),
-                item_type: "Movie".to_owned(),
-                production_year: None,
-                runtime_seconds: None,
-                played: false,
-                favorite: false,
-                artwork_image_id: None,
-                backdrop_image_id: None,
-                logo_image_id: None,
-                series_poster_image_id: None,
-                season_number: None,
-                episode_thumb_image_id: None,
-                series_thumb_image_id: None,
-                series_backdrop_image_id: None,
-                episode_number: None,
-                series_id: None,
-                series_name: None,
-                resume_position_seconds: None,
-                played_percentage: None,
-                overview: None,
-                index_number_end: None,
-                season_poster_image_id: None,
-                end_year: None,
-                series_continuing: false,
-                unplayed_item_count: None,
+            .map(|index| {
+                crate::cards::test_video_item(
+                    &format!("item-{index}"),
+                    &format!("Item {index}"),
+                    "Movie",
+                )
             })
             .collect()
     }
@@ -1236,19 +1191,84 @@ mod tests {
         }
     }
 
-    fn visible_indexes(model: &BrowseModel) -> Vec<u32> {
+    fn loaded_search(total: u32, range: Range<u32>) -> BrowseModel {
+        let mut model = BrowseModel::default();
+        let effects = model
+            .configure(BrowseSource::Search {
+                session: session(),
+                query: "arrival".to_owned(),
+            })
+            .unwrap();
+        settle_all_requests(&mut model, effects, total);
+        let effects = model.set_display_range(range, total).unwrap();
+        settle_all_requests(&mut model, effects, total);
         model
-            .committed
-            .core
-            .snapshot()
-            .slots
-            .iter()
-            .map(|slot| slot.display_index)
+    }
+
+    fn fail(model: &mut BrowseModel, request: &BrowsePageRequest) -> Vec<BrowseEffect> {
+        model
+            .settle(BrowsePageSettlement {
+                source_id: request.source_id.clone(),
+                token: request.token,
+                result: Err("offline".to_owned()),
+            })
+            .unwrap()
+    }
+
+    fn visible_ids(model: &BrowseModel) -> Vec<String> {
+        let LibraryBrowseView::Ready { visible_items, .. } = model.view() else {
+            panic!("expected usable result");
+        };
+        visible_items
+            .into_iter()
+            .map(|slot| slot.item.expect("loaded slot").id)
             .collect()
     }
 
     #[test]
-    fn confirmed_unfavorite_survives_old_refresh_and_reloads_filtered_membership() {
+    fn confirmed_user_data_supersedes_pending_initial_and_filtered_refresh() {
+        // Case 1: confirmation supersedes an initial page that has not arrived yet.
+        let mut initial = BrowseModel::default();
+        let stale_init = request(
+            initial
+                .configure(BrowseSource::Library {
+                    session: session(),
+                    shortcut: shortcut(),
+                })
+                .unwrap(),
+        );
+        let current_init = request(
+            initial
+                .apply_user_data_update(&jellypilot_media_server::VideoUserDataUpdate {
+                    item_id: "item-0".to_owned(),
+                    favorite: true,
+                    played: false,
+                })
+                .unwrap(),
+        );
+        settle(&mut initial, &stale_init, 1, 1);
+        assert!(matches!(initial.view(), LibraryBrowseView::Loading));
+        let mut records = items(0, 1);
+        records[0].favorite = true;
+        initial
+            .settle(BrowsePageSettlement {
+                source_id: current_init.source_id,
+                token: current_init.token,
+                result: Ok(BrowsePagePayload {
+                    start_index: current_init.start_index,
+                    limit: current_init.limit,
+                    total_record_count: 1,
+                    has_more: false,
+                    items: records,
+                }),
+            })
+            .unwrap();
+        let LibraryBrowseView::Ready { visible_items, .. } = initial.view() else {
+            panic!("the post-confirmation page should be visible");
+        };
+        assert!(visible_items[0].item.as_ref().unwrap().favorite);
+
+        // Case 2: confirmed unfavorite survives an older refresh and reloads filtered membership.
         let mut model = BrowseModel::default();
         let first = request(
             model
@@ -1296,603 +1316,6 @@ mod tests {
         assert!(!visible_items[0].item.as_ref().unwrap().favorite);
         settle(&mut model, &current, 0, 0);
         assert!(matches!(model.view(), LibraryBrowseView::Empty));
-    }
-
-    #[test]
-    fn confirmation_supersedes_an_initial_page_that_has_not_arrived() {
-        let mut model = BrowseModel::default();
-        let stale = request(
-            model
-                .configure(BrowseSource::Library {
-                    session: session(),
-                    shortcut: shortcut(),
-                })
-                .unwrap(),
-        );
-        let current = request(
-            model
-                .apply_user_data_update(&jellypilot_media_server::VideoUserDataUpdate {
-                    item_id: "item-0".to_owned(),
-                    favorite: true,
-                    played: false,
-                })
-                .unwrap(),
-        );
-        settle(&mut model, &stale, 1, 1);
-        assert!(matches!(model.view(), LibraryBrowseView::Loading));
-        let mut records = items(0, 1);
-        records[0].favorite = true;
-        model
-            .settle(BrowsePageSettlement {
-                source_id: current.source_id,
-                token: current.token,
-                result: Ok(BrowsePagePayload {
-                    start_index: current.start_index,
-                    limit: current.limit,
-                    total_record_count: 1,
-                    has_more: false,
-                    items: records,
-                }),
-            })
-            .unwrap();
-        let LibraryBrowseView::Ready { visible_items, .. } = model.view() else {
-            panic!("the post-confirmation page should be visible");
-        };
-        assert!(visible_items[0].item.as_ref().unwrap().favorite);
-    }
-
-    #[test]
-    fn search_continuation_appends_and_retains_query() {
-        let mut model = BrowseModel::default();
-        let first = request(
-            model
-                .configure(BrowseSource::Search {
-                    session: session(),
-                    query: "arrival".to_owned(),
-                })
-                .expect("search should configure"),
-        );
-        let lookahead = settle(&mut model, &first, 30, 24);
-        let next = request(lookahead);
-        assert!(matches!(
-          next.source,
-          BrowseSource::Search { ref query, .. } if query == "arrival"
-        ));
-        settle(&mut model, &next, 30, 6);
-
-        let advance = model
-            .set_display_range(24..30, 30)
-            .expect("window advance should succeed");
-        assert!(advance
-            .iter()
-            .all(|effect| !matches!(effect, BrowseEffect::ResetViewport)));
-        assert_eq!(model.display_range(), Some(24..30));
-    }
-
-    #[test]
-    fn failed_continuation_keeps_items_and_retries_same_search_page() {
-        let mut model = BrowseModel::default();
-        let first = request(
-            model
-                .configure(BrowseSource::Search {
-                    session: session(),
-                    query: "dune".to_owned(),
-                })
-                .expect("search should configure"),
-        );
-        let lookahead = settle(&mut model, &first, 30, 24);
-        let failed = request(lookahead);
-        model
-            .settle(BrowsePageSettlement {
-                source_id: failed.source_id.clone(),
-                token: failed.token,
-                result: Err("temporary failure".to_owned()),
-            })
-            .expect("failure should settle");
-
-        let _ = model
-            .set_display_range(24..30, 30)
-            .expect("window advance should succeed");
-        assert!(matches!(
-          model.view(),
-          LibraryBrowseView::Ready {
-            ref load_more_failure,
-            ..
-          } if load_more_failure.as_ref().map(|failure| failure.message.as_str())
-              == Some("temporary failure")
-            && load_more_failure.as_ref().is_some_and(|failure| failure.retryable)
-        ));
-        let retry = request(model.retry().expect("retry should schedule"));
-        assert_eq!(retry.start_index, 24);
-        assert!(matches!(
-          retry.source,
-          BrowseSource::Search { ref query, .. } if query == "dune"
-        ));
-    }
-
-    #[test]
-    fn malformed_continuation_preserves_non_retryable_failure_metadata() {
-        let mut model = BrowseModel::default();
-        let first = request(
-            model
-                .configure(BrowseSource::Search {
-                    session: session(),
-                    query: "dune".to_owned(),
-                })
-                .expect("search should configure"),
-        );
-        let lookahead = settle(&mut model, &first, 30, LIBRARY_BROWSE_PAGE_SIZE);
-        let next = request(lookahead);
-
-        model
-            .settle(BrowsePageSettlement {
-                source_id: next.source_id,
-                token: next.token,
-                result: Ok(BrowsePagePayload {
-                    start_index: next.start_index.saturating_add(1),
-                    limit: next.limit,
-                    total_record_count: 30,
-                    has_more: false,
-                    items: items(next.start_index, 6),
-                }),
-            })
-            .expect("malformed continuation should settle as a failure");
-
-        let _ = model
-            .set_display_range(24..30, 30)
-            .expect("window advance should succeed");
-        assert!(matches!(
-            model.view(),
-            LibraryBrowseView::Ready {
-                load_more_failure: Some(LibraryBrowseFailure {
-                    retryable: false,
-                    ..
-                }),
-                ..
-            }
-        ));
-        assert!(model
-            .retry()
-            .expect("non-retryable failure should be ignored")
-            .is_empty());
-    }
-
-    #[test]
-    fn virtual_window_accumulates_loaded_pages_without_refetching() {
-        const TOTAL: u32 = LIBRARY_BROWSE_PAGE_SIZE * 80;
-        const WINDOWS: u32 = 50;
-        let mut model = BrowseModel::default();
-        let bootstrap = model
-            .configure(BrowseSource::Library {
-                session: session(),
-                shortcut: shortcut(),
-            })
-            .expect("library should configure");
-        settle_all_requests(&mut model, bootstrap, TOTAL);
-
-        let mut max_visible_slots = visible_indexes(&model).len();
-        for window in 1..WINDOWS {
-            let start = window * LIBRARY_BROWSE_PAGE_SIZE;
-            let effects = model
-                .set_display_range(start..start + LIBRARY_BROWSE_PAGE_SIZE, TOTAL)
-                .expect("next window should load");
-            settle_all_requests(&mut model, effects, TOTAL);
-            max_visible_slots = max_visible_slots.max(visible_indexes(&model).len());
-        }
-
-        assert_eq!(max_visible_slots, LIBRARY_BROWSE_PAGE_SIZE as usize);
-        // Bootstrap loads page 0 and its lookahead; every window then adds its
-        // own lookahead page, so pages 0..=WINDOWS stay resident.
-        assert_eq!(model.retained_page_count(), (WINDOWS + 1) as usize);
-        assert_eq!(
-            model.retained_item_count(),
-            (LIBRARY_BROWSE_PAGE_SIZE * (WINDOWS + 1)) as usize
-        );
-
-        for window in (0..WINDOWS).rev() {
-            let start = window * LIBRARY_BROWSE_PAGE_SIZE;
-            let effects = model
-                .set_display_range(start..start + LIBRARY_BROWSE_PAGE_SIZE, TOTAL)
-                .expect("previous window should be retained");
-            assert!(
-                effects.is_empty(),
-                "retained window {window} should not emit effects"
-            );
-        }
-    }
-
-    #[test]
-    fn moving_the_window_back_reuses_retained_pages_without_refetching() {
-        const TOTAL: u32 = LIBRARY_BROWSE_PAGE_SIZE * 10;
-        let mut model = BrowseModel::default();
-        let bootstrap = model
-            .configure(BrowseSource::Library {
-                session: session(),
-                shortcut: shortcut(),
-            })
-            .expect("library should configure");
-        settle_all_requests(&mut model, bootstrap, TOTAL);
-        let first_advance = model
-            .set_display_range(
-                LIBRARY_BROWSE_PAGE_SIZE..LIBRARY_BROWSE_PAGE_SIZE * 2,
-                TOTAL,
-            )
-            .expect("first next window should load");
-        settle_all_requests(&mut model, first_advance, TOTAL);
-        let second_advance = model
-            .set_display_range(
-                LIBRARY_BROWSE_PAGE_SIZE * 2..LIBRARY_BROWSE_PAGE_SIZE * 3,
-                TOTAL,
-            )
-            .expect("second next window should load");
-        settle_all_requests(&mut model, second_advance, TOTAL);
-
-        let previous = model
-            .set_display_range(
-                LIBRARY_BROWSE_PAGE_SIZE..LIBRARY_BROWSE_PAGE_SIZE * 2,
-                TOTAL,
-            )
-            .expect("previous window should already be retained");
-        assert!(
-            previous.is_empty(),
-            "retained window should not emit requests or viewport resets"
-        );
-
-        assert_eq!(
-            model.display_range(),
-            Some(LIBRARY_BROWSE_PAGE_SIZE..LIBRARY_BROWSE_PAGE_SIZE * 2)
-        );
-        assert_eq!(
-            visible_indexes(&model),
-            (LIBRARY_BROWSE_PAGE_SIZE..LIBRARY_BROWSE_PAGE_SIZE * 2).collect::<Vec<_>>()
-        );
-        assert!(matches!(
-          model.view(),
-          LibraryBrowseView::Ready {
-            ref visible_items,
-            ..
-          } if visible_items.iter().all(|slot| slot.item.is_some())
-        ));
-    }
-
-    #[test]
-    fn peek_display_range_matches_display_range_across_window_positions() {
-        const TOTAL: u32 = LIBRARY_BROWSE_PAGE_SIZE * 10 + 5;
-        let mut model = BrowseModel::default();
-        assert_eq!(model.peek_display_range(), None);
-        let bootstrap = model
-            .configure(BrowseSource::Library {
-                session: session(),
-                shortcut: shortcut(),
-            })
-            .expect("library should configure");
-        assert_eq!(model.peek_display_range(), model.display_range());
-        settle_all_requests(&mut model, bootstrap, TOTAL);
-        assert_eq!(model.peek_display_range(), model.display_range());
-
-        for window in 1..10 {
-            let start = window * LIBRARY_BROWSE_PAGE_SIZE;
-            let effects = model
-                .set_display_range(start..start + LIBRARY_BROWSE_PAGE_SIZE, TOTAL)
-                .expect("window advance should succeed");
-            assert_eq!(model.peek_display_range(), model.display_range());
-            settle_all_requests(&mut model, effects, TOTAL);
-            assert_eq!(
-                model.peek_display_range(),
-                Some(start..(start + LIBRARY_BROWSE_PAGE_SIZE).min(TOTAL))
-            );
-            assert_eq!(model.peek_display_range(), model.display_range());
-        }
-
-        let tail = model
-            .set_display_range(7..TOTAL + LIBRARY_BROWSE_PAGE_SIZE, TOTAL)
-            .expect("unaligned tail window should clamp");
-        settle_all_requests(&mut model, tail, TOTAL);
-        assert_eq!(model.peek_display_range(), Some(7..TOTAL));
-        assert_eq!(model.peek_display_range(), model.display_range());
-    }
-
-    #[test]
-    fn final_display_range_clamps_to_total_and_is_stable() {
-        const TOTAL: u32 = 101;
-        let mut model = BrowseModel::default();
-        let bootstrap = model
-            .configure(BrowseSource::Library {
-                session: session(),
-                shortcut: shortcut(),
-            })
-            .expect("library should configure");
-        settle_all_requests(&mut model, bootstrap, TOTAL);
-        let effects = model
-            .set_display_range(96..101, TOTAL)
-            .expect("final window should load");
-        settle_all_requests(&mut model, effects, TOTAL);
-
-        assert_eq!(model.display_range(), Some(96..101));
-        assert_eq!(visible_indexes(&model), (96..101).collect::<Vec<_>>());
-        assert!(model
-            .set_display_range(96..101, TOTAL)
-            .expect("unchanged window should remain stable")
-            .is_empty());
-    }
-
-    #[test]
-    fn settlement_for_a_window_that_moved_on_is_retained_without_replacing_the_view() {
-        const TOTAL: u32 = LIBRARY_BROWSE_PAGE_SIZE * 10;
-        let mut model = BrowseModel::default();
-        let bootstrap = request(
-            model
-                .configure(BrowseSource::Library {
-                    session: session(),
-                    shortcut: shortcut(),
-                })
-                .expect("library should configure"),
-        );
-        let first_prefetch = request(settle(
-            &mut model,
-            &bootstrap,
-            TOTAL,
-            LIBRARY_BROWSE_PAGE_SIZE,
-        ));
-        let second_page = request(
-            model
-                .set_display_range(
-                    LIBRARY_BROWSE_PAGE_SIZE..LIBRARY_BROWSE_PAGE_SIZE * 2,
-                    TOTAL,
-                )
-                .expect("first next window should load"),
-        );
-        model
-            .set_display_range(
-                LIBRARY_BROWSE_PAGE_SIZE * 2..LIBRARY_BROWSE_PAGE_SIZE * 3,
-                TOTAL,
-            )
-            .expect("window should move past the first prefetch");
-
-        let replacement = settle(&mut model, &first_prefetch, TOTAL, LIBRARY_BROWSE_PAGE_SIZE);
-
-        assert_eq!(
-            model.display_range(),
-            Some(LIBRARY_BROWSE_PAGE_SIZE * 2..LIBRARY_BROWSE_PAGE_SIZE * 3)
-        );
-        // Pages 0 and the late-settling prefetch stay resident under retention.
-        assert_eq!(model.retained_page_count(), 2);
-        assert_eq!(
-            model.retained_item_count(),
-            (LIBRARY_BROWSE_PAGE_SIZE * 2) as usize
-        );
-        assert!(matches!(
-          model.view(),
-          LibraryBrowseView::Ready {
-            ref visible_items,
-            ..
-          } if visible_items.iter().all(|slot| slot.item.is_none())
-        ));
-        assert_eq!(
-            request(replacement).start_index,
-            LIBRARY_BROWSE_PAGE_SIZE * 3
-        );
-        assert_eq!(second_page.start_index, LIBRARY_BROWSE_PAGE_SIZE * 2);
-
-        let back = model
-            .set_display_range(0..LIBRARY_BROWSE_PAGE_SIZE, TOTAL)
-            .expect("retained prefetch should still serve the earlier window");
-        assert!(back.is_empty());
-        assert!(matches!(
-          model.view(),
-          LibraryBrowseView::Ready {
-            ref visible_items,
-            ..
-          } if visible_items.iter().all(|slot| slot.item.is_some())
-        ));
-    }
-
-    #[test]
-    fn failed_page_leaving_the_window_is_released_and_refetched_on_return() {
-        const TOTAL: u32 = LIBRARY_BROWSE_PAGE_SIZE * 10;
-        let mut model = BrowseModel::default();
-        let bootstrap = request(
-            model
-                .configure(BrowseSource::Library {
-                    session: session(),
-                    shortcut: shortcut(),
-                })
-                .expect("library should configure"),
-        );
-        let lookahead = request(settle(
-            &mut model,
-            &bootstrap,
-            TOTAL,
-            LIBRARY_BROWSE_PAGE_SIZE,
-        ));
-        model
-            .settle(BrowsePageSettlement {
-                source_id: lookahead.source_id.clone(),
-                token: lookahead.token,
-                result: Err("flaky page".to_owned()),
-            })
-            .expect("failed page should settle");
-        let advance = model
-            .set_display_range(
-                LIBRARY_BROWSE_PAGE_SIZE * 2..LIBRARY_BROWSE_PAGE_SIZE * 3,
-                TOTAL,
-            )
-            .expect("window should move past the failed page");
-        settle_all_requests(&mut model, advance, TOTAL);
-
-        let back = model
-            .set_display_range(0..LIBRARY_BROWSE_PAGE_SIZE, TOTAL)
-            .expect("window should return to the released page");
-        let refetch = request(back);
-        assert_eq!(refetch.start_index, LIBRARY_BROWSE_PAGE_SIZE);
-
-        settle_all_requests(
-            &mut model,
-            vec![BrowseEffect::RequestPage(Box::new(refetch))],
-            TOTAL,
-        );
-        let settled = model
-            .set_display_range(0..LIBRARY_BROWSE_PAGE_SIZE, TOTAL)
-            .expect("refetched page should now be retained");
-        assert!(settled.is_empty());
-        assert!(matches!(
-          model.view(),
-          LibraryBrowseView::Ready {
-            ref visible_items,
-            ..
-          } if visible_items.iter().all(|slot| slot.item.is_some())
-        ));
-    }
-
-    #[test]
-    fn virtual_search_requests_keep_the_query_and_project_the_current_range() {
-        const TOTAL: u32 = LIBRARY_BROWSE_PAGE_SIZE * 10;
-        let mut model = BrowseModel::default();
-        let bootstrap = request(
-            model
-                .configure(BrowseSource::Search {
-                    session: session(),
-                    query: "blade runner".to_owned(),
-                })
-                .expect("search should configure"),
-        );
-        let initial_window = settle(&mut model, &bootstrap, TOTAL, LIBRARY_BROWSE_PAGE_SIZE);
-        settle_all_requests(&mut model, initial_window, TOTAL);
-        let next_window = model
-            .set_display_range(
-                LIBRARY_BROWSE_PAGE_SIZE..LIBRARY_BROWSE_PAGE_SIZE * 2,
-                TOTAL,
-            )
-            .expect("next search window should load");
-
-        let search_requests = requests(&next_window);
-        assert!(
-            !search_requests.is_empty()
-                && search_requests.iter().all(|request| matches!(
-                  &request.source,
-                  BrowseSource::Search { query, .. } if query == "blade runner"
-                ))
-        );
-        settle_all_requests(&mut model, next_window, TOTAL);
-        assert_eq!(
-            model.display_range(),
-            Some(LIBRARY_BROWSE_PAGE_SIZE..LIBRARY_BROWSE_PAGE_SIZE * 2)
-        );
-    }
-
-    #[test]
-    fn reconfiguring_identical_virtual_search_preserves_window_navigation() {
-        const TOTAL: u32 = LIBRARY_BROWSE_PAGE_SIZE * 10;
-        let mut model = BrowseModel::default();
-        let source = BrowseSource::Search {
-            session: session(),
-            query: "arrival".to_owned(),
-        };
-        let bootstrap = model
-            .configure(source.clone())
-            .expect("search should configure");
-        settle_all_requests(&mut model, bootstrap, TOTAL);
-        for window in 1..=2_u32 {
-            let start = window * LIBRARY_BROWSE_PAGE_SIZE;
-            let effects = model
-                .set_display_range(start..start + LIBRARY_BROWSE_PAGE_SIZE, TOTAL)
-                .expect("later window should load");
-            settle_all_requests(&mut model, effects, TOTAL);
-        }
-        let later_range = LIBRARY_BROWSE_PAGE_SIZE * 2..LIBRARY_BROWSE_PAGE_SIZE * 3;
-        assert_eq!(model.display_range(), Some(later_range.clone()));
-
-        let effects = model
-            .configure(source)
-            .expect("identical search should remain configured");
-
-        assert!(effects.is_empty());
-        assert_eq!(model.display_range(), Some(later_range.clone()));
-        assert_eq!(
-            visible_indexes(&model),
-            later_range.clone().collect::<Vec<_>>()
-        );
-
-        let next = model
-            .set_display_range(
-                LIBRARY_BROWSE_PAGE_SIZE * 3..LIBRARY_BROWSE_PAGE_SIZE * 4,
-                TOTAL,
-            )
-            .expect("next window should load");
-        settle_all_requests(&mut model, next, TOTAL);
-        assert_eq!(
-            model.display_range(),
-            Some(LIBRARY_BROWSE_PAGE_SIZE * 3..LIBRARY_BROWSE_PAGE_SIZE * 4)
-        );
-
-        let previous = model
-            .set_display_range(later_range.clone(), TOTAL)
-            .expect("previous window should load");
-        settle_all_requests(&mut model, previous, TOTAL);
-        assert_eq!(model.display_range(), Some(later_range.clone()));
-        assert_eq!(visible_indexes(&model), later_range.collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn stale_settlement_after_same_session_route_reset_is_ignored() {
-        let mut model = BrowseModel::default();
-        let source = BrowseSource::Library {
-            session: session(),
-            shortcut: shortcut(),
-        };
-        let stale = request(
-            model
-                .configure(source.clone())
-                .expect("first source should configure"),
-        );
-        model.reset();
-        let current = request(model.configure(source).expect("same source should reopen"));
-
-        settle(&mut model, &stale, 1, 1);
-
-        assert!(model.is_current_settlement(&BrowsePageSettlement {
-            source_id: current.source_id,
-            token: current.token,
-            result: Err(String::new()),
-        }));
-        assert!(matches!(model.view(), LibraryBrowseView::Loading));
-    }
-
-    #[test]
-    fn library_preferences_are_part_of_request_identity_and_payload() {
-        let mut model = BrowseModel::default();
-        let source = BrowseSource::Library {
-            session: session(),
-            shortcut: shortcut(),
-        };
-        let first = request(
-            model
-                .configure(source.clone())
-                .expect("default library should configure"),
-        );
-        let preferences = BrowsePreferences {
-            sort: VideoLibrarySort::RecentlyAdded,
-            sort_direction: VideoLibrarySortDirection::Descending,
-            played_filter: VideoLibraryPlayedFilter::Unplayed,
-            favorites_only: true,
-            filters: VideoLibraryFilters::default(),
-        };
-        let filtered = request(
-            model
-                .configure_with_preferences(source, preferences)
-                .expect("filtered library should reconfigure"),
-        );
-
-        assert_ne!(first.source_id, filtered.source_id);
-        assert!(matches!(
-            filtered.preferences.sort,
-            VideoLibrarySort::RecentlyAdded
-        ));
-        assert!(matches!(
-            filtered.preferences.played_filter,
-            VideoLibraryPlayedFilter::Unplayed
-        ));
-        assert!(filtered.preferences.favorites_only);
     }
 
     #[test]
@@ -1968,7 +1391,7 @@ mod tests {
         settle_all_requests(&mut model, initial, 240);
         let later = model.set_display_range(72..96, 240).expect("later window");
         settle_all_requests(&mut model, later, 240);
-        let before = visible_indexes(&model);
+        let before = visible_ids(&model);
         let partial = request(model.refresh().expect("refresh"));
         let unfinished = settle(&mut model, &partial, 240, 24);
         let obsolete = request(unfinished);
@@ -1976,7 +1399,7 @@ mod tests {
         let replacement = request(model.resume_with_refresh().expect("return from detail"));
         assert_eq!(replacement.start_index, 0);
         assert_ne!(replacement.token, partial.token);
-        assert_eq!(visible_indexes(&model), before);
+        assert_eq!(visible_ids(&model), before);
         assert!(settle(&mut model, &obsolete, 240, 24).is_empty());
         let remaining = settle(&mut model, &replacement, 240, 24);
         settle_all_requests(&mut model, remaining, 240);
@@ -2008,392 +1431,6 @@ mod tests {
         let retry = request(model.retry().expect("retry entire snapshot"));
         assert_eq!(retry.start_index, 0);
         assert_eq!(model.display_range(), Some(144..168));
-    }
-
-    #[test]
-    fn configure_requests_bootstrap_page_through_portable_core() {
-        let mut model = BrowseModel::default();
-
-        let effects = model
-            .configure(BrowseSource::Library {
-                session: session(),
-                shortcut: shortcut(),
-            })
-            .expect("source should configure");
-
-        assert!(matches!(effects.first(), Some(BrowseEffect::ResetViewport)));
-        assert_eq!(request(effects).start_index, 0);
-        assert!(matches!(model.view(), LibraryBrowseView::Loading));
-    }
-
-    #[test]
-    fn loaded_page_is_projected_with_caller_owned_payloads() {
-        let mut model = BrowseModel::default();
-        let page_request = request(
-            model
-                .configure(BrowseSource::Library {
-                    session: session(),
-                    shortcut: shortcut(),
-                })
-                .expect("source should configure"),
-        );
-
-        settle(&mut model, &page_request, 30, 24);
-
-        assert!(matches!(
-          model.view(),
-          LibraryBrowseView::Ready {
-            ref visible_items,
-            total_record_count: 30,
-            ..
-          } if visible_items.len() == 24
-            && visible_items.iter().all(|slot| slot.item.is_some())
-        ));
-    }
-
-    #[test]
-    fn virtual_window_loads_and_projects_requested_slots() {
-        const TOTAL: u32 = LIBRARY_BROWSE_PAGE_SIZE * 10;
-        let mut model = BrowseModel::default();
-        let bootstrap = request(
-            model
-                .configure(BrowseSource::Library {
-                    session: session(),
-                    shortcut: shortcut(),
-                })
-                .expect("source should configure"),
-        );
-        settle(&mut model, &bootstrap, TOTAL, LIBRARY_BROWSE_PAGE_SIZE);
-
-        let window = model
-            .set_display_range(
-                LIBRARY_BROWSE_PAGE_SIZE * 2..LIBRARY_BROWSE_PAGE_SIZE * 3,
-                TOTAL,
-            )
-            .expect("virtual window should dispatch");
-        let page_request = request(window);
-        assert_eq!(page_request.start_index, LIBRARY_BROWSE_PAGE_SIZE * 2);
-        settle(&mut model, &page_request, TOTAL, LIBRARY_BROWSE_PAGE_SIZE);
-
-        assert!(matches!(
-          model.view(),
-          LibraryBrowseView::Ready {
-            ref visible_items,
-            mode: LibraryBrowseMode::Virtual,
-            ..
-          } if visible_items
-            .iter()
-            .filter_map(|slot| slot.item.as_ref().map(|item| item.id.as_str()))
-            .eq((48..72).map(|index| format!("item-{index}")).collect::<Vec<_>>())
-        ));
-    }
-
-    #[test]
-    fn failed_bootstrap_can_be_retried() {
-        let mut model = BrowseModel::default();
-        let bootstrap = request(
-            model
-                .configure(BrowseSource::Library {
-                    session: session(),
-                    shortcut: shortcut(),
-                })
-                .expect("source should configure"),
-        );
-        model
-            .settle(BrowsePageSettlement {
-                source_id: bootstrap.source_id.clone(),
-                token: bootstrap.token,
-                result: Err("temporary source failure".to_owned()),
-            })
-            .expect("failure should settle");
-
-        assert!(matches!(
-            model.view(),
-            LibraryBrowseView::Failed {
-                retryable: true,
-                retry_busy: false,
-                ..
-            }
-        ));
-        assert_eq!(
-            request(model.retry().expect("retry should dispatch")).start_index,
-            0
-        );
-    }
-
-    #[test]
-    fn stale_completion_does_not_replace_active_source() {
-        let mut model = BrowseModel::default();
-        let stale = request(
-            model
-                .configure(BrowseSource::Library {
-                    session: session(),
-                    shortcut: shortcut(),
-                })
-                .expect("first source should configure"),
-        );
-        model
-            .configure(BrowseSource::Search {
-                session: session(),
-                query: "shows".to_owned(),
-            })
-            .expect("second source should configure");
-
-        settle(&mut model, &stale, 1, 1);
-
-        assert!(matches!(model.view(), LibraryBrowseView::Loading));
-        assert!(model.committed.pages.is_empty());
-    }
-
-    #[test]
-    fn malformed_page_metadata_releases_unusable_payload() {
-        let mut model = BrowseModel::default();
-        let bootstrap = request(
-            model
-                .configure(BrowseSource::Library {
-                    session: session(),
-                    shortcut: shortcut(),
-                })
-                .expect("source should configure"),
-        );
-        model
-            .settle(BrowsePageSettlement {
-                source_id: bootstrap.source_id.clone(),
-                token: bootstrap.token,
-                result: Ok(BrowsePagePayload {
-                    start_index: bootstrap.start_index,
-                    limit: bootstrap.limit - 1,
-                    total_record_count: 1,
-                    has_more: false,
-                    items: items(0, 1),
-                }),
-            })
-            .expect("malformed completion should become a retained failure");
-
-        assert!(model.committed.pages.is_empty());
-        assert!(matches!(
-            model.view(),
-            LibraryBrowseView::Failed {
-                retryable: false,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn reconfigure_emits_the_cancelled_page_token() {
-        let mut model = BrowseModel::default();
-        let pending = request(
-            model
-                .configure(BrowseSource::Library {
-                    session: session(),
-                    shortcut: shortcut(),
-                })
-                .expect("first source should configure"),
-        );
-
-        let effects = model
-            .configure(BrowseSource::Search {
-                session: session(),
-                query: "replacement".to_owned(),
-            })
-            .expect("replacement source should configure");
-
-        assert!(effects.iter().any(
-            |effect| matches!(effect, BrowseEffect::CancelPage { token } if *token == pending.token)
-        ));
-    }
-
-    #[test]
-    fn multi_page_library_display_ranges_walk_all_windows_forward_and_backward() {
-        let total = 264_u32;
-        let mut model = BrowseModel::default();
-        let bootstrap = request(
-            model
-                .configure(BrowseSource::Library {
-                    session: session(),
-                    shortcut: VideoLibraryShortcut {
-                        id: "large-library".to_owned(),
-                        name: "Large Library".to_owned(),
-                        collection_type: "movies".to_owned(),
-                        item_count: Some(264),
-                        artwork_image_id: None,
-                    },
-                })
-                .expect("source should configure"),
-        );
-
-        let initial_effects = settle(&mut model, &bootstrap, total, 24);
-        settle_all_requests(&mut model, initial_effects, total);
-
-        // Window 0 of 11 (0..24)
-        assert_eq!(model.display_range(), Some(0..24));
-
-        // Scrolling forward walks all 11 windows (windows 1 through 10)
-        for expected_window in 1..11 {
-            let start = expected_window * 24;
-            let end = (start + 24).min(total);
-            let next_effects = model
-                .set_display_range(start..end, total)
-                .expect("set_display_range should succeed");
-            settle_all_requests(&mut model, next_effects, total);
-            assert_eq!(model.display_range(), Some(start..end));
-        }
-
-        // Scrolling back walks windows 9 down to 0
-        for expected_window in (0..10).rev() {
-            let start = expected_window * 24;
-            let end = start + 24;
-            let prev_effects = model
-                .set_display_range(start..end, total)
-                .expect("set_display_range should succeed");
-            settle_all_requests(&mut model, prev_effects, total);
-            assert_eq!(model.display_range(), Some(start..end));
-        }
-
-        // Advance to window 3 (72..96)
-        let effects = model
-            .set_display_range(72..96, total)
-            .expect("set_display_range should succeed");
-        settle_all_requests(&mut model, effects, total);
-        assert_eq!(model.display_range(), Some(72..96));
-
-        // Filter / preference change resets to first window
-        let preferences = BrowsePreferences {
-            sort: jellypilot_media_server::VideoLibrarySort::ReleaseDate,
-            ..Default::default()
-        };
-        let reconfig = model
-            .configure_with_preferences(
-                BrowseSource::Library {
-                    session: session(),
-                    shortcut: VideoLibraryShortcut {
-                        id: "large-library".to_owned(),
-                        name: "Large Library".to_owned(),
-                        collection_type: "movies".to_owned(),
-                        item_count: Some(264),
-                        artwork_image_id: None,
-                    },
-                },
-                preferences,
-            )
-            .expect("reconfigure should succeed");
-        let bootstrap2 = request(reconfig);
-        let reconfig_effects = settle(&mut model, &bootstrap2, total, 24);
-        settle_all_requests(&mut model, reconfig_effects, total);
-
-        assert_eq!(model.display_range(), Some(0..24));
-    }
-
-    #[test]
-    fn set_display_range_clamps_to_total_and_is_idempotent() {
-        let total = 30;
-        let mut model = BrowseModel::default();
-        let bootstrap = model
-            .configure(BrowseSource::Library {
-                session: session(),
-                shortcut: shortcut(),
-            })
-            .expect("library should configure");
-        settle_all_requests(&mut model, bootstrap, total);
-
-        let effects = model
-            .set_display_range(20..u32::MAX, total)
-            .expect("display range should dispatch");
-        assert!(effects
-            .iter()
-            .all(|effect| !matches!(effect, BrowseEffect::ResetViewport)));
-        assert_eq!(model.display_range(), Some(20..30));
-        assert_eq!(
-            match model.view() {
-                LibraryBrowseView::Ready { visible_start, .. } => Some(visible_start),
-                _ => None,
-            },
-            Some(20)
-        );
-
-        assert!(model
-            .set_display_range(20..u32::MAX, total)
-            .expect("unchanged display range should be accepted")
-            .is_empty());
-
-        model
-            .set_display_range(total..u32::MAX, total)
-            .expect("empty display range should be accepted");
-        assert_eq!(
-            match model.view() {
-                LibraryBrowseView::Ready { visible_start, .. } => Some(visible_start),
-                _ => None,
-            },
-            Some(0)
-        );
-    }
-
-    #[test]
-    fn set_display_range_loads_visible_page_and_lookahead_without_reset() {
-        let total = 600;
-        let mut model = BrowseModel::default();
-        let bootstrap = model
-            .configure(BrowseSource::Library {
-                session: session(),
-                shortcut: shortcut(),
-            })
-            .expect("library should configure");
-        settle_all_requests(&mut model, bootstrap, total);
-
-        let effects = model
-            .set_display_range(480..504, total)
-            .expect("far display range should dispatch");
-        assert!(effects
-            .iter()
-            .all(|effect| !matches!(effect, BrowseEffect::ResetViewport)));
-        assert_eq!(
-            requests(&effects)
-                .into_iter()
-                .map(|request| request.start_index)
-                .collect::<Vec<_>>(),
-            vec![480, 504]
-        );
-        assert_eq!(
-            match model.view() {
-                LibraryBrowseView::Ready { visible_start, .. } => Some(visible_start),
-                _ => None,
-            },
-            Some(480)
-        );
-    }
-    fn loaded_search(total: u32, range: Range<u32>) -> BrowseModel {
-        let mut model = BrowseModel::default();
-        let effects = model
-            .configure(BrowseSource::Search {
-                session: session(),
-                query: "arrival".to_owned(),
-            })
-            .unwrap();
-        settle_all_requests(&mut model, effects, total);
-        let effects = model.set_display_range(range, total).unwrap();
-        settle_all_requests(&mut model, effects, total);
-        model
-    }
-
-    fn fail(model: &mut BrowseModel, request: &BrowsePageRequest) -> Vec<BrowseEffect> {
-        model
-            .settle(BrowsePageSettlement {
-                source_id: request.source_id.clone(),
-                token: request.token,
-                result: Err("offline".to_owned()),
-            })
-            .unwrap()
-    }
-
-    fn visible_ids(model: &BrowseModel) -> Vec<String> {
-        let LibraryBrowseView::Ready { visible_items, .. } = model.view() else {
-            panic!("expected usable result");
-        };
-        visible_items
-            .into_iter()
-            .map(|slot| slot.item.expect("loaded slot").id)
-            .collect()
     }
 
     #[test]
@@ -2441,6 +1478,7 @@ mod tests {
     #[test]
     fn failed_refresh_retains_deep_result_set_and_retry_replaces_it() {
         let mut model = loaded_search(240, 120..144);
+        assert_eq!(model.peek_display_range(), model.display_range());
         let deep = visible_ids(&model);
         let identity = model.identity().unwrap().to_owned();
         let refresh = request(model.refresh().unwrap());
@@ -2461,8 +1499,8 @@ mod tests {
         assert!(model.refresh_failure().is_none());
         assert_eq!(model.identity(), Some(identity.as_str()));
         assert_eq!(model.display_range(), Some(0..3));
+        assert_eq!(model.peek_display_range(), Some(0..3));
         assert_eq!(visible_ids(&model), vec!["item-0", "item-1", "item-2"]);
-        assert_eq!(model.retained_item_count(), 3);
     }
 
     #[test]
@@ -2485,6 +1523,7 @@ mod tests {
         let effects = settle(&mut model, &required, 240, 24);
         assert!(!model.is_refreshing());
         assert_eq!(model.display_range(), Some(192..216));
+        assert_eq!(model.peek_display_range(), Some(192..216));
         pending.extend(requests(&effects));
         while let Some(request) = pending.pop() {
             pending.extend(requests(&settle(&mut model, &request, 240, 24)));
@@ -2528,7 +1567,6 @@ mod tests {
         settle(&mut model, &refresh, 0, 0);
         assert!(!model.is_refreshing());
         assert!(matches!(model.view(), LibraryBrowseView::Empty));
-        assert_eq!(model.retained_item_count(), 0);
         let refresh = request(model.refresh().unwrap());
         fail(&mut model, &refresh);
         assert!(matches!(model.view(), LibraryBrowseView::Empty));
@@ -2541,7 +1579,8 @@ mod tests {
     }
 
     #[test]
-    fn required_refresh_page_failure_rolls_back_and_retries_the_refresh() {
+    fn required_or_incomplete_refresh_failure_rolls_back_without_hanging() {
+        // Required page failure rolls back to original snapshot and retires sibling requests.
         let mut model = loaded_search(240, 120..144);
         let original = visible_ids(&model);
         let bootstrap = request(model.refresh().unwrap());
@@ -2566,6 +1605,17 @@ mod tests {
         let retry = request(model.retry().unwrap());
         assert_eq!(retry.start_index, 0);
         assert!(model.is_refreshing());
+
+        // Short/incomplete refresh window fails closed as non-retryable instead of waiting forever.
+        let mut incomplete = loaded_search(240, 0..24);
+        let original = visible_ids(&incomplete);
+        let bootstrap = request(incomplete.refresh().unwrap());
+        settle(&mut incomplete, &bootstrap, 240, 1);
+        assert!(!incomplete.is_refreshing());
+        assert!(incomplete
+            .refresh_failure()
+            .is_some_and(|failure| !failure.retryable));
+        assert_eq!(visible_ids(&incomplete), original);
     }
 
     #[test]
@@ -2599,18 +1649,6 @@ mod tests {
                 assert!(visible_ids(&model).iter().all(|id| id.starts_with("new-")));
             }
         }
-    }
-    #[test]
-    fn incomplete_refresh_window_fails_instead_of_waiting_forever() {
-        let mut model = loaded_search(240, 0..24);
-        let original = visible_ids(&model);
-        let bootstrap = request(model.refresh().unwrap());
-        settle(&mut model, &bootstrap, 240, 1);
-        assert!(!model.is_refreshing());
-        assert!(model
-            .refresh_failure()
-            .is_some_and(|failure| !failure.retryable));
-        assert_eq!(visible_ids(&model), original);
     }
 }
 

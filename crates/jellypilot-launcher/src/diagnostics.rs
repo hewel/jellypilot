@@ -281,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicate_output_and_mixed_informational_arguments() {
+    fn rejects_invalid_and_unknown_arguments_without_echoing_inputs() {
         for arguments in [
             vec!["--output", "first", "--output", "second"],
             vec!["--output", "file", "--help"],
@@ -300,15 +300,11 @@ mod tests {
             vec!["--capture-startup", "--timeout-secs", "1.5"],
             vec!["--capture-startup", "--help"],
             vec!["--", "--external"],
+            vec!["--private-token=secret"],
         ] {
-            assert!(parse(&arguments).is_err());
+            let error = parse(&arguments).unwrap_err();
+            assert!(!error.contains("secret") && !error.contains("private"));
         }
-    }
-
-    #[test]
-    fn unknown_arguments_are_not_echoed() {
-        let error = parse(&["--private-token=secret"]).unwrap_err();
-        assert!(!error.contains("secret"));
     }
 
     #[cfg(unix)]

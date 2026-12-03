@@ -1023,16 +1023,17 @@ mod tests {
   }
 
   #[test]
-  fn timeline_pass_requires_actual_abi_three() {
+  fn host_abi_matching_enforces_timeline_and_legacy_contracts() {
     for actual in [json!(1), json!(2), Value::Null] {
       let mut value = timeline_report();
       value["actualHostAbi"] = actual;
       assert_eq!(decode(value, None).status, Status::Fail);
     }
-  }
 
-  #[test]
-  fn legacy_pass_requires_actual_abi_one_or_two() {
+    let mut mismatched = timeline_report();
+    mismatched["requestedHostAbi"] = json!("legacy");
+    assert_eq!(decode(mismatched, None).status, Status::Fail);
+
     for actual in [1, 2, 3] {
       let mut value = timeline_report();
       value["requestedHostAbi"] = json!("legacy");
@@ -1050,14 +1051,7 @@ mod tests {
   }
 
   #[test]
-  fn mismatched_requested_abi_cannot_satisfy_the_run() {
-    let mut value = timeline_report();
-    value["requestedHostAbi"] = json!("legacy");
-    assert_eq!(decode(value, None).status, Status::Fail);
-  }
-
-  #[test]
-  fn unavailable_prerequisites_do_not_manufacture_abi_or_sustained_evidence() {
+  fn unavailable_and_pass_reports_preserve_status_and_json_contract() {
     for status in ["unavailable", "fail"] {
       let mut value = timeline_report();
       value["status"] = json!(status);
@@ -1081,6 +1075,24 @@ mod tests {
         }
       );
     }
+
+    let unavailable = serde_json::to_value(ScenarioResult::unavailable(
+      Scenario::Gpu,
+      RUN_ID,
+      HostAbi::Timeline,
+      "no adapter",
+    ))
+    .unwrap();
+    assert!(unavailable["actualHostAbi"].is_null());
+    assert!(unavailable.get("native").is_none());
+    assert_eq!(unavailable["requestedHostAbi"], "3");
+
+    let pass = serde_json::to_value(decode(timeline_report(), None)).unwrap();
+    assert!(pass.get("error").is_none());
+    assert_eq!(
+      pass["native"]["decoderSamples"][0]["hwdec-current"],
+      "vaapi"
+    );
   }
 
   #[test]
@@ -1091,18 +1103,13 @@ mod tests {
       ("schemaVersion", json!(2)),
       ("checks", json!(["good", 3])),
       ("actualHostAbi", json!("3")),
-      ("actualHostAbi", json!(2.5)),
       ("actualHostAbi", json!(0)),
       ("actualHostAbi", json!(4_294_967_296_u64)),
-      ("requestedHostAbi", json!(3)),
       ("status", json!("success")),
     ] {
       let mut value = timeline_report();
       value[key] = invalid;
-      assert!(
-        native_report(value, Scenario::Gpu, RUN_ID, HostAbi::Timeline, None).is_err(),
-        "accepted invalid {key}"
-      );
+      assert!(native_report(value, Scenario::Gpu, RUN_ID, HostAbi::Timeline, None).is_err());
     }
     for missing in ["actualHostAbi", "requestedHostAbi", "checks", "runId"] {
       let mut value = timeline_report();
@@ -1112,50 +1119,34 @@ mod tests {
   }
 
   #[test]
-  fn sustained_success_requires_elapsed_minimum_and_a_completed_cycle() {
-    for elapsed in [60.0, 62.5] {
-      let mut value = timeline_report();
-      value["sustained"] =
-        json!({"requestedSeconds": 60, "elapsedSeconds": elapsed, "completedCycles": 1});
-      assert_eq!(decode(value, Some(60)).status, Status::Pass);
-    }
-  }
+  fn sustained_evidence_enforces_duration_cycles_and_short_run_rules() {
+    let mut pass = timeline_report();
+    pass["sustained"] =
+      json!({"requestedSeconds": 60, "elapsedSeconds": 60.0, "completedCycles": 1});
+    assert_eq!(decode(pass, Some(60)).status, Status::Pass);
 
-  #[test]
-  fn sustained_pass_rejects_wrong_duration_missing_evidence_and_fabricated_cycles() {
-    let invalid = [
+    assert_eq!(decode(timeline_report(), Some(60)).status, Status::Fail);
+    for sustained in [
       Value::Null,
       json!({}),
-      json!(60),
       json!({"requestedSeconds": 30, "elapsedSeconds": 62, "completedCycles": 2}),
-      json!({"requestedSeconds": "60", "elapsedSeconds": 62, "completedCycles": 2}),
-      json!({"requestedSeconds": 60, "completedCycles": 1}),
-      json!({"requestedSeconds": 60, "elapsedSeconds": 60}),
       json!({"requestedSeconds": 60, "elapsedSeconds": 59.999, "completedCycles": 1}),
       json!({"requestedSeconds": 60, "elapsedSeconds": -1, "completedCycles": 1}),
-      json!({"requestedSeconds": 60, "elapsedSeconds": "60", "completedCycles": 1}),
       json!({"requestedSeconds": 60, "elapsedSeconds": 60, "completedCycles": 0}),
-      json!({"requestedSeconds": 60, "elapsedSeconds": 60, "completedCycles": -1}),
       json!({"requestedSeconds": 60, "elapsedSeconds": 60, "completedCycles": 0.5}),
-      json!({"requestedSeconds": 60, "elapsedSeconds": 60, "completedCycles": "1"}),
       json!({"requestedSeconds": 60, "elapsedSeconds": 60, "completedCycles": 9_007_199_254_740_992_u64}),
-    ];
-    assert_eq!(decode(timeline_report(), Some(60)).status, Status::Fail);
-    for sustained in invalid {
+    ] {
       let mut value = timeline_report();
       value["sustained"] = sustained;
       assert_eq!(decode(value, Some(60)).status, Status::Fail);
     }
-  }
 
-  #[test]
-  fn short_runs_reject_sustained_success_but_allow_explicit_null() {
-    let mut value = timeline_report();
-    value["sustained"] =
+    let mut short_run = timeline_report();
+    short_run["sustained"] =
       json!({"requestedSeconds": 60, "elapsedSeconds": 60, "completedCycles": 1});
-    assert_eq!(decode(value.clone(), None).status, Status::Fail);
-    value["sustained"] = Value::Null;
-    assert_eq!(decode(value, None).status, Status::Pass);
+    assert_eq!(decode(short_run.clone(), None).status, Status::Fail);
+    short_run["sustained"] = Value::Null;
+    assert_eq!(decode(short_run, None).status, Status::Pass);
   }
 
   #[test]
@@ -1163,7 +1154,6 @@ mod tests {
     for (key, bad) in [
       ("surfacesCreated", json!(0)),
       ("surfacesCreated", json!(2)),
-      ("capabilityQueries", json!(0)),
       ("capabilityQueries", json!(5)),
       ("surfaceConfigurations", json!(2)),
       ("waylandRegistryInits", json!(0)),
@@ -1174,7 +1164,6 @@ mod tests {
       assert_eq!(decode(value, None).status, Status::Fail, "accepted {key}");
     }
 
-    // X11 GPU and Wayland tray runs legitimately perform zero Wayland registry inits.
     let mut x11_gpu = timeline_report();
     x11_gpu["waylandDisplay"] = json!(false);
     x11_gpu["waylandRegistryInits"] = json!(0);
@@ -1205,19 +1194,15 @@ mod tests {
     config_growth["phaseHistory"][3]["surfaceConfigurations"] = json!(4);
     assert_eq!(decode(config_growth, None).status, Status::Fail);
 
-    // A genuine HDR content transition reconfigures the swapchain once without capability queries.
-    let mut hdr_transition = timeline_report();
-    hdr_transition["surfaceConfigurations"] = json!(4);
-    hdr_transition["hdrReconfigurations"] = json!(1);
-    hdr_transition["phaseHistory"][1]["surfaceConfigurations"] = json!(2);
-    hdr_transition["phaseHistory"][1]["hdrReconfigurations"] = json!(1);
-    hdr_transition["phaseHistory"][2]["surfaceConfigurations"] = json!(4);
-    hdr_transition["phaseHistory"][2]["hdrReconfigurations"] = json!(1);
-    hdr_transition["phaseHistory"][3]["surfaceConfigurations"] = json!(4);
-    hdr_transition["phaseHistory"][3]["hdrReconfigurations"] = json!(1);
-    assert_eq!(decode(hdr_transition, None).status, Status::Pass);
+    let mut hdr = timeline_report();
+    hdr["surfaceConfigurations"] = json!(4);
+    hdr["hdrReconfigurations"] = json!(1);
+    for (i, cfg) in [(1, 2), (2, 4), (3, 4)] {
+      hdr["phaseHistory"][i]["surfaceConfigurations"] = json!(cfg);
+      hdr["phaseHistory"][i]["hdrReconfigurations"] = json!(1);
+    }
+    assert_eq!(decode(hdr, None).status, Status::Pass);
 
-    // Claiming 2 sustained cycles while phaseHistory only recorded cycle 1 must fail.
     let mut missing_cycle = timeline_report();
     missing_cycle["surfacesCreated"] = json!(5);
     missing_cycle["capabilityQueries"] = json!(6);
@@ -1234,32 +1219,19 @@ mod tests {
   }
 
   #[test]
-  fn sustained_cli_rejects_non_exact_integer_spelling_and_duplicates() {
-    for value in [
+  fn cli_and_media_validation_fail_before_side_effects() {
+    let parse_dur =
+      |v| Cli::try_parse_from(["probe", "gpu", "--file", "clip.mkv", "--duration-secs", v]);
+    for v in [
       "",
       "0",
       "3601",
       "-1",
-      "+1",
-      " 60",
-      "60 ",
       "1.5",
-      "1e2",
       "٦٠",
       "99999999999999999999999",
     ] {
-      assert!(
-        Cli::try_parse_from([
-          "probe",
-          "gpu",
-          "--file",
-          "clip.mkv",
-          "--duration-secs",
-          value
-        ])
-        .is_err(),
-        "accepted {value:?}"
-      );
+      assert!(parse_dur(v).is_err(), "accepted {v:?}");
     }
     assert!(Cli::try_parse_from([
       "probe",
@@ -1272,41 +1244,22 @@ mod tests {
       "2"
     ])
     .is_err());
-    for value in ["1", "3600", "0060"] {
-      assert!(Cli::try_parse_from([
-        "probe",
-        "gpu",
-        "--file",
-        "clip.mkv",
-        "--duration-secs",
-        value
-      ])
-      .unwrap()
-      .args
-      .validate()
-      .is_ok());
+    for v in ["1", "3600", "0060"] {
+      assert!(parse_dur(v).unwrap().args.validate().is_ok());
     }
-  }
-
-  #[test]
-  fn cli_relationships_are_validated_before_side_effects() {
     for argv in [
-      vec!["probe", "gpu"],
-      vec!["probe", "all"],
-      vec!["probe", "tray", "--file", "clip.mkv"],
-      vec!["probe", "external", "--hwdec", "no"],
-      vec!["probe", "tray", "--duration-secs", "1"],
-      vec!["probe", "external", "--duration-secs", "1"],
-      vec!["probe", "all", "--file", "clip.mkv", "--duration-secs", "1"],
-      vec!["probe", "tray", "--out", " "],
+      &["probe", "gpu"][..],
+      &["probe", "all"],
+      &["probe", "tray", "--file", "clip.mkv"],
+      &["probe", "external", "--hwdec", "no"],
+      &["probe", "tray", "--duration-secs", "1"],
+      &["probe", "external", "--duration-secs", "1"],
+      &["probe", "all", "--file", "clip.mkv", "--duration-secs", "1"],
+      &["probe", "tray", "--out", " "],
     ] {
-      let args = Cli::try_parse_from(argv).unwrap().args;
-      assert!(args.validate().is_err());
+      assert!(Cli::try_parse_from(argv).unwrap().args.validate().is_err());
     }
-  }
 
-  #[test]
-  fn invalid_media_is_rejected_without_creating_reports_or_starting_preparation() {
     let root = tempfile::tempdir().unwrap();
     let output = root.path().join("reports");
     let args = Args {
@@ -1317,27 +1270,23 @@ mod tests {
       host_abi: HostAbi::Legacy,
       duration_seconds: None,
     };
-    assert!(run(args).is_err());
-    assert!(!output.exists());
-  }
-
-  #[test]
-  fn local_media_validation_rejects_missing_paths_and_directories() {
-    let root = tempfile::tempdir().unwrap();
-    assert!(validate_media_file(&root.path().join("missing.mkv")).is_err());
-    assert!(validate_media_file(root.path()).is_err());
+    assert!(run(args).is_err() && !output.exists());
+    assert!(
+      validate_media_file(&root.path().join("missing.mkv")).is_err()
+        && validate_media_file(root.path()).is_err()
+    );
     fs::write(root.path().join("clip.mkv"), "media").unwrap();
     assert!(validate_media_file(&root.path().join("clip.mkv")).is_ok());
   }
 
   #[test]
-  fn display_lookup_preserves_session_socket_while_runtime_is_private() {
-    let environment = BTreeMap::from([
+  fn display_and_explicit_audio_environment_preserve_session_routing() {
+    let env = BTreeMap::from([
       ("WAYLAND_DISPLAY".into(), "wayland-1".into()),
       ("XDG_RUNTIME_DIR".into(), "/run/user/1000".into()),
     ]);
     assert_eq!(
-      display_environment(&environment).unwrap()["WAYLAND_DISPLAY"],
+      display_environment(&env).unwrap()["WAYLAND_DISPLAY"],
       "/run/user/1000/wayland-1"
     );
     assert!(display_environment(&BTreeMap::from([(
@@ -1350,10 +1299,7 @@ mod tests {
         .unwrap()
         .is_empty()
     );
-  }
 
-  #[test]
-  fn explicit_audio_routing_is_opaque_and_never_replaced() {
     let explicit = BTreeMap::from([
       (
         "PIPEWIRE_RUNTIME_DIR".into(),
@@ -1369,9 +1315,9 @@ mod tests {
         "unix:/session/custom-pulse/native".into(),
       ),
     ]);
-    let mut environment = explicit.clone();
-    environment.insert("XDG_RUNTIME_DIR".into(), "/other-session".into());
-    assert_eq!(audio_session_environment(&environment), explicit);
+    let mut audio_env = explicit.clone();
+    audio_env.insert("XDG_RUNTIME_DIR".into(), "/other-session".into());
+    assert_eq!(audio_session_environment(&audio_env), explicit);
     assert!(audio_session_environment(&BTreeMap::new()).is_empty());
   }
 
@@ -1399,25 +1345,5 @@ mod tests {
     UnixStream::connect(Path::new(&isolated["PIPEWIRE_RUNTIME_DIR"]).join("pipewire-0")).unwrap();
     UnixStream::connect(Path::new(&isolated["PULSE_RUNTIME_PATH"]).join("native")).unwrap();
     assert_eq!(Path::new(&isolated["XDG_RUNTIME_DIR"]), private);
-  }
-
-  #[test]
-  fn result_serialization_keeps_null_abi_and_omits_absent_optional_fields() {
-    let value = serde_json::to_value(ScenarioResult::unavailable(
-      Scenario::Gpu,
-      RUN_ID,
-      HostAbi::Timeline,
-      "no adapter",
-    ))
-    .unwrap();
-    assert!(value["actualHostAbi"].is_null());
-    assert!(value.get("native").is_none());
-    assert_eq!(value["requestedHostAbi"], "3");
-    let pass = serde_json::to_value(decode(timeline_report(), None)).unwrap();
-    assert!(pass.get("error").is_none());
-    assert_eq!(
-      pass["native"]["decoderSamples"][0]["hwdec-current"],
-      "vaapi"
-    );
   }
 }

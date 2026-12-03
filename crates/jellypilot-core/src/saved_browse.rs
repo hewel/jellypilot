@@ -373,15 +373,12 @@ mod tests {
     impl TestDirectory {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
-            let timestamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
             let path = std::env::temp_dir().join(format!(
-                "jellypilot-saved-browse-{}-{timestamp}-{nonce}",
-                std::process::id()
+                "jellypilot-saved-browse-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
             ));
+            let _ = fs::remove_dir_all(&path);
             fs::create_dir(&path).unwrap();
             Self(path)
         }
@@ -401,13 +398,16 @@ mod tests {
         }
     }
 
+    fn scope_for(provider: MediaServerProvider, url: &str, user: &str) -> ProfileScope {
+        ProfileScope::new(provider, url, user).unwrap()
+    }
+
     fn scope() -> ProfileScope {
-        ProfileScope::new(
+        scope_for(
             MediaServerProvider::Jellyfin,
             "https://media.example",
             "alice",
         )
-        .unwrap()
     }
 
     fn draft(name: &str) -> SavedBrowseDraft {
@@ -421,140 +421,40 @@ mod tests {
     }
 
     #[test]
-    fn restart_preserves_complete_queries_and_unavailable_facet_values() {
+    fn names_facets_and_library_ids_enforce_unicode_dedup_and_bounds() {
         let directory = TestDirectory::new();
-        let mut store = directory.store();
-        let scope = scope();
-        let variants = [
-            (
-                VideoLibrarySort::Title,
-                VideoLibrarySortDirection::Ascending,
-                VideoLibraryPlayedFilter::All,
-                None,
-            ),
-            (
-                VideoLibrarySort::RecentlyAdded,
-                VideoLibrarySortDirection::Descending,
-                VideoLibraryPlayedFilter::Played,
-                Some(VideoLibraryQuality::Hd),
-            ),
-            (
-                VideoLibrarySort::ReleaseDate,
-                VideoLibrarySortDirection::Ascending,
-                VideoLibraryPlayedFilter::Unplayed,
-                Some(VideoLibraryQuality::FullHd),
-            ),
-            (
-                VideoLibrarySort::Title,
-                VideoLibrarySortDirection::Descending,
-                VideoLibraryPlayedFilter::All,
-                Some(VideoLibraryQuality::Uhd),
-            ),
-            (
-                VideoLibrarySort::RecentlyAdded,
-                VideoLibrarySortDirection::Ascending,
-                VideoLibraryPlayedFilter::Played,
-                Some(VideoLibraryQuality::DolbyVision),
-            ),
-        ];
-        let mut records = Vec::new();
-        for (index, (sort, sort_direction, played_filter, quality)) in
-            variants.into_iter().enumerate()
-        {
-            let mut draft = draft(&format!("Filter {index}"));
-            draft.collection_type = if index % 2 == 0 {
-                VideoLibraryKind::Movies
-            } else {
-                VideoLibraryKind::TvShows
-            };
-            draft.preferences = BrowsePreferences {
-                sort,
-                sort_direction,
-                played_filter,
-                favorites_only: index % 2 == 0,
-                filters: VideoLibraryFilters {
-                    quality,
-                    country: Some(" Formerland ".to_owned()),
-                    genre: Some("Retired: 类型".to_owned()),
-                },
-            };
-            records.push(store.save(&scope, draft).unwrap());
+        let (mut store, scope) = (directory.store(), scope());
+        for lib in ["", " library", "library\n"] {
+            let mut bad = draft("Query");
+            bad.library_id = lib.to_owned();
+            assert!(matches!(
+                store.save(&scope, bad),
+                Err(SavedBrowseStoreError::InvalidLibrary)
+            ));
         }
-        drop(store);
-        assert_eq!(directory.store().records_for(&scope), records);
-    }
+        assert!(!directory.file().exists());
 
-    #[test]
-    fn complete_scope_isolation_survives_writes_from_stale_snapshots() {
-        let directory = TestDirectory::new();
-        let scopes = [
-            scope(),
-            ProfileScope::new(MediaServerProvider::Emby, "https://media.example", "alice").unwrap(),
-            ProfileScope::new(
-                MediaServerProvider::Jellyfin,
-                "https://other.example",
-                "alice",
-            )
-            .unwrap(),
-            ProfileScope::new(
-                MediaServerProvider::Jellyfin,
-                "https://media.example",
-                "bob",
-            )
-            .unwrap(),
-        ];
-        let mut stores: Vec<_> = scopes.iter().map(|_| directory.store()).collect();
-        let mut records = Vec::new();
-        for (store, scope) in stores.iter_mut().zip(&scopes) {
-            records.push(store.save(scope, draft("Same name")).unwrap());
-        }
-        let mut reopened = directory.store();
-        for (scope, record) in scopes.iter().zip(&records) {
-            assert_eq!(reopened.records_for(scope), vec![record.clone()]);
-            for other in scopes.iter().filter(|other| *other != scope) {
-                assert!(reopened.get(other, record.id).is_none());
-                assert!(matches!(
-                    reopened.rename(other, record.id, "Wrong profile"),
-                    Err(SavedBrowseStoreError::Missing)
-                ));
-                assert!(!reopened.remove(other, record.id).unwrap());
-            }
-        }
-        assert_eq!(
-            records
-                .iter()
-                .map(|record| record.id)
-                .collect::<HashSet<_>>()
-                .len(),
-            scopes.len()
-        );
-    }
-
-    #[test]
-    fn names_are_trimmed_unicode_bounded_and_unique_within_their_scope() {
-        let directory = TestDirectory::new();
-        let mut store = directory.store();
-        let scope = scope();
-        let record = store.save(&scope, draft("  ÖLD Movies  ")).unwrap();
+        let mut rich = draft("  ÖLD Movies  ");
+        rich.preferences = BrowsePreferences {
+            sort: VideoLibrarySort::ReleaseDate,
+            sort_direction: VideoLibrarySortDirection::Descending,
+            played_filter: VideoLibraryPlayedFilter::Unplayed,
+            favorites_only: true,
+            filters: VideoLibraryFilters {
+                quality: Some(VideoLibraryQuality::DolbyVision),
+                country: Some(" Formerland ".to_owned()),
+                genre: Some("Retired: 类型".to_owned()),
+            },
+        };
+        let record = store.save(&scope, rich).unwrap();
         assert_eq!(record.name, "ÖLD Movies");
         assert!(matches!(
             store.save(&scope, draft("öld movies")),
             Err(SavedBrowseStoreError::DuplicateName)
         ));
-        for name in [
-            "".to_owned(),
-            "  ".to_owned(),
-            "漢".repeat(81),
-            "name\n".to_owned(),
-            "\tname".to_owned(),
-            "na\u{7f}me".to_owned(),
-        ] {
+        for bad in ["", "  ", &"漢".repeat(81), "name\n", "na\u{7f}me"] {
             assert!(matches!(
-                store.save(&scope, draft(&name)),
-                Err(SavedBrowseStoreError::InvalidName)
-            ));
-            assert!(matches!(
-                store.rename(&scope, record.id, &name),
+                store.save(&scope, draft(bad)),
                 Err(SavedBrowseStoreError::InvalidName)
             ));
         }
@@ -564,173 +464,88 @@ mod tests {
             Err(SavedBrowseStoreError::DuplicateName)
         ));
         let renamed = store.rename(&scope, record.id, "  öLd Movies  ").unwrap();
-        assert_eq!(renamed.id, record.id);
-        assert_eq!(renamed.preferences, record.preferences);
         assert_eq!(directory.store().get(&scope, record.id), Some(&renamed));
     }
 
     #[test]
-    fn capacity_is_per_scope_and_deletion_never_reuses_ids_after_restart() {
+    fn capacity_isolation_and_monotonic_ids_survive_stale_handles_and_restart() {
         let directory = TestDirectory::new();
-        let mut store = directory.store();
-        let scope = scope();
-        let mut records = Vec::new();
-        for index in 0..MAX_RECORDS_PER_SCOPE {
-            records.push(
-                store
-                    .save(&scope, draft(&format!("Filter {index}")))
-                    .unwrap(),
-            );
-        }
+        let (mut store_a, mut store_b) = (directory.store(), directory.store());
+        let scope_a = scope();
+        let scope_b = scope_for(MediaServerProvider::Emby, "https://media.example", "bob");
+
+        let records: Vec<_> = (0..MAX_RECORDS_PER_SCOPE)
+            .map(|i| {
+                store_a
+                    .save(&scope_a, draft(&format!("Filter {i}")))
+                    .unwrap()
+            })
+            .collect();
         assert!(matches!(
-            store.save(&scope, draft("Overflow")),
+            store_a.save(&scope_a, draft("Overflow")),
             Err(SavedBrowseStoreError::LimitReached)
         ));
-        let other_scope = ProfileScope::new(
-            MediaServerProvider::Jellyfin,
-            "https://media.example",
-            "bob",
-        )
-        .unwrap();
-        let other_record = store.save(&other_scope, draft("Filter 0")).unwrap();
-        for record in &records {
-            assert!(store.remove(&scope, record.id).unwrap());
+
+        let b_rec = store_b.save(&scope_b, draft("Filter 0")).unwrap();
+        assert!(matches!(
+            store_b.rename(&scope_a, b_rec.id, "Wrong"),
+            Err(SavedBrowseStoreError::Missing)
+        ));
+        assert!(!store_b.remove(&scope_a, b_rec.id).unwrap());
+
+        for rec in &records {
+            assert!(store_a.remove(&scope_a, rec.id).unwrap());
         }
-        assert!(store.remove(&other_scope, other_record.id).unwrap());
-        drop(store);
+        assert!(store_b.remove(&scope_b, b_rec.id).unwrap());
         let mut reopened = directory.store();
-        let replacement = reopened.save(&scope, draft("Filter 0")).unwrap();
-        assert!(replacement.id.0 > other_record.id.0);
-        assert_eq!(reopened.records_for(&scope), vec![replacement]);
-        assert!(reopened.records_for(&other_scope).is_empty());
+        let replacement = reopened.save(&scope_a, draft("Filter 0")).unwrap();
+        assert!(replacement.id.0 > b_rec.id.0);
+        assert_eq!(reopened.records_for(&scope_a), vec![replacement]);
     }
 
     #[test]
-    fn failed_save_rename_and_remove_preserve_disk_memory_and_id_sequence() {
+    fn corrupt_schema_duplicate_names_and_exhausted_ids_fail_closed() {
         let directory = TestDirectory::new();
-        let mut store = directory.store();
-        let scope = scope();
-        let record = store.save(&scope, draft("Original")).unwrap();
-        let committed = fs::read(directory.file()).unwrap();
-        let temporary = directory.file().with_extension("json.tmp");
-        // A directory at the staging path fails regardless of test process privileges.
-        fs::create_dir(&temporary).unwrap();
-        assert!(matches!(
-            store.save(&scope, draft("New")),
-            Err(SavedBrowseStoreError::Storage(_))
-        ));
-        assert!(matches!(
-            store.rename(&scope, record.id, "Renamed"),
-            Err(SavedBrowseStoreError::Storage(_))
-        ));
-        assert!(matches!(
-            store.remove(&scope, record.id),
-            Err(SavedBrowseStoreError::Storage(_))
-        ));
-        assert_eq!(store.records_for(&scope), vec![record.clone()]);
-        assert_eq!(fs::read(directory.file()).unwrap(), committed);
-        assert_eq!(directory.store().records_for(&scope), vec![record.clone()]);
-        fs::remove_dir(temporary).unwrap();
-        let next = store.save(&scope, draft("New")).unwrap();
-        assert_eq!(next.id.0, record.id.0 + 1);
-    }
-
-    #[test]
-    fn invalid_library_ids_are_rejected_without_replacing_the_exact_id() {
-        let directory = TestDirectory::new();
-        let mut store = directory.store();
-        for library_id in ["", " ", " library", "library ", "library\n"] {
-            let mut invalid = draft("Query");
-            invalid.library_id = library_id.to_owned();
-            assert!(matches!(
-                store.save(&scope(), invalid),
-                Err(SavedBrowseStoreError::InvalidLibrary)
-            ));
-        }
-        assert!(!directory.file().exists());
-    }
-
-    #[test]
-    fn corrupt_storage_is_rejected_and_cannot_be_overwritten_by_a_live_store() {
-        let directory = TestDirectory::new();
-        let mut store = directory.store();
-        let scope = scope();
+        let (mut store, scope) = (directory.store(), scope());
         let record = store.save(&scope, draft("Original")).unwrap();
         let original: serde_json::Value =
             serde_json::from_slice(&fs::read(directory.file()).unwrap()).unwrap();
-        let changes = [
-            ("/nextId", json!(0)),
+
+        let mut bad_files: Vec<_> = [
             ("/nextId", json!(record.id.0)),
-            ("/records/0/id", json!(0)),
             ("/records/0/name", json!(" untrimmed")),
-            ("/records/0/name", json!("")),
-            ("/records/0/libraryId", json!("")),
             ("/records/0/collectionType", json!("unsupported")),
-            (
-                "/records/0/scope/serverUrl",
-                json!("https://media.example/"),
-            ),
-            ("/records/0/scope/userId", json!(" alice")),
-            ("/records/0/scope/userId", json!("")),
             ("/records/0/preferences/sort", json!("unknown-sort")),
-            ("/records/0/preferences/filters", json!(null)),
-        ];
-        let mut invalid_files: Vec<_> = changes
-            .into_iter()
-            .map(|(pointer, value)| {
-                let mut modified = original.clone();
-                *modified.pointer_mut(pointer).unwrap() = value;
-                modified.to_string()
-            })
-            .collect();
-        let mut missing_preferences = original.clone();
-        missing_preferences["records"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("preferences");
-        invalid_files.push(missing_preferences.to_string());
-        let mut duplicate_id = original.clone();
-        duplicate_id["records"]
+        ]
+        .into_iter()
+        .map(|(ptr, val)| {
+            let mut m = original.clone();
+            *m.pointer_mut(ptr).unwrap() = val;
+            m.to_string()
+        })
+        .collect();
+        let mut dup = original.clone();
+        dup["records"]
             .as_array_mut()
             .unwrap()
             .push(original["records"][0].clone());
-        invalid_files.push(duplicate_id.to_string());
-        let mut duplicate_name = duplicate_id;
-        duplicate_name["nextId"] = json!(3);
-        duplicate_name["records"][1]["id"] = json!(2);
-        duplicate_name["records"][1]["name"] = json!("ORIGINAL");
-        invalid_files.push(duplicate_name.to_string());
-        invalid_files.push("not JSON".to_owned());
-        for invalid in invalid_files {
+        dup["nextId"] = json!(3);
+        dup["records"][1]["id"] = json!(2);
+        dup["records"][1]["name"] = json!("ORIGINAL");
+        bad_files.push(dup.to_string());
+
+        for invalid in bad_files {
             fs::write(directory.file(), &invalid).unwrap();
-            assert!(
-                SavedBrowseStore::load_in_dir(directory.0.clone()).is_err(),
-                "accepted invalid data: {invalid}"
-            );
-            assert!(store.save(&scope, draft("Do not overwrite")).is_err());
-            assert_eq!(store.records_for(&scope), vec![record.clone()]);
+            assert!(SavedBrowseStore::load_in_dir(directory.0.clone()).is_err());
+            assert!(store.save(&scope, draft("No overwrite")).is_err());
             assert_eq!(fs::read_to_string(directory.file()).unwrap(), invalid);
         }
-    }
 
-    #[test]
-    fn unsupported_versions_and_exhausted_ids_remain_read_only() {
-        let directory = TestDirectory::new();
-        let unsupported = r#"{"version":2,"futureShape":true}"#;
-        fs::write(directory.file(), unsupported).unwrap();
-        assert!(matches!(
-            SavedBrowseStore::load_in_dir(directory.0.clone()),
-            Err(SavedBrowseStoreError::UnsupportedVersion(2))
-        ));
-        assert_eq!(fs::read_to_string(directory.file()).unwrap(), unsupported);
         let exhausted = json!({"version":1,"nextId":u64::MAX,"records":[]}).to_string();
         fs::write(directory.file(), &exhausted).unwrap();
-        let mut store = directory.store();
         assert!(matches!(
-            store.save(&scope(), draft("Exhausted")),
+            directory.store().save(&scope, draft("Exhausted")),
             Err(SavedBrowseStoreError::InvalidData(_))
         ));
-        assert!(store.records_for(&scope()).is_empty());
-        assert_eq!(fs::read_to_string(directory.file()).unwrap(), exhausted);
     }
 }

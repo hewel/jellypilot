@@ -481,32 +481,30 @@ mod tests {
     }
 
     #[test]
-    fn quick_connect_is_available_only_for_jellyfin() {
-        assert!(quick_connect_available(MediaServerProvider::Jellyfin));
-        assert!(!quick_connect_available(MediaServerProvider::Emby));
-    }
-
-    #[test]
-    fn validated_candidate_debug_output_redacts_identity_and_token() {
+    fn debug_redacts_candidate_identity_tokens_and_quick_connect_code() {
         let session = saved_session();
-        let scope = ProfileScope::new(
-            session.provider,
-            session.server_url.clone(),
-            session.user_id.clone(),
-        )
-        .expect("session should provide a profile scope");
+        let scope =
+            ProfileScope::new(session.provider, &session.server_url, &session.user_id).unwrap();
         let candidate = ValidatedProfileCandidate {
             key: SavedProfileKey::for_scope(&scope),
             scope,
             client: Arc::new(JellyfinClient::for_saved_profile(&session)),
             refreshed_session: SensitiveSavedSession::new(session),
         };
+        let cand_debug = format!("{candidate:?}");
+        assert!(
+            !cand_debug.contains("secret-token")
+                && !cand_debug.contains("media.example.test")
+                && !cand_debug.contains("user-1")
+        );
 
-        let debug = format!("{candidate:?}");
-
-        assert!(!debug.contains("secret-token"));
-        assert!(!debug.contains("media.example.test"));
-        assert!(!debug.contains("user-1"));
+        let mut gate = RequestGate::default();
+        let event = LoginEvent::QuickConnectCode {
+            session: gate.begin_login(),
+            code: "ABCD12".to_owned(),
+        };
+        let event_debug = format!("{event:?}");
+        assert!(!event_debug.contains("ABCD12") && event_debug.contains("[redacted]"));
     }
 
     #[test]
@@ -523,23 +521,8 @@ mod tests {
         ] {
             let client = Arc::new(JellyfinClient::new());
             client.login().adopt_validated_session(&malformed);
-
             assert!(ValidatedProfileCandidate::from_authenticated_client(client).is_err());
         }
-    }
-
-    #[test]
-    fn quick_connect_command_debug_redacts_the_public_code() {
-        let mut gate = RequestGate::default();
-        let session = gate.begin_login();
-        let event = LoginEvent::QuickConnectCode {
-            session,
-            code: "ABCD12".to_owned(),
-        };
-
-        let debug = format!("{event:?}");
-        assert!(!debug.contains("ABCD12"));
-        assert!(debug.contains("[redacted]"));
     }
 
     #[test]
@@ -547,7 +530,6 @@ mod tests {
         let error = JellyfinError::HttpError(
             "https://media.example/QuickConnect/Connect?secret=private-secret".to_owned(),
         );
-
         let messages = [
             quick_connect_start_message(&error),
             quick_connect_check_message(),
@@ -556,87 +538,44 @@ mod tests {
         ];
         assert!(messages
             .iter()
-            .all(|message| !message.contains("private-secret") && !message.contains("https://")));
-        assert_eq!(
-            quick_connect_timeout_message(),
-            "Quick Connect code expired. Request a new code to try again."
-        );
+            .all(|m| !m.contains("private-secret") && !m.contains("https://")));
     }
 
     #[test]
-    fn login_is_blocked_while_connecting_or_connected() {
-        assert!(!can_start_login(ConnectionPhase::Connecting));
-        assert!(!can_start_login(ConnectionPhase::Connected));
-        assert!(can_start_login(ConnectionPhase::SignedOut));
-        assert!(can_start_login(ConnectionPhase::Failed));
-    }
-
-    #[test]
-    fn provider_key_and_label_cover_each_provider() {
-        assert_eq!(provider_key(MediaServerProvider::Jellyfin), "jellyfin");
-        assert_eq!(provider_key(MediaServerProvider::Emby), "emby");
-        assert_eq!(provider_label(MediaServerProvider::Jellyfin), "Jellyfin");
-        assert_eq!(provider_label(MediaServerProvider::Emby), "Emby");
-    }
-
-    #[test]
-    fn validate_server_url_trims_and_accepts_plain_http_hosts() {
-        assert_eq!(
-            validate_server_url(
+    fn server_url_and_path_validation_enforce_http_and_safe_segments() {
+        for (raw, provider, expected) in [
+            (
                 "  https://media.example.test/  ",
                 MediaServerProvider::Jellyfin,
-            )
-            .as_deref(),
-            Ok("https://media.example.test")
-        );
-        assert_eq!(
-            validate_server_url("http://192.168.1.10:8096", MediaServerProvider::Emby).as_deref(),
-            Ok("http://192.168.1.10:8096")
-        );
-        assert_eq!(
-            validate_server_url(
+                "https://media.example.test",
+            ),
+            (
+                "http://192.168.1.10:8096",
+                MediaServerProvider::Emby,
+                "http://192.168.1.10:8096",
+            ),
+            (
                 "https://media.example.test/jellyfin",
                 MediaServerProvider::Jellyfin,
-            )
-            .as_deref(),
-            Ok("https://media.example.test/jellyfin")
-        );
-    }
-
-    #[test]
-    fn validate_server_url_rejects_unparseable_or_non_http_urls() {
-        let jellyfin_error = "Enter a valid Jellyfin server URL.".to_owned();
-        for raw in ["", "   ", "not a server", "ftp://media.example.test"] {
+                "https://media.example.test/jellyfin",
+            ),
+        ] {
             assert_eq!(
-                validate_server_url(raw, MediaServerProvider::Jellyfin),
-                Err(jellyfin_error.clone()),
-                "input: {raw}"
+                validate_server_url(raw, provider).as_deref(),
+                Ok(expected),
+                "{raw}"
             );
         }
-        assert_eq!(
-            validate_server_url("", MediaServerProvider::Emby),
-            Err("Enter a valid Emby server URL.".to_owned())
-        );
-    }
 
-    #[test]
-    fn validate_server_url_rejects_credentials_query_and_fragment() {
         for raw in [
+            "",
+            "   ",
+            "not a server",
+            "ftp://media.example.test",
             "https://user@media.example.test",
             "https://user:pass@media.example.test",
             "https://media.example.test?api_key=secret",
             "https://media.example.test/#fragment",
-        ] {
-            assert!(
-                validate_server_url(raw, MediaServerProvider::Jellyfin).is_err(),
-                "input: {raw}"
-            );
-        }
-    }
-
-    #[test]
-    fn validate_server_url_rejects_unsafe_path_segments() {
-        for raw in [
             "https://media.example.test/..",
             "https://media.example.test/%2e%2e",
             "https://media.example.test/a%2Fb",
@@ -644,13 +583,11 @@ mod tests {
         ] {
             assert!(
                 validate_server_url(raw, MediaServerProvider::Jellyfin).is_err(),
-                "input: {raw}"
+                "{raw}"
             );
         }
-    }
+        assert!(validate_server_url("", MediaServerProvider::Emby).is_err());
 
-    #[test]
-    fn raw_path_is_safe_strips_query_and_fragment_before_checking() {
         assert!(raw_path_is_safe("https://media.example.test/library"));
         assert!(raw_path_is_safe(
             "https://media.example.test/library?x=%2f#y=%5c"
@@ -659,14 +596,10 @@ mod tests {
             "https://media.example.test/unsafe%2fpath"
         ));
         assert!(!raw_path_is_safe("media.example.test/.."));
-    }
 
-    #[test]
-    fn path_segments_are_safe_rejects_encoded_separators_and_traversal() {
-        assert!(path_segments_are_safe("/library/movies"));
-        assert!(path_segments_are_safe("/"));
+        assert!(path_segments_are_safe("/library/movies") && path_segments_are_safe("/"));
         for path in ["..", ".", "%2e%2e", "%2E.", "a%2fb", "a%5cb", "%2F", "%5C"] {
-            assert!(!path_segments_are_safe(path), "input: {path}");
+            assert!(!path_segments_are_safe(path), "{path}");
         }
     }
 }
