@@ -1,235 +1,61 @@
-# Validation Agent Policy
+# Validation policy
 
-This document is the authority for verification scope, including the final pass. Select checks
-that exercise the changed contract. Existing authorization for implementation includes these
-checks; do not add an approval pause solely because the applicable tier is broader.
+This document sets the verification scope for code and documentation changes, including the final check before handoff. Match your checks to the changed contract. Never skip verification, and do not pause to ask approval just because the required tier is broader than a single crate.
 
-Use native `cargo xtask` for maintained workflows. OpenAPI clients are checked in; ordinary
-checks, tests and builds do not regenerate them or require the Java generator. Historical
-verification records retain the commands actually run (including retired Bun commands);
-they are evidence, not current execution instructions.
+Use `cargo xtask` for all maintained Rust and Android workflows. OpenAPI clients in `crates/media-server-api/` are checked in, so ordinary checks never regenerate them or require Java.
 
-## Tiers
+## Choose a verification tier
 
-1. **Focused** — the default for localized edits. For Rust behavior, use tests in the touched
-   crate (`cargo xtask rust test <crate>`), focused clippy (`cargo xtask rust clippy <crate>`),
-   and `cargo xtask fmt --check`. For orchestration changes, use the relevant `xtask`
-   tests (`cargo xtask rust test xtask`) and focused clippy (`cargo xtask rust clippy xtask`).
-   Documentation and instruction-only changes need link, command, metadata, and consistency
-   checks; they do not require application builds or tests. Use this tier when no cross-crate
-   contract changes.
-2. **Suite** — for contract or cross-crate changes: focused gates first, then `cargo xtask check`
-   (maintained Rust fmt + clippy + xtask tests) and `cargo xtask test` (both Rust workspaces).
-   Use when public types, crate interfaces, or more than one crate change.
-3. **Native smoke** — for desktop-boundary crossings: add
-   `xvfb-run -a cargo xtask iced run --smoke` (builds the app, renders one frame, exits) when
-   acceptance crosses application startup, window/shell wiring, subscriptions, tray behavior, or
-   configuration persistence. The smoke gate proves startup, not appearance — visual acceptance
-   remains human (see root AGENTS.md).
-   The standard smoke skips tray creation. GTK/tray startup changes also need a nonvisual
-   probe that enables the real tray before embedded-host creation under a non-C `LC_ALL`,
-   using an isolated D-Bus session and a usable native display. A tray-free smoke cannot verify
-   that boundary; Xvfb without a presentation-capable Vulkan driver is not hardware evidence.
-   Temporary test-configuration isolation is a Linux/XDG contract (`XDG_CONFIG_HOME`).
-   It is not a cross-platform settings override: Windows uses its KnownFolder configuration
-   location, so changing `APPDATA` does not establish isolation there.
-   If Xvfb lacks a Vulkan presentation adapter, retain the default smoke failure. After
-   preparing the desktop with `cargo xtask iced build`, a separate software-startup probe is:
+Run the lowest tier that exercises every contract your change touches. When a change spans multiple tiers, verify each completed step at its own tier and verify the final state at the highest applicable tier.
 
-   ```bash
-   xvfb-run -a env WAYLAND_DISPLAY= WINIT_UNIX_BACKEND=x11 \
-     cargo run --manifest-path src-iced/Cargo.toml --package jellypilot-launcher -- \
-     --smoke-test --external --renderer software
-   ```
+| Tier | When to run it | Required commands |
+|---|---|---|
+| Docs and metadata only | Markdown, comments, or non-code metadata edits | Verify relative links, command names, and `cargo xtask rust test xtask` when `AGENTS.md`, `GLOSSARY.md`, or `docs/agents/` change |
+| Focused | Single-crate behavior or `xtask` edits with no cross-crate contract change | `cargo xtask fmt --check`, `cargo xtask rust clippy <crate>`, and `cargo xtask rust test <crate>` |
+| Suite | Public API changes, cross-crate contract changes, or multi-crate refactors | Focused gates first, then `cargo xtask check` and `cargo xtask test` |
+| Native smoke | Changes crossing app startup, window or shell wiring, subscriptions, tray startup, or config persistence | Suite gates plus `xvfb-run -a cargo xtask iced run --smoke` |
+| Android | Changes under `android/`, `crates/jellypilot-ffi`, or shared Android SDK flows | `cargo xtask android check` and `./android/gradlew -p android :app:testDebugUnitTest :player-mpv:testDebugUnitTest` |
 
-   A successful software probe does not pass the default smoke, Embedded MPV, or GPU gates.
+## Respect smoke and platform boundaries
 
-   For Linux AppImage releases, exercise the **same finished artifact** in both
-   Ubuntu 22.04 runtime images from `packaging/linux/appimage-smoke.Containerfile`.
-   Start normally on X11 as a non-root user with no network. A visible error dialog,
-   an explicit `--external` override, or a pass on the Vulkan-equipped image alone
-   does not establish that the application opens on the catalog's driver-free desktop.
+The standard smoke gate proves that the desktop app compiles, renders one frame, and exits cleanly. Visual appearance remains a human check.
 
-## Opt-in native regressions
+1. Keep in mind that standard `--smoke` skips system tray creation. Any GTK or tray initialization change requires a nonvisual native probe that initializes the real tray under a non-C `LC_ALL` inside a private D-Bus session.
+2. Remember that `XDG_CONFIG_HOME` isolates temporary test configuration only on Linux. Windows resolves configuration through KnownFolder APIs, so changing `APPDATA` does not isolate tests on Windows.
+3. If `xvfb-run` lacks a presentation-capable Vulkan adapter, record the default smoke failure rather than masking it. You may run a separate software-startup probe after `cargo xtask iced build`, though a software pass never substitutes for default Embedded MPV or GPU validation.
 
-The sole maintained joint entry is
-`cargo xtask iced regress <tray|external|gpu|all> [--file <media>] [--out <report-dir>] [--hwdec <no|vaapi|vaapi-copy>] [--host-abi <legacy|3>] [--duration-secs <N>]`.
-It is not part of normal startup or a replacement for the applicable project gates.
-See [fork maintenance](../../README.md#fork-maintenance-and-joint-acceptance) for sync and
-rollback, and [manual color comparison](../../README.md#manual-three-way-color-comparison)
-for the separate human acceptance protocol.
-`--host-abi` defaults to `legacy` (actual ABI v1/v2); select `3` explicitly for timeline
-handoff acceptance. An ABI mismatch fails the run rather than counting fallback as success.
-`--duration-secs` is optional and **gpu-only**, not permitted for `tray`, `external` or `all`.
-Supply it once with ASCII decimal digits representing an integer from 1 through 3600;
-signs, whitespace, fractions, exponent notation and non-ASCII digits are rejected.
-Without it, the short regression is unchanged.
+```bash
+xvfb-run -a env WAYLAND_DISPLAY= WINIT_UNIX_BACKEND=x11 \
+	cargo run --manifest-path src-iced/Cargo.toml --package jellypilot-launcher -- \
+	--smoke-test --external --renderer software
+```
 
-Prerequisites: Linux, `dbus-run-session`, the normal launcher build dependencies, and `xvfb-run`
-for the External recovery scenario. Tray/GPU use the **current native display** and require
-the pinned staged libmpv/baseline, an installed non-C locale and a presentation-capable Vulkan
-adapter; GPU also requires `ffprobe`. The runner preserves the Wayland display socket (or X11
-`DISPLAY`) and does not substitute Xvfb or a software driver for hardware acceptance.
-Supply a real, seekable, moving local clip long enough for pause/seek/resume.
-`gpu` and `all` reject missing media before preparation/build/startup; no implicit or synthetic
-fixture is used. Private D-Bus sessions and temporary configuration/runtime directories isolate
-app/IPC state while retaining the display connection. Probes manipulate only their own windows:
-no desktop input injection, other-window control, visual screenshot inspection or display-setting
-changes. If the current display/adapter cannot support the probe, record `unavailable`.
-An isolated compositor must satisfy the same prerequisites: on Wayland, GPU acceptance
-requires `zwp_idle_inhibit_manager_v1`; on X11 it requires XScreenSaver Suspend support.
-A successful EGL connection alone does not establish Vulkan surface compatibility, frame
-callback progress or idle inhibition. Missing protocols/adapters are not passing regressions.
+4. For Linux AppImage releases, test the finished AppImage offline on X11 as a non-root user in both Ubuntu 22.04 runtime images from `packaging/linux/appimage-smoke.Containerfile` (Vulkan embedded and driver-free software recovery).
 
-The runner also preserves audio-session socket lookup separately from its private runtime:
-`PIPEWIRE_RUNTIME_DIR` and `PULSE_RUNTIME_PATH` default to the original session locations,
-while explicit audio routing variables (including `PIPEWIRE_REMOTE` and `PULSE_SERVER`)
-are retained. Real audio acceptance must use a trusted baseline with a single explicit
-backend, such as `ao=pipewire` without a trailing fallback comma. A mismatched or unavailable
-`current-ao` then fails the GPU probe; use an audio-bearing fixture for this strict audio
-acceptance mode. This does not verify physical speaker count or listening
-quality; keep those as separate human acceptance.
+For opt-in hardware regression probes (`cargo xtask iced regress`), sustained runs, resource sampling (`cargo xtask monitor`), Android instrumented tests, and manual three-way color comparison, follow [the verification and fork maintenance guide](../guides/verification-and-forks.md).
 
-- `tray`: creates the real GTK tray under a non-C locale before embedded-host initialization
-  and renders through the actual compositor. Tray-free smoke cannot establish this result.
-- `external`: confirms an explicit missing-embedded-asset rejection, then starts and exits
-  External mode successfully with missing libmpv, baseline and Vulkan driver paths.
-- `gpu`: first rejects a missing local file and then loads valid media using the same host.
-  This tests ordinary playback-error recovery, not recovery from fatal acquire/error release:
-  those stop the host session and require VO/host recreation, not stop/reload or ABI fallback.
-  It exercises real decoded video, paused clock, seek/frame change, paused video-region
-  resize through iced layout and real copy-target replacement (not OS window-resize acceptance),
-  resumed playback, image work and in-memory readback through the actual compositor.
-  It opens a second native surface, transfers the same host's decoded picture to it,
-  returns to main, and closes the auxiliary surface. Readiness, advancing clock and
-  nonuniform readback are required in both directions, with one host and two live
-  surfaces during transfer. This probes the presentation API, not the production PiP
-  coordinator, its controls, or window-manager placement.
-  On Linux it also drives a real PlaybackSession through the production projection path:
-  the session idle inhibitor binds on the live presentation surface when playback
-  resumes, releases on pause, rebinds after last-window close/reopen, and releases on
-  stop. It closes the last window, reopens through the shell/tray show route, checks
-  the retained playback session/new renderer binding, acknowledges stop, then exits.
-  This is nonvisual lifecycle evidence, not a color comparison or proof of a particular
-  hardware decoder.
-  `decoderSamples` separately records actual embedded `hwdec-current`, requested `hwdec`,
-  input/output formats and dropped-frame counters. GPU-only `--hwdec` overrides exercise
-  HostOptions after the baseline; unavailable properties remain explicit in the report.
-  Samples also include requested/actual AO and `audio-params`/`audio-out-params`; a lifecycle
-  pass with automatic backend selection is not evidence of a particular audio backend.
+## Diagnose smoke and playback failures
 
-With `gpu --duration-secs N`, repeat that complete lifecycle on the same host, retaining
-all existing assertions and normal teardown. Each cycle dwells in active playback for
-`min(N, 30)` seconds. `N` is a minimum elapsed time from probe creation, not an exact
-deadline for exit: only finish after a complete cycle at or after `N`, with at least one
-completed cycle. Media must extend beyond the seek target (`min(duration / 2, 10)` seconds)
-plus the playback dwell and a two-second reopen margin; short clips are explicitly rejected.
-The native watchdog is `N + 120` seconds and the dispatcher child timeout is `N + 180`
-seconds; the short defaults remain 120/180 seconds. These exclude dependency preparation
-and compilation. The idle-inhibitor driver budget is 90 seconds per sustained cycle
-(20 seconds short); each active-playback phase gets its dwell plus 20 seconds, while all
-other phases get 20 seconds.
-The active GPU phase has one absolute deadline, checked both during presentation and by
-the existing 25ms `FrameTick`; loss of presentation callbacks does not suspend that check.
-Last-window close/reopen remains under phase 5's budget. Completion, failure and final
-teardown disarm the phase deadline. The idle driver still runs first with its original
-budget: if it fails first, its original error is retained, followed by `GPU progress`
-context (`phase`, `cycle`, `last_present_age`, presentation/copy counts and live surfaces).
-Later deadline failures do not overwrite that first failure. These checks are cooperative,
-not preemptive: synchronous work can delay a tick, and the phase budget is not armed before
-the first presentation constructs the GPU probe; the existing idle/process limits still apply.
-This is diagnostic boundedness, not recovery from missing frame callbacks or evidence
-that sustained resource growth is resolved.
-Loading waits for both the command acknowledgment and `file-loaded`; a retained frame from
-the previous cycle is not evidence that replacement-media properties are ready. This wait
-has a 20-second overall budget and retains the two-second IPC socket read/write timeout.
+Follow this route when the smoke gate or MPV playback fails instead of guessing.
 
-Default reports are `target/native-regression/report.json` and the selected scenario JSON files.
-They include a fresh run identity, requested/actual host ABI and both shared/desktop Cargo
-lockfile hashes; aggregate `pass` requires all requested scenarios to pass and their processes
-to exit successfully. Failures, timeouts and unavailable prerequisites
-must not be interpreted as pass. Check each item's status/reason and matching `runId`;
-unselected files may be from an older run. Keep media/source/artifact metadata with the report.
-Aggregate `requestedDurationSeconds` records the selected minimum or null for a short run.
-Native optional/null `sustained` evidence contains `requestedSeconds`, `elapsedSeconds`
-finalized at cycle completion and `completedCycles`. A sustained `pass` additionally
-requires matching requested seconds, finite elapsed seconds at least the minimum and
-at least one completed cycle; a default/short or stale report cannot satisfy it.
-Native reports also retain `processId`, `hostsCreated`, `hostsDropped`, `hostIdentity`,
-`surfacesCreated`, `capabilityQueries`, `surfaceConfigurations`, `hdrReconfigurations`,
-`waylandRegistryInits`, `waylandDisplay`, `phase`, `cycle`, timestamped `phaseHistory`,
-and cumulative probe `presentations`/`copiedFrames` for same-host, cold-path WSI/Wayland
-capability caching, and progress diagnosis. Passing embedded scenarios require non-vacuous
-surface/configuration counts, `capabilityQueries <= 1 + surfacesCreated`,
-`waylandRegistryInits <= 1` (`0` for `tray` and X11, `1` for Wayland `gpu`), and across
-every completed cycle's unchanged-surface GPU playback phases (`1 -> 10` and `6 -> 7`),
-zero `capabilityQueries` growth and zero unexplained `surfaceConfigurations` growth beyond
-bounded `hdrReconfigurations` (`<= 2` per span).
-These counters do not include presentations after the probe completes.
-`lastPresentElapsedSeconds` records the last presentation accepted by the probe relative
-to run startup, or null before one is observed; it remains available in failure/exit reports.
-Phase codes are 0 load, 8 settle paused frame, 1 paused hold, 2 paused seek, 3 paused resize,
-4 active playback, 10 auxiliary video, 11 return to main, 12 auxiliary close,
-5 close/reopen, 6 advancing reopened playback, 7 stop/idle and 9 complete.
-Phase history records transitions; resource samples correlated to it are not atomic phase
-measurements and can miss short stages.
-Resource metrics remain a separate read-only observer, not a new acceptance framework:
-for example, attach `cargo xtask monitor --pid <processId> --out target/resources/sustained.ndjson`
-while the process runs, and retain raw metrics/unavailability alongside run/PID/phase/cycle
-evidence. Neither a lifecycle pass nor resource trends establish absence of leaks.
-Human-authored `color-comparison.json` is separate and is never written or accepted by the
-automatic entry. SDR, HDR10 and metadata-confirmed Profile 5 comparisons remain unavailable
-until a human actually performs and records them.
+1. Re-run the failing command with debug tracing to stderr using `JELLYPILOT_LOG`, which accepts `tracing` `EnvFilter` syntax and defaults to `warn`.
 
-## Diagnosing Smoke and Playback Failures
+```bash
+JELLYPILOT_LOG=debug cargo xtask iced run --smoke
+```
 
-When the smoke gate or MPV playback fails, follow this route instead of ad-hoc spelunking:
+2. Separate compile failures from runtime failures in the output stream. Cargo compiler messages appear before the `Running ...` line, and app tracing starts after it. A failing smoke run ends with an `=== iced smoke [FAILED] ===` block. If that block is missing, inspect the Cargo or tooling error above it.
+3. For MPV playback bugs, enable **Capture player logs** in **Settings** and then **Diagnostics**, reproduce the bug, and export diagnostics. Capture subscribes to native MPV `log-message` events at `v` level over JSON IPC, strips URL and credential strings before buffering, and retains an 8 MiB tail. Confirm that the export contains `Player log subscription active`.
+4. Check for a missing external executable (`MPV executable not found`) and inspect captured external MPV stderr or `JELLYPILOT_LOG=debug` IPC diagnostics.
 
-- **App logging**: `JELLYPILOT_LOG` (tracing EnvFilter syntax) controls app diagnostics; default
-  `warn`, output goes to **stderr** (`src-iced/src/runner.rs`). Typical values: `error`, `warn`,
-  `info`, `debug`, `trace`, or module-scoped `jellypilot_iced=debug`. Re-run a failing gate as
-  `JELLYPILOT_LOG=debug cargo xtask iced run --smoke`.
-- **Stream anatomy**: ordinary tasks inherit child stdout/stderr; explicit capture tasks
-  instead retain bounded output without forwarding it. Cargo compile lines come first and
-  app tracing starts after cargo's `Running …` line. Compile errors belong to cargo (they name
-  the crate and file); failures after `Running` belong to the app.
-- **Failure segment**: a failing smoke gate ends with an `=== iced smoke [FAILED] ===` segment
-  (command, exit code, hint). Absence of that segment means the failure happened before the app
-  started — inspect the cargo/tooling output above it.
-- **Player logs**: in Settings → Diagnostics, enable **Capture player logs**, reproduce, then
-  export logs. This session-only opt-in subscribes to the active embedded or external MPV's
-  native `log-message` events at `v` level over JSON IPC. Pre-enabled capture waits for
-  the subscription response before returning a new IPC connection; later toggle changes
-  are checked every 250 ms. Check the `Player log subscription active` marker in the export. It captures track refresh/seek and audio-start messages plus selected playback
-  commands, outside the GPU queue lock, without periodic media-property queries. Capture
-  starts at subscription, so earlier initialization messages are unavailable. Closing capture
-  unsubscribes and retains its sanitized 8 MiB tail; restarting clears it. The independent
-  `Player log` export section includes relative millisecond timestamps, connection IDs and
-  explicit loss markers; detailed messages do not consume the 200-row Diagnostics list.
-  URL/credential-bearing messages are omitted before capture. This is separate from
-  `JELLYPILOT_LOG`, which controls application tracing. Exports use fresh files even within
-  the same second, preserving previous evidence.
-- **Playback errors**: a missing external binary surfaces as `MPV executable not found`;
-  External MPV also retains its stderr output. App-side IPC errors are visible at
-  `JELLYPILOT_LOG=debug`. Player log subscription failure is recorded in the export; an
-  enabled toggle alone does not prove that the native subscription succeeded.
+## Write high-signal tests
 
-## Rules
+Apply these rules whenever you add, edit, or prune tests.
 
-- Test observable behavior, meaningful boundaries, and realistic regressions. Do not add
-  case-by-case tests for simple command forwarding, constants, defaults, or field copying.
-- Assert error semantics (rejection, error type/code, or relevant structured context), not
-  incidental error-message wording. Assert wording only when it is an explicit required contract.
-- Do not re-run suites the change cannot affect: orchestration-only changes need focused `xtask`
-  gates, not application suites; display-free logic in `jellypilot-core` needs no native smoke.
-- Prefer cached incremental reruns. A focused `cargo xtask rust test <crate>` after a warm build is
-  seconds; reserve full gates for the final pass of multi-step work, not for every intermediate
-  edit.
-- A failing, timed-out, or cancelled verification run is not a pass. Investigate the failure and
-  rerun after a relevant fix or changed prerequisite. If an external prerequisite prevents
-  verification, report the exact blocker and completed checks; do not retry unchanged failures indefinitely.
-- When a change spans tiers, verify each completed step at its own tier and the finished work at
-  the highest applicable tier. Reuse passing results for unchanged inputs; repeat or broaden
-  checks only after relevant changes, failures, or unresolved concerns.
-- If the user interrupts a verification run as excessive, drop to the lowest tier that still
-  exercises the changed contract and state what was and was not verified.
+- Test observable behavior, meaningful boundaries, security invariants, and realistic regressions.
+- Never add tests that mirror constants, design tokens, default struct fields, enum-to-enum mappings, trivial getters, or simple command forwarding.
+- Avoid white-box tests that mutate private state fields, downcast internal widget state, or assert internal helper call counts when an end-to-end boundary test covers the contract.
+- Assert error semantics (rejection, error variant, or structured context) rather than incidental error wording, unless exact copy is a documented contract.
+- Prefer deterministic coordination and stateful property tests over sleeps or fragmented single-branch micro-tests.
+- Prefer cached incremental reruns during iteration, and reserve full `cargo xtask check` and `cargo xtask test` runs for the final pass.
+- Treat any failed, timed-out, or cancelled command as not passing. Fix the cause or report the exact external blocker rather than retrying unchanged failures.

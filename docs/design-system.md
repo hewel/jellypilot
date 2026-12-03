@@ -1,695 +1,461 @@
-# JellyPilot Design System (iced)
+# JellyPilot design system
 
-JellyPilot uses a desktop-first design system: a Neon Indigo accent over Charcoal (dark) and Light Clean (light) surface systems — flat, clean surfaces and clear operational state in both modes. The interface should feel like a reliable media companion for a Jellyfin Playback Target, not a generic mobile settings app.
+JellyPilot uses a desktop-first native design system built for iced in `crates/jellypilot-ui`. Design tokens live in `crates/jellypilot-ui/src/tokens.rs` (`TOKENS`, `DARK_PALETTE`, and `LIGHT_PALETTE`), variant enums live in `crates/jellypilot-ui/src/variants.rs`, and widget styles live under `crates/jellypilot-ui/src/widgets/` and `crates/jellypilot-ui/src/overlay/`. Views in `src-iced/src/app/view/` compose those pieces and never construct ad-hoc `Color` values outside `jellypilot-ui`.
 
-The design system lives in `crates/jellypilot-ui`: tokens in `tokens.rs` (`TOKENS`), variant enums in `variants.rs`, and the widget catalog in `widgets/`. Views under `src-iced/src/app/view/` compose those pieces; they never invent new token values.
+Related reference documents cover domain terms in [GLOSSARY.md](../GLOSSARY.md) and account behavior in [browsing and accounts](specs/browsing-and-accounts.md). Playback contracts live in [playback and engine](specs/playback-and-engine.md), television rules in [TV mode](specs/tv-mode.md), and mobile rules in [Android](specs/android.md).
 
-Linux graphics recovery uses the ordinary application shell, not a standalone
-error dialog. Keep sign-in and browsing available. Explain why Embedded playback
-is unavailable and make switching to External MPV an explicit, one-launch choice.
+## Core rules
 
-The scoped [TV presentation](tv-design-spec.md) uses the same native renderer and shared
-resources with its own `jellypilot-ui` TV geometry and Catalog styles. The updated TV
-focus treatment uses a light `#E8E9ED` fill, `#17181C` foreground and `#494B54` secondary
-text for controls, retaining independent selection indicators. Posters grow 3% from
-their bottom center inside fixed slots, with a 2px light edge and viewport clearance.
-Primary transport grows from 80px to 84px; seek emphasis is confined to the track and
-thumb. Interruptible 175ms transitions honor reduced motion. These rules apply only to
-TV; desktop controls and the saved desktop theme retain their own contracts. Visual
-acceptance on a television remains human.
+The design system enforces these baseline constraints across all desktop screens:
 
-**2026-09-06 Sidebar surface revision: implemented; human visual acceptance pending.** The scoped rules below describe the Sidebar and Account Popover treatment. Existing default tokens and unrelated surfaces are unchanged; see the [native Sidebar specification](sidebar-design-spec.md#appearance) for geometry and pending human acceptance.
+- Ordinary backgrounds are flat, solid, and opaque. Charcoal dark mode holds 4% to 7% lightness rather than pure black.
+- Visual separation relies on whitespace first and the two shell hairlines second. Blanket element framing and decorative tinted borders are prohibited.
+- Status displays combine text and icons rather than relying on color alone.
+- Missing artwork, unavailable playback progress, and absent media facts remain explicit rather than fabricated.
+- Normal text (`heading` through `metadata`) meets a minimum 4.5:1 contrast ratio on its theme canvas. Large text and meaningful icons meet at least 3:1.
+- Translucent panels without blur are prohibited. Text placeholders, text selection fills, and disabled alpha values are not panels.
+- Controls never draw white hover overlay rectangles or gain elevation shadows on hover. Hover feedback changes the control fill and content color directly.
+- Linux graphics recovery renders inside the ordinary application shell rather than a standalone error dialog. Sign-in and browsing stay usable, and switching to External MPV remains an explicit one-launch choice.
 
-## Principles
+## Color tokens
 
-- **Clean and flat first**: ordinary surfaces are flat, solid, and opaque — Charcoal keeps 4–7% lightness instead of OLED pure black. Depth comes from the two semantic shadow tiers on floating layers. The scoped native blur treatments below are exceptions, not a general glass surface system. Permitted structural outlines identify boundaries, not elevation.
-- **Visual restraint**: separation is whitespace first, shell hairlines second. The Sidebar surface revision permits a small, explicit set of structural outlines and toolbar separators, not blanket element framing.
-- **Operational clarity**: every status uses text and icon, not color alone.
-- **No fake state**: never show fake media artwork, fake playback progress, or pretend controls.
-- **Accessible by default**: normal text contrast must be at least 4.5:1. Large text and meaningful icons must be at least 3:1.
+The palette pairs a Neon Indigo brand accent (`#6366f1`) with Charcoal (dark) and Light Clean (light) theme systems. Filled primary actions use dedicated `action` roles (`#4f46e5`, `#5b55e7`, and `#4338ca`) in both themes, independent of the `primary` accent. Brand identity, playback progress bars, on-state switch tracks, and non-primary keyboard focus rings use `primary`. Active and selected accent text uses `secondary` (`#818cf8` in dark mode and `#4f46e5` in light mode) rather than `primary`.
 
-## Surface Roles
+Dark mode uses bright 400-series status colors. Light mode drops status colors to 700-series tones so text and icons maintain the 4.5:1 contrast floor on the light canvas.
 
-Every container has a semantic surface role (`SurfaceVariant`, styled by `widgets/container.rs`). Base roles remain fully opaque and borderless by default. The accepted Sidebar surface treatments below refine those defaults through jellypilot-ui styles; they are not a second styling system.
+### Semantic colors
 
-| Role | Background | Radius | Shadow | Use |
-|---|---|---:|---|---|
-| `Canvas` | `background` | 0 | none | Flush with the window: shell root, page content, inline content groups separated by whitespace |
-| `Block` | `surfaceContainerLowest` | 0 | none | Docked blocks: sidebar, player bar |
-| `Raised` | `surfaceContainerHigh` | `lg` (8) | `raised_high` | Standalone floating card: the login card |
-| `Floating` | `surfaceContainerHigh` | `lg` (8) | `raised_high` + 1px `outlineVariant` edge | Layered floating cards: popovers, modal cards, toasts (with severity fills), floating prompts (Skip Intro) |
+`SemanticColors` in `crates/jellypilot-ui/src/tokens.rs` defines the complete color token contract:
 
-Inline content (home hero and action cards, detail episode rows, settings sections and rows, saved sign-ins) is **flat Canvas with whitespace separation** — no card chrome. Skeleton placeholders are flat `surfaceContainerLow`↔`surfaceContainerHigh` breathing blocks, radius `lg`, no border or shadow.
+| Token | Dark mode | Light mode | Role |
+| --- | --- | --- | --- |
+| `action` | `#4f46e5` | `#4f46e5` | Filled primary button default fill |
+| `actionHover` | `#5b55e7` | `#5b55e7` | Filled primary button hover fill |
+| `actionPressed` | `#4338ca` | `#4338ca` | Filled primary button pressed fill |
+| `onAction` | `#ffffff` | `#ffffff` | Icon, label, and focus ring color on primary buttons |
+| `primary` | `#6366f1` | `#6366f1` | Brand identity, progress fill, active switch track, and focus ring |
+| `onPrimary` | `#ffffff` | `#ffffff` | Content on `primary` fills and active switch knobs |
+| `primaryContainer` | `#1a1b37` | `#e0e2ff` | Active pill, active segment, and selected Settings navigation fill |
+| `onPrimaryContainer` | `#e0e2ff` | `#1f2152` | High-contrast content on `primaryContainer` |
+| `secondary` | `#818cf8` | `#4f46e5` | Active accent text and icons on `primaryContainer` |
+| `onSecondary` | `#0b0a24` | `#ffffff` | Content on `secondary` fills |
+| `secondaryContainer` | `#18192f` | `#e8e8f9` | Active `Secondary` switch-group chip fill |
+| `onSecondaryContainer` | `#818cf8` | `#4f46e5` | Active `Secondary` switch-group content |
+| `background` | `#0a0b0e` | `#fbfcfd` | Window `Canvas` background |
+| `onBackground` | `#ffffff` | `#0f172a` | Primary content on `background` |
+| `surface` | `#15161c` | `#ffffff` | Settings content background and light Account Popover fill |
+| `onSurface` | `#ffffff` | `#0f172a` | Primary content on elevated panels and text fields |
+| `surfaceVariant` | `#1b1d26` | `#e5eaf1` | Settings left navigation pane fill |
+| `onSurfaceVariant` | `#a1a1aa` | `#64748b` | Secondary icons and labels on variant containers |
+| `surfaceTint` | `#6366f1` | `#6366f1` | Theme tint identifier |
+| `surfaceContainerLowest` | `#0e0f14` | `#fafafa` | `Block` fill for docked non-Sidebar regions |
+| `sidebarBg` | `#0f1016` | `#fafafa` | Docked full and compact Sidebar fill |
+| `surfaceContainerLow` | `#121318` | `#f1f5f9` | Resting skeleton tone and quiet inset account rows |
+| `surfaceContainer` | `#191a21` | `#e9edf2` | Pressed tonal control fill and dark Account Popover fill |
+| `surfaceContainerHigh` | `#20222b` | `#e2e8f0` | `Raised`, `Floating`, `Dialog`, field rest, and tonal control rest fill |
+| `surfaceContainerHighest` | `#2a2d38` | `#d3dae4` | Tooltip fill and off-state switch track |
+| `control` | `#1c1d22` | `#f1f5f9` | `Text` button hover fill and disabled control or field fill |
+| `controlHover` | `#292a31` | `#e2e8f0` | Tonal hover fill, `TonalActive` fill, and focused field fill |
+| `onControl` | `#e5e5e5` | `#334155` | Tonal control rest content and light off-state switch knob |
+| `onControlHover` | `#ffffff` | `#0f172a` | Tonal hover and `TonalActive` content |
+| `outline` | `#52525b` | `#94a3b8` | Hovered or dragged scrollbar thumb |
+| `outlineVariant` | `#23262b` | `#e7ecf3` | Shell hairlines, floating-layer 1 px edges, and resting scrollbar thumb |
+| `borderSubtle` | `rgba(255, 255, 255, 0.08)` | `#e7ecf3` | Quiet 1 px structural edge on tonal controls, pills, fields, and Settings |
+| `imageOutline` | `rgba(255, 255, 255, 0.10)` | `rgba(255, 255, 255, 0.10)` | 1 px image-local outline overlaid on artwork and avatars |
+| `tertiary` | `#34d399` | `#047857` | Healthy and ready status content |
+| `onTertiary` | `#001f16` | `#ffffff` | Content on `tertiary` fills |
+| `tertiaryContainer` | `#06382a` | `#d1fae5` | Success status tag fill |
+| `onTertiaryContainer` | `#a7f3d0` | `#065f46` | High-contrast content on `tertiaryContainer` |
+| `warning` | `#fbbf24` | `#b45309` | Ratings, degraded state, and retryable warning content |
+| `onWarning` | `#2a1a00` | `#ffffff` | Content on `warning` fills |
+| `warningContainer` | `#3f2e08` | `#fef3c7` | Warning status tag fill |
+| `onWarningContainer` | `#fde68a` | `#92400e` | Star glyph color in rating badges and warning container text |
+| `error` | `#ff6b7a` | `#4b1119` | Failure content, destructive actions, and invalid field border |
+| `onError` | `#330006` | `#ffd9de` | Content on `error` fills |
+| `errorContainer` | `#4b1119` | `#ffd9de` | Error status tag and error toast fill |
+| `onErrorContainer` | `#ffd9de` | `#4b1119` | Content on `errorContainer` |
+| `favorite` | `#f87171` | `#e11d48` | Active favorited heart icon |
 
-## Shell Hairlines and Structural Boundaries
+### Text hierarchy
 
-The shell keeps two 1px `outlineVariant` dividers, both built as explicit divider containers in `view/shell.rs` (iced has no per-edge borders):
+`ThemePalette.text` defines five semantic rungs resolved per mode:
 
-1. A vertical hairline between the sidebar and the content area.
-2. A horizontal hairline above the player bar.
+| Rung | Dark mode | Light mode | Contrast floor | Use |
+| --- | --- | --- | --- | --- |
+| `heading` | `#ffffff` | `#0f172a` | 4.5:1 minimum | Page titles, item names, and primary values |
+| `secondary` | `#f4f4f5` | `#1e293b` | 4.5:1 minimum | Cast and genre values, important subtitles, and setting labels |
+| `body` | `#d4d4d8` | `#475569` | 4.5:1 minimum | Overviews, descriptions, and reading text |
+| `metadata` | `#a1a1aa` | `#64748b` | 4.5:1 minimum | Labels, years, timestamps, captions, and empty-state copy |
+| `muted` | `#71717a` | `#94a3b8` | Exempt | Auxiliary hints, placeholders, device IDs, and disabled text only |
 
-Outside the scoped Sidebar treatment below, surfaces retain their borderless defaults. Badges, media cards, and ordinary navigation rows do not gain outlines. The exception is layered floating surfaces — popovers, modal cards, toasts, and floating prompts — which carry a 1px `outlineVariant` structural edge alongside their shadow so they read as a separate layer above content; the standalone login card, tooltips, and the scroll-to-bottom indicator stay borderless. Decorative primary-tinted halo borders remain prohibited; functional focus and error indications are distinct from decorative structure. Outline width encodes persistence: 1px marks persistent structural or functional state (boundaries, floating-layer edges, field focus, field error); 2px is reserved for the transient keyboard-only button focus ring.
+Required information never uses `muted`.
 
-### Temporary Opaque Approximation for Translucent Borders
+### Artwork progress tracks
 
-- When a component needs the appearance of a translucent border, the current workaround is an **opaque, preblended border color**, not actual border alpha. For example, a neutral gray can approximate translucent white over a dark surface; apply the same principle to black or colored outlines over other surfaces.
-- Derive the approximation from the intended foreground color, opacity, and reference backing surface: `result = opacity × foreground + (1 − opacity) × backing`, in the color space used for the intended composition, then render the resulting color with alpha `1`. There is no single gray that works over every background.
-- Use semantic tokens and Catalog styles. Choose the reference backing surface deliberately and account for light/dark themes and hover/pressed surface changes; do not scatter hard-coded gray borders across widgets.
-- This is only an approximation over artwork, gradients, blur, or other changing backgrounds. It does not reproduce true transparency, fix antialiasing/coverage defects, or establish that iced's renderer is correct. Exact translucent-border rendering remains a separate renderer investigation, not a dependency change authorized by this workaround.
-- The strategy does not add borders to otherwise borderless components. Hero glass currently remains decoratively borderless; keyboard focus and error indications retain their independent semantics and visibility. This records an allowed temporary approach, not a completed migration of existing outlines.
-- **Known visual issue — deferred, not resolved:** after removing the Hero glass decorative border, human inspection of a supplied close-up still found a visible edge/corner artifact. The background/blur mask is a suspected cause, not a confirmed diagnosis. Removing the border did not fully eliminate the visible defect. Record only for now; no further rendering investigation or fix is authorized by this observation.
+Image-local playback strips keep fixed white tracks in both themes paired with `primary` played fill:
 
-### Sidebar Surface Revision
+- `POSTER_PROGRESS_TRACK` uses white at 18% alpha over a 10 px native artwork blur.
+- `LANDSCAPE_PROGRESS_TRACK` uses white at 24% alpha without blur.
 
-**Implemented scoped treatment; human visual acceptance pending.** Scope: the entire Sidebar, including search, navigation, library heading/rows, single-row footer, identity hint, and Account Popover. It does not extend to Home, Settings, add-account or confirmation modals. Shared account functionality is not permission to restyle its Settings presentation.
+## Surface roles, borders, and shadows
 
-- Keep the general 6/8 radius scale and default palette values unchanged. Represent the new treatments with semantic tokens and Catalog styles in jellypilot-ui, not per-widget literals, a global token replacement, or a separate theme mechanism.
-- Target radius 12 for Sidebar search, personal navigation and the avatar hit target; radius 8 for the avatar image, library rows and independent toolbar controls. The current Paper Account Popover uses radius 16 with padding 10 and concentric radius 6 inset rows/controls, superseding the initial 20/12/8 treatment. Geometry and dimensions are authoritative in the [native Sidebar specification](sidebar-design-spec.md#accepted-visual-targets).
-- Light-mode Account Popover: white opaque surface, quiet transparent menu rows, pale neutral hover surfaces, and a soft floating shadow. Dark mode uses corresponding Charcoal roles with preserved hierarchy and contrast. Do not globally recolor the shared `Raised` role to achieve this.
-- Permit low-contrast 1px structural outlines on the Account Popover, identity hint, and necessary inset controls. The footer has no shared card fill, border, shadow or segment dividers. These boundaries use theme-aware neutral semantics. Do not frame every row, badge, or action button, and do not add Account Popover section rules by default.
-- Search and docked controls remain visually quiet; they do not inherit prominent `Raised` elevation merely to achieve rounded geometry. Account Popover elevation uses the existing semantic shadow vocabulary, without glass blur or decorative looping effects.
-- Selected Sidebar navigation rows use a pale indigo fill with readable accent content. The Account Popover instead shows the current identity once in its header and lists only alternatives. Fixed-size avatars must not absorb spare row width; Settings retains its existing profile-selection presentation.
-- Opening the Account Popover does not add a permanent selected-avatar fill or outline. Preserve separately visible keyboard focus and error states; the ban on decorative outlines must not suppress functional accessibility feedback.
-- The Account Popover is a quick menu: identity/address, alternate accounts, then Add account, Manage accounts, and connected-only Disconnect. Startup Auto Login, remote-control details, and Sign Out remain in Accounts and connection Settings with their existing controls and semantics.
+Every container resolves through `SurfaceVariant` in `crates/jellypilot-ui/src/widgets/container.rs`. All five base roles are 100% opaque. Rounded containers apply `SURFACE_SMOOTHING` (`0.6`), while square containers (`Canvas` and `Block`) use `0.0`.
 
-The revision restores the reference's surface hierarchy, not every reference detail: no sample account roles, fake Mbps, avatar gradients, or new product capabilities. Implementation must leave unrelated default components unchanged and pass human visual acceptance in both themes.
+### Surface roles
 
-## Shadows
+| Role | Background | Radius | Border | Shadow | Use |
+| --- | --- | --- | --- | --- | --- |
+| `Canvas` | `background` | `none` (0 px) | None | `none` | Window root, page content, and whitespace-separated inline sections |
+| `Block` | `surfaceContainerLowest` | `none` (0 px) | None | `none` | Docked blocks such as the footer player bar (Sidebar overrides fill to `sidebarBg`) |
+| `Raised` | `surfaceContainerHigh` | `lg` (8 px) | None | `raised_high` | Standalone floating login card |
+| `Floating` | `surfaceContainerHigh` | `lg` (8 px) | 1 px `outlineVariant` | `raised_high` | Layered popovers, modal cards, toasts, and floating prompts |
+| `Dialog` | `surfaceContainerHigh` | `x2l` (20 px) | 1 px `outlineVariant` | `raised_high` | Large outlined dialog cards (Settings and Account Popover keep scoped 16 px radii) |
 
-Two semantic tiers (`Shadows` in `tokens.rs`); everything else was deleted.
+Inline content such as Home sections, episode rows, Settings groups, and saved login lists sits directly on `Canvas` or the Settings `surface` without nested card chrome. Skeleton placeholders animate between `surfaceContainerLow` and `surfaceContainerHigh` with radius `lg` (8 px), no border, and no shadow.
 
-| Token | Offset / Blur | Alpha | Use |
-|---|---|---:|---|
-| `none` | — | — | Flush surfaces, controls |
-| `raised` | y 2, blur 8 | 0.45 dark / 0.06 light | Small floating chrome: tooltips, scroll-to-bottom indicator |
-| `raised_high` | y 8, blur 24 | 0.65 dark / 0.10 light | Floating layers: popovers, toasts, `Raised` surfaces |
+### Shell hairlines and border widths
 
-Buttons never cast a shadow. `ShadowToken` keeps the CSS spread/inset fields; the `iced()` conversion maps offset, blur, and color.
+`src-iced/src/app/view/shell.rs` draws two explicit 1 px `outlineVariant` divider containers:
 
-## Radii
+1. A vertical hairline separating the Sidebar from the main content region.
+2. A horizontal hairline above the docked footer player bar.
 
-The scale in `tokens.rs` is `none` (0), `sm` (2), `md` (6), `lg` (8), `xl` (12), `x2l` (20), `full` (9999) — `tokens.rs` is authoritative. Usage mapping:
+Border width encodes persistence across the desktop UI:
 
-| Radius | Use |
-|---|---|
-| `none` (0) | Docked blocks (sidebar), canvas |
-| `sm` (2) | Small inline chrome (toast dismiss button) |
-| `md` (6) | Small controls: compact icon buttons, badges, tooltips |
-| `lg` (8) | Segmented toggles, skeletons, list-view thumbnail artwork |
-| `xl` (12) | Media cards and poster artwork, buttons, fields |
-| `x2l` (20) | Surfaces explicitly using `Dialog`; Settings and Account Popover retain their scoped 16px radii |
-| `full` | Scrollbars, status dots, toggle switches |
+- 1 px marks persistent structural or functional state. This covers shell dividers, `Floating` and `Dialog` edges, scoped Sidebar and Account Popover outlines, quiet tonal edges (`borderSubtle`), focused fields (`primary`), and invalid fields (`error`).
+- 2 px is reserved exclusively for transient keyboard-only button focus rings.
 
-Nested rounding follows the concentric rule: inner radius = parent radius − padding, floored at 0.
-Settings and Grid/List segmented tracks use radius 8 with 2px padding and radius 6 options. The search frame uses radius 12 with 3px padding and radius 9 inset actions; its leading action, shortcut hint and clear action share a 30px slot inside the 36px field.
+### Opaque preblended border workaround
 
-## Buttons
+When a control requires the look of a translucent outline without true border alpha, compute an opaque preblended color against the intended reference backing color.
 
-Variants (`ButtonVariant`, styled by `widgets/button.rs`): `Primary`, `Secondary`, `Tonal`, `TonalActive`, `Text`, `Icon`, `Pill`, `PillActive`. Buttons cast no shadow. Default radius is `xl` (12), with `lg` (8) for pills and explicit S-tier overrides. Scoped Sidebar Catalog geometry remains authoritative for its controls.
-Simple controls with an optional icon and label use the status-aware `control_button` widget; whole-control hover drives both icon and label through the variant's content colors.
-Composite Sidebar and profile rows use `control_button_content` for whole-control hover and keyboard focus. Existing iced `button` consumers and fixed-color icons (the favorited heart, the theme toggle) retain their established `button_variant` treatment.
+```text
+	result = opacity * foreground + (1 - opacity) * backing
+```
 
-- **Secondary** is the borderless tint chip — filled `secondaryContainer` with `onSecondaryContainer` content. It exists ONLY as the active state of a switch group (sidebar destinations, three-way selectors like login method or Intro Mode). Never use it for actions; actions are Tonal or Primary.
-- **Tonal** is the quiet action control: `surfaceContainerHigh` fill, `onControl` content, and a 1px `borderSubtle` edge at rest; `controlHover`/`onControlHover` on hover and `surfaceContainer` while pressed.
-- **TonalActive** is the selected/on state of a tonal control: always `controlHover` fill with `onControlHover` content. Toggle call sites use the `TonalActive`/`Tonal` pair.
-- **Primary** holds one primary action per section or state. Its fill uses `action`, `actionHover`, and `actionPressed`, with white `onAction` content. Brand/progress `primary` remains independent.
-- **Text** is the neutral ghost vocabulary: `text.body` content on a transparent background, then `control` fill with `text.heading` content on hover. It belongs to navigation-like, switch-group contexts (sidebar destinations, selector rows). Indigo accent text marks ONLY the active/selected state. Actions never use Text — they are Tonal or Primary.
-- **Sidebar menu actions** opt into a scoped Tonal/Icon Catalog treatment: transparent at rest, neutral hover/press feedback, and minimum 40px hit height. The copy icon has a 40×40 target. This exception avoids a stack of filled buttons in the Account Popover without changing other Tonal controls.
-- **Button focus**: focus rings and focus-triggered hints appear only for keyboard interaction. Pointer presses clear button focus, including presses captured by overlays; pointer-origin dismissal must not create hidden button focus that later reappears. Native text-input focus and caret behavior are unchanged. The ring is 2px; Primary controls use white `onAction` for contrast with all action fills, while other variants use `primary`.
+Render `result` with alpha `1.0` through semantic tokens and Catalog styles. Compute separate values for light mode, dark mode, and hover or pressed backing changes rather than placing literal grays in views.
 
-## Fields, Badges, Overlays
+This workaround is an approximation only. It does not reproduce transparency over changing artwork, gradients, or blur, and it never adds borders to borderless components.
 
-- **Fields**: opaque `surfaceContainerHigh` fill, radius `xl`, and a 1px `borderSubtle` idle border. Settings values use 12px text, with monospace for path/parameter values. Focus retains `controlHover` fill and a 1px `primary` border; invalid fields retain a 1px `error` border. Paper's 2px outer field-focus ring is deliberately not adopted.
-- **Status tags**: H24, 10px inline padding, radius `full`, vertically centered 12px/600 label and 6px status dot. Success/Warning/Neutral/Error use opaque semantic container fills without borders. Large non-tag Quick Connect panels retain the separate badge surface treatment.
-- **Popover**: opaque `surfaceContainerHigh`, `raised_high` shadow, radius `lg`, and the floating-layer 1px `outlineVariant` edge. The Account Popover keeps its scoped Sidebar treatment with the same outline color.
-- **Tooltip**: `raised` shadow, radius `md`, no border. Opt-in Sidebar full-value hints also appear on keyboard focus and wrap long unbroken values within their bounded surface. An open popover suppresses its trigger's hover and focus hints while preserving hints within the popover content.
-- **Toast**: floating-layer treatment (opaque severity container fill, `raised_high` shadow, radius `lg`, 1px `outlineVariant` edge). Severity is shown by icon, text color, and fill — the structural edge is always neutral.
-- **Modal cards** (settings, add-account, confirmation): `Floating` role. Narrow or control-only layouts that render edge-to-edge use `Canvas` and stay borderless.
+Known deferred visual issue: removing decorative borders from Hero glass buttons still leaves a visible edge or corner artifact in close inspection. The background or blur mask is suspected, and the issue remains deferred.
 
-## Scrollbars
+### Shadows
 
-- Both axes use a minimum 32px thumb length, capped to the available track.
-- Default track and drag hit width is 14px; the thumb remains 10px wide before the existing transparent border treatment. Side padding retains the axial grab position rather than jumping to the track center.
-- Dragging maps through the actual movable track distance and reaches both content ends. A track too short for thumb travel preserves the current offset; native wheel and touch scrolling remain available.
+`Shadows` in `crates/jellypilot-ui/src/tokens.rs` defines two non-zero elevation tiers:
 
-## Media Cards
+| Token | Offset | Blur radius | Black alpha (dark) | Black alpha (light) | Use |
+| --- | --- | --- | --- | --- | --- |
+| `none` | 0, 0 | 0 px | 0.00 | 0.00 | Flush layouts and all buttons |
+| `raised` | 0, 2 px | 8 px | 0.45 | 0.06 | Small floating chrome such as tooltips and auto-scroll indicators |
+| `raised_high` | 0, 8 px | 24 px | 0.65 | 0.10 | Floating layers: popovers, toasts, `Raised`, `Floating`, and `Dialog` cards |
 
-`PosterCard` draws no hover or press overlay, lift, or tint — the artwork and copy render exactly as provided, and interaction only publishes the press message. Media images use radius `lg`.
+Buttons never cast shadows.
 
-Detail Backdrops use the two-layer canvas scrim and fixed-height composition specified in [Accepted Paper Detail Composition](#accepted-paper-detail-composition).
+## Radii, spacing, and window geometry
 
-### Native Image and Modal Blur
+Structural tokens in `TOKENS` are mode-independent and expressed in logical pixels.
 
-- Home Hero actions sample only the selected Hero background (Backdrop, or Primary when no Backdrop reference exists), at its full-width natural-aspect `Contain` frame with the same theme fade. Native image blur sits below local semantic button tint, sharp labels/icons, and focus borders. Missing artwork retains normal opaque button surfaces; Title Logos are never the blur source.
-- Card progress samples the original artwork with native blur. The full card frame, radius, smoothing, and snap policy define the mask; a separate rectangular reveal exposes the bottom four logical pixels. Track tint precedes the percentage-clipped played color, with selection/focus treatment above both. Updating progress does not change blur parameters.
-- Settings and account dialogs blur the live lower scene before dimming it; dialogs and higher Toasts remain sharp. Account dialogs retain the underlying widget tree while shielding its input, focus traversal, and overlays. Account-over-Settings uses one scene marker. Narrow and Control-Only Settings use the same modal treatment; ordinary Popovers keep their existing presentation.
-- Modal backdrop blur uses the shared mode-independent `TOKENS.modal.backdrop_blur_sigma` token (`40.0`, approximate Gaussian sigma in logical pixels). Hero/card image blur and shadow radii are separate semantics.
-- Opening or closing Settings retains the background page's scroll position by keeping its stack ancestry stable. A primary mouse press or touch on the dimmed backdrop dismisses only the topmost dialog through its existing Close/Cancel action. The complete dialog bounds, including passive content and padding, shield dismissal.
-- This integration was introduced with iced fork revision `f812ae504989444eb57d9f8669c1ab5a2e326c95`; the current compatible pin is recorded in `tools/embedded-mpv/iced-source.json`. WGPU uses isolated targets and downsampled Gaussian blur; software uses a premultiplied three-box approximation. Active rendition axes are capped at 1024 pixels on GPU and 2048 in software; backend results are not pixel-identical.
-- Matching sources and effective blur parameters can share cached results. Position, opacity, mask, tint, or progress-only changes do not require another convolution; source, crop, scale, and sigma changes can miss. Scene-cache hits neither freeze the background nor eliminate all lower-scene drawing. Large software-blurred scenes remain expensive.
-- Advanced WGPU drawing with `Renderer::draw(None)` rejects positive scene blur; the ordinary window compositor supplies a clear color. Human acceptance must check both themes, scrolling/resize alignment, the card's bottom corners, live modal backgrounds, sharp Toasts, and keyboard focus. Code-level/headless checks do not establish visual acceptance.
+### Radius scale
 
-### 2026-10-05 Progressive Artwork Trial
+| Token | Value | Use |
+| --- | --- | --- |
+| `none` | 0 px | `Canvas`, `Block`, and docked shell edges |
+| `sm` | 2 px | Dense inline dismiss chrome |
+| `md` | 6 px | Tooltips, legacy badges, segmented options, and Account Popover inset rows |
+| `lg` | 8 px | `Raised` and `Floating` cards, pills, segmented tracks, skeletons, list thumbnails, rating badges, and Sidebar library rows |
+| `xl` | 12 px | Buttons, text fields, poster and 16:9 media cards, Sidebar search, and Sidebar personal navigation |
+| `x2l` | 20 px | `Dialog` modals |
+| `full` | 9999 px | Toggle switches, status tags, circular card play buttons, and scrollbars |
 
-The current trial applies gradual blur to the Desktop Home Hero and Detail
-Hero. Continue Watching/Next Up landscape artwork stays sharp after the user
-removed the card effect. Keep the existing layout, scrims, copy, image loading
-and interaction targets. Text, Title Logos, buttons, progress indicators and focus treatment
-are drawn after the effect and stay sharp. Missing/loading artwork, portrait
-posters and the small Hero-selection rail do not request this effect.
+Scoped constants define two additional radii: `ACCOUNT_POPOVER_RADIUS` (`16.0` px) and `SETTINGS_MODAL_RADIUS` (`16.0` px).
 
-Use the shared `artwork_blur` tokens: Hero sigma 0–12 over the lower 55% of its
-transition frame, capped at 240 logical pixels. Home ends this frame at its
-existing copy-fade point, not the image's opaque tail. Detail uses its fixed Hero
-frame. The effect preserves the image's bottom corner radii and smoothing, and scrolling
-clips the output without restarting the gradient.
+Nested rounding follows the concentric rule: `inner_radius = max(0, outer_radius - padding)`. Segmented tracks use radius 8 px with 2 px padding and radius 6 px options. Sidebar search uses radius 12 px (`SIDEBAR_CONTROL_RADIUS`) with 3 px padding and radius 9 px inset buttons (`SIDEBAR_INSET_RADIUS`). Account Popover uses radius 16 px with 10 px padding and radius 6 px inset rows.
 
-This uses the current fork's scene-backdrop API after the image and before
-foreground content. It is not a separately cached progressive image filter:
-each visible band takes a scene snapshot, and filtering can sample neighboring
-pixels near its edges. Keep one narrow band per eligible image, no marker when
-its band is offscreen, and no added timer or animation. Software rendering
-retains the sharp image and existing scrim. Actual scrolling cost, edge color,
-two themes, long copy, narrow windows and Hero switching require human trial.
-Player progressive blur remains removed; modal and existing image blur keep
-their separate settings.
+### Size classes and window bounds
 
-## Slop Prohibitions
+`SizeClass` in `crates/jellypilot-ui/src/layout.rs` classifies window width into three ranges:
 
-- **No translucency without blur.** Surfaces, fields, and badges are 100% opaque semantic colors. (Text placeholders, selection, and disabled-state alpha are not surfaces.)
-- **No blanket element-wrapping outlines.** Keep the two shell hairlines, scoped Sidebar structural boundaries, and functional focus/error feedback; do not extend outlines to unrelated surfaces.
-- **No decorative tinted borders.** Primary halo and severity framing remain prohibited. This does not prohibit visible functional focus or invalid-field indicators.
-- **No hover overlay lifts.** No white overlay rectangles, ghost panels, or elevation changes on hover/press; hover feedback is a fill change on the control itself.
+| Class | Window width | Layout effect |
+| --- | --- | --- |
+| `Compact` | Below 1280 px (including non-finite or negative widths) | 72 px icon-only Sidebar |
+| `Standard` | 1280 px to below 1920 px | 220 px expanded Sidebar |
+| `Wide` | 1920 px and above | 220 px expanded Sidebar |
 
-## Color Semantics
+Window sizing (`crates/jellypilot-core/src/window_geometry.rs`) distinguishes the two desktop App Modes:
 
-The locked palette is a **Neon Indigo** accent over two surface systems: **Charcoal** (dark: near-zero-chroma deep charcoal, 4–7% lightness, never OLED pure black) and **Light Clean** (light: cold-white canvas, pure-white surfaces). Concrete values live in `tokens.rs` (`DARK_PALETTE` / `LIGHT_PALETTE`) and are pinned by contract tests.
-
-- Indigo `#6366f1` (`primary`) means JellyPilot identity and primary app action in both modes. It is a fill and focus color, not general-purpose small text: when accent text marks an active/selected state, it uses `secondary` — `#818cf8` on dark, the deeper `#4f46e5` on light.
-- Control roles keep reusable controls neutral: `control` / `controlHover` are the rest and hover/focus fills, while `onControl` / `onControlHover` are their corresponding content colors.
-- Emerald means healthy/ready (`tertiary`: `#34d399` dark / `#047857` light); amber means ratings and degraded or retryable states (`warning`: `#fbbf24` / `#b45309`); red means failure or destructive (`error`: `#ff6b7a` dark, dark red on light). The favorited heart uses the rose `favorite` accent (`#f87171` / `#e11d48`).
-- Dark mode uses the bright 400-series status steps; light mode drops to 700-series steps so text and icons hold the 4.5:1 floor on the light canvas.
-
-## Text Hierarchy
-
-Five semantic rungs (`ThemePalette.text`), resolved per mode:
-
-| Rung | Dark | Light | Use |
-|---|---|---|---|
-| `heading` | `#ffffff` | `#0f172a` | Page titles, item names, primary values |
-| `secondary` | `#f4f4f5` | `#1e293b` | Cast and genre values, important subtitles, setting names |
-| `body` | `#d4d4d8` | `#475569` | Overviews, descriptions, long-form reading text |
-| `metadata` | `#a1a1aa` | `#64748b` | Labels, years, timestamps, captions, empty-state messages |
-| `muted` | `#71717a` | `#94a3b8` | Auxiliary hints and placeholders only |
-
-`heading` through `metadata` hold at least 4.5:1 contrast on their mode's canvas. `muted` is exempt from the floor: it marks non-essential text (device IDs, version strings, placeholders, loading hints) and must never carry information the user has to read.
+- Full mode opens at 1760 x 900 logical px (or restores its previous in-session size) with a preferred minimum of 1024 x 640 logical px and free resizing.
+- Control-Only mode uses a fixed 480 x 760 logical px window with native OS window decorations and equal minimum and maximum bounds.
+- On open, restore, and App Mode changes, JellyPilot caps window sizes and minimums to 80% of the active monitor's logical dimensions (`MONITOR_EDGE_FRACTION = 0.1` per edge). Missing monitor dimensions leave sizing to the native compositor.
 
 ## Typography
 
-Bundled local fonts only; no network font imports. Body text uses Inter (`sans`), headlines and brand type use Space Grotesk (`display`, exposed as `SPACE_GROTESK_FONT`), diagnostics values use the mono stack. Sizes and weights come from the `font_sizes`, `line_heights`, and `font_weights` tokens.
+JellyPilot bundles complete, unmodified local variable TrueType fonts under `crates/jellypilot-ui/assets/fonts/` and forbids network font imports.
 
+### Bundled typefaces
+
+| File | Family and version | Weight axis | Raw size | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `ManropeV5VF.ttf` | `Manrope V5` v5.000 | `wght` 200 to 800 (default 200) | 159,428 bytes | `89e6661b47ecc06cbc857a5804bf43a3ab7503a8bbc1b3cfed545e4ddc561f8c` |
+| `MiSansVF.ttf` | `MiSans VF` v4.009 | `wght` 150 to 700 (default and named Regular 330) | 20,093,424 bytes | `0ddef90648998900175cfdca9a6f087a2544c182f130b0ad4f7e94a03a115e79` |
+
+`TOKENS.fonts.sans` and `TOKENS.fonts.display` both reference `'Manrope V5', 'MiSans VF', ui-sans-serif, system-ui, sans-serif`. `TOKENS.fonts.mono` references `ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`.
+
+### Semantic font constants and initialization
+
+`crates/jellypilot-ui/src/fonts.rs` exposes the runtime typography constants:
+
+- `BODY_FONT` selects `Manrope V5` at weight 300 (`Weight::Light`).
+- `DISPLAY_FONT` selects `Manrope V5` at weight 400 (`Weight::Normal`) for page-level and hero titles.
+- `HEADING_FONT` selects `Manrope V5` at weight 500 (`Weight::Medium`) for section headings and emphasized labels.
+- `DEFAULT_LINE_HEIGHT` sets relative line height `1.3`.
+- `MONO_FONT` uses `Font::MONOSPACE`. Runtime callers prefer `resolved_mono_font()` and `resolved_bold_mono_font()`, which pick a concrete system monospace family verified for weight support in `cosmic-text`. Mixed CJK and symbol strings then retain monospace metrics.
+
+`jellypilot_ui::fonts::initialize()` runs before application construction. It loads both bundled TTF files into iced's shared font system and removes conflicting system-installed faces with the same family names. It registers runtime descriptors at weights 300, 400, and 500 alongside each font's original default weight (200 and 330). It then installs `BundledFallback` with `MiSans VF` ahead of platform Han and common fallbacks. Both typefaces stay loaded in both UI Languages so mixed Chinese and English text shapes consistently. Native system tray menus remain governed by platform typography.
+
+### Font licensing and attribution
+
+Neither bundled font uses the SIL Open Font License. Both TTF files must stay unmodified, unsubsetted, and under their original filenames. `FONT_ATTRIBUTIONS` exposes the required in-software notices, and `FONT_LICENSES` embeds both full agreements in Settings under **Diagnostics** as untranslated legal text:
+
+- Manrope V5 uses the Manrope V5 Font Software License Agreement v1.0 (`https://www.sharanda.com/manrope`). It allows embedding and redistribution of the unmodified file under its original name and forbids modification, derivatives, reverse engineering, and standalone sale. Required notice: `Manrope V5 by Mikhail Sharanda. © 2025 Mikhail Sharanda. All Rights Reserved.`
+- MiSans VF uses the MiSans Font Intellectual Property License Agreement (FAQ at `https://hyperos.mi.com/font/en/faq/`). Section 2 requires in-software attribution and retention of the copyright notice and agreement, forbids adaptation or redevelopment, and restricts standalone font distribution. Required notice: `This software uses MiSans fonts. Copyright © 2020-2025 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved.`
 
 ## Icons
 
-All UI icons are vendored from the Reicon set (MIT, `crates/jellypilot-ui/assets/icons/`, see [ADR 0034](adr/0034-reicon-icon-set.md)) and render on a 24×24 grid. The default weight is Outline; the Filled weight marks active state only where the vocabulary already pairs them (favorited heart, watchlist bookmark, the played-filter disc). Icons are consumed exclusively through the semantic `Icon` enum and the `icon*` helpers in `jellypilot-ui`, which tint via `currentColor` — never hardcode colors in vendored SVGs, and extend the enum from Reicon rather than importing one-off artwork.
+All UI icons come from the Reicon set (MIT license, 24 x 24 grid) vendored in `crates/jellypilot-ui/assets/icons/` with license text in `crates/jellypilot-ui/assets/icons/LICENSE`. Views consume icons exclusively through the semantic `Icon` enum and `icon*` helpers in `crates/jellypilot-ui/src/icons.rs`.
 
-Missing icon assets may be obtained directly from [Reicon](https://reicon.dev); reuse suitable vendored glyphs first rather than drawing approximations. Add retrieved assets through the existing semantic icon pipeline and preserve their source and license attribution.
+`IconSize` defines six named logical pixel sizes:
 
-The Sidebar's `ControlMode` glyph matches Paper's window-with-inward-arrow:
-it reuses the vendored Reicon window geometry with the arrow from the accepted
-Paper SVG. Both Sidebar widths keep the Control mode label and existing
-Control-Only action; the icon is not a picture-in-picture capability declaration.
+| Variant | Size | Use |
+| --- | --- | --- |
+| `Xs` | 14 px | Compact inline glyphs, badges, and dense ordering controls |
+| `Sm` | 16 px | Standard buttons, menu rows, Sidebar tools, and input adornments |
+| `Md` | 18 px | Default size, primary navigation, and circular card play glyphs |
+| `Lg` | 20 px | Transport controls and section headers |
+| `Xl` | 24 px | Large display icons |
+| `X2l` | 28 px | Hero icons such as QR displays |
 
-## Motion
+Icon rules enforce visual and theme consistency:
 
-- Skeleton placeholders breathe between two opaque surface tones; under reduced motion (or a non-finite phase) they render the static `surfaceContainerLow` block.
-- Avoid decorative looping animation except subtle indeterminate waiting indicators.
-- Respect the user's reduce-motion setting.
+- Outline is the default weight. Filled marks active state only where the vocabulary pairs weights (`HeartFilled` for favorited items, `BookmarkFilled` for Watchlist items) or requires a solid marker (`CircleDot` for the played filter).
+- Every vendored SVG paints with `currentColor` so iced `svg::Style::color` tints it across themes and states. Hardcoded fills or strokes are rejected by icon asset tests.
+- `Icon::ControlMode` uses the window-with-inward-arrow glyph to enter Control-Only mode and does not represent picture-in-picture.
+- Missing glyphs are retrieved from Reicon (`https://reicon.dev`) and added to `Icon` with preserved MIT attribution rather than drawn as ad-hoc approximations.
 
-### 2026-09-15 Desktop Motion Contract
+## Controls, fields, overlays, and scrollbars
 
-**Implemented; code-level validated, human visual acceptance pending.** This desktop-wide contract covers both App Modes, not Android. It supersedes older motion exceptions below where explicitly noted.
+### Button variants and control_button
 
-- Use one shared native `standard` easing token with `cubic-bezier(0.24, 1, 0.4, 1)`, corresponding to the requested `--ease-standard` design name. Do not introduce CSS or a second styling mechanism.
-- Keep motion restrained: color, opacity, and small translations where appropriate; no bounce or decorative staggered entrances. Target 150ms for hover, press, and switches; 200ms for Settings, account surfaces, and menus; 300ms for page navigation, Sidebar expansion/collapse, grid-column reflow, App Mode transitions, and long-overview expansion/collapse. Theme color changes and user-selected Hero changes also transition within this timing hierarchy. Embedded player chrome is a scoped exception: complete/minimal/hidden visibility switches immediately, with drawing and hit targets changing together and no entrance or exit animation. Its central pause indicator also appears and disappears without animation.
-- Window dimensions and continuous layout sizing follow the actual window immediately, including dragging, maximize, and restore. Animate discrete structural changes such as Sidebar collapse and grid reflow, not a delayed layout chasing the window. This does not animate the operating system's window frame.
-- User-invoked interface changes transition; real-time data does not. Playback time, loading progress, first-arriving images, and background list refreshes update directly. Do not stagger poster arrivals or replay entrances on each network response.
-- Seek and volume dragging remain direct. The volume slider remains permanently visible rather than acquiring an expansion animation.
-- Transitions are interruptible and retarget from the currently displayed state, never queued. Actions take effect without waiting for animation; hit targets track visible geometry throughout movement.
-- Reduced motion presents the final state immediately. Existing skeleton waiting behavior and its static reduced-motion fallback remain unchanged. First display and restoration from Background Residency do not replay old transitions, and invisible UI keeps no animation frame loop.
-- Window close and Quit Application do not wait for exit animations. Their lifecycle is governed by [ADR 0043](adr/0043-desktop-background-residency.md).
-- Native integration uses `jellypilot_ui::widgets::motion::scope`, `transition`/`resize`, and `reveal`/`collapse`. Transition keys represent user-intended state changes, not data arrivals. Animated layout geometry is shared by drawing, hit-testing, widget operations, and nested overlays.
-- Popover callers keep supplying their actual panel content through dismissal. Replacing it with an empty or filling placeholder before the exit finishes changes the geometry of the still-visible surface.
+`ButtonVariant` in `crates/jellypilot-ui/src/widgets/button.rs` defines eight variants. All variants cast no shadow and use `control` fill, `text.muted` content, and no border when disabled.
 
-Human acceptance: review both themes and UI languages; rapidly reverse page, Sidebar, and overview transitions; resize across Sidebar/grid thresholds, maximize, and restore; exercise menus, Settings, account surfaces, and player controls during transitions; check direct seek/volume response, stable click targets, immediate background refreshes, and reduced-motion behavior. Confirm no stale entrance animations on first display or tray restoration. Headless regressions and native startup smoke pass, but do not establish visual acceptance.
+| Variant | Rest fill and content | Hover fill and content | Pressed fill and content | Border | Radius | Use |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Primary` | `action`, `onAction` | `actionHover`, `onAction` | `actionPressed`, `onAction` | None | `xl` (12 px) | Single primary action per section or state |
+| `Secondary` | `secondaryContainer`, `onSecondaryContainer` | Unchanged | Unchanged | None | `xl` (12 px) | Active state of a switch group or Sidebar destination only (never for actions) |
+| `Tonal` | `surfaceContainerHigh`, `onControl` | `controlHover`, `onControlHover` | `surfaceContainer`, `onControl` | 1 px `borderSubtle` | `xl` (12 px) | Quiet action button |
+| `TonalActive` | `controlHover`, `onControlHover` | Unchanged | Unchanged | 1 px `borderSubtle` | `xl` (12 px) | Selected or on state paired with `Tonal` |
+| `Text` | Transparent, `text.body` | `control`, `text.heading` | Transparent, `text.body` | None | `xl` (12 px) | Navigation rows and switch-group inactive items (never for standalone actions) |
+| `Icon` | `surfaceContainerHigh`, `onControl` | `controlHover`, `onControlHover` | `surfaceContainer`, `onControl` | 1 px `borderSubtle` | `xl` (12 px) | Standard framed icon actions |
+| `Pill` | `surfaceContainerHigh`, `onControl` | `controlHover`, `onControlHover` | `surfaceContainer`, `onControl` | 1 px `borderSubtle` | `lg` (8 px) | Filter, sort, and Season pills at rest |
+| `PillActive` | `primaryContainer`, `secondary` | Unchanged | Unchanged | None | `lg` (8 px) | Active filter or selected Season pill |
 
-## Out of Scope
+Simple icon and label controls use `control_button` (`crates/jellypilot-ui/src/widgets/control_button.rs`) so whole-control hover, press, disabled, and keyboard focus states drive both icon and label colors together. Composite Sidebar and account rows use `control_button_content`.
 
-- UI sounds or haptics.
-- Raw URL playback controls.
-- Fake artwork or fake playback state.
+The control size ladder defines visual proportions:
 
-## 2026-09-08 Paper Design Sync (Media Streamer file)
+| Tier | Visual dimensions | Radius | Typography | Use |
+| --- | --- | --- | --- | --- |
+| M button | 36 px height, 16 px horizontal padding, 8 px gap, 15 px icon | `xl` (12 px) | 14 px | Primary and Tonal action buttons |
+| S button | 32 px height, 7 px vertical and 12 px horizontal padding | `lg` (8 px) | 12 px | Compact in-row buttons and inline saves |
+| Icon button | 36 x 36 px frame, 16 px icon | `xl` (12 px) | None | Standard icon actions |
+| Pill | 32 px height, 8 px vertical and 12 px horizontal padding, 7 px gap | `lg` (8 px) | 12 px | Filter, sort, and Season triggers |
+| Toggle | 40 x 22 px track, 18 px knob | `full` | None | Boolean preferences |
+| Status tag | 24 px height, 10 px horizontal padding, 6 px dot | `full` | 12 px semibold | Connection and remote-control status |
 
-**Design reference accepted in the Paper file; implementation acceptance pending.** The Paper file ("Media Streamer") is the visual reference for the home, library browse, detail pages, player bar, control-only window, account popover, and settings window. Where this section differs from older text above, this section wins for new work; `tokens.rs` remains authoritative for token values.
+### Minimum hit targets
 
-### Surfaces and Edges
+Interactive desktop controls enforce a minimum 40 logical px hit height. Compact icon buttons enforce at least a 40 x 40 logical px hit target. This applies to Sidebar tools, copy icons, close icons, Settings rows and selectors, subtitle ordering arrows, Detail triggers, sliders, and footer transport controls. `ControlButton::min_height` negotiates a true minimum height so wrapped labels grow vertically without clipping.
 
-- **Image outline**: all artwork (posters, episode thumbnails, avatars, cast photos) carries the `imageOutline` token's 1px pure-white 10% outline. Never a tinted near-white — tinted outlines pick up the surface beneath and read as dirt. Full-bleed hero backdrops and transparent title logos are exempt.
-- **Quiet control edge**: secondary/tonal controls filled `surfaceContainerHigh` gain a 1px neutral structural edge (`border-subtle`, white 8%) so they hold their shape over imagery and canvas. Primary buttons stay borderless — the fill is the boundary. One primary action per section stands.
-- **Sidebar background** uses a Paper-only `sidebar-bg` (#0F1016) between `surfaceContainerLowest` and `surfaceContainerLow`; add a semantic token when implemented. `border-subtle` (white 8%) stays a Paper-only semantic until the code has an equivalent translucent neutral.
+Four scoped exceptions keep their explicit sizes:
 
-### Player Bar
+- Dense Sidebar search inset controls occupy 30 px slots inside the 36 px search frame.
+- Primary playback buttons keep larger 44 px or 48 px sizes.
+- Inline prose links keep text sizing.
+- Read-only minimal progress rails are non-interactive.
 
-- **Docked presentation, reaffirmed 2026-09-21:** the footer Player Bar already docks to the bottom of the main content area at full content width, with zero outer margin, zero outer radius and a top hairline. The Accepted Paper Home Composition below superseded this section's older floating-card target. Retain native commands and responsive reflow; reference alignment follows the [desktop synchronization specification](desktop-design-sync-spec.md#docked-footer). Embedded video chrome and Control-Only remain separate compositions.
-- Three zones: now-playing (poster 2:3, never square-cropped; title + remaining time; favorite) | transport + integrated progress | icon-only cluster (queue, audio, subtitles, volume, fullscreen). The later native Home contract retains Stop and backend-specific Show video; reference controls do not remove those actions. Labels live in tooltips.
-- Progress: the older target was a 6px track with native-blurred sampling, flanking times, buffering and a hover knob/time bubble. Current Library and Detail contracts already use scoped 4px card tracks. The [2026-09-21 synchronization specification](desktop-design-sync-spec.md#reference-derived-presentation-details) defines the implemented 4px resting / 6px hovered footer track and 40px interaction region; it preserves seeking and real media information.
-- Intro/outro media segments on the track: 9% white wash plus a 2px tick at each skip boundary. No amber fills, no always-visible skip buttons; the skip affordance appears only while the playhead is inside a segment.
-- Queue/audio/subtitle popovers: radius `xl`, `surfaceContainer` fill, 1px `border-subtle`, no header titles, selected row = `primaryContainer` + `secondary` check, max-height with scroll fade + thin scrollbar. Volume slider is permanent (no expand animation).
+### Focus rings
 
-### Control-Only Window
+Keyboard focus rings and focus-triggered tooltips appear only during keyboard interaction (`FocusVisibility` via `focus_scope`). Primary pointer or touch presses clear button focus even when an overlay consumes the event. Pointer dismissal never leaves hidden button focus behind.
 
-Control-Only prefers a fixed 480×760 logical-pixel window with native decorations, not a new playback backend. External MPV uses the existing poster/controller view with return-to-Full and Settings actions; Embedded uses the shared video controls below. Full mode restores its previous size with a preferred 1024×640 minimum. On open/restore and App Mode changes, both sizes and minimums are capped to 80% of the current monitor's logical dimensions; Control-Only keeps equal minimum/maximum bounds at the fitted size, while Full remains freely resizable. Main windows are initially hidden and positioned with a 10% monitor-edge inset, then fitted before admission/show. This reserves room for native decorations and desktop controls; it is not an OS work-area query. When monitor information or positioning is unavailable, the native compositor remains authoritative. TV still enters native fullscreen, and fixed native regression probes keep their explicit geometry. Close retains Background Residency and the embedded-pause handshake, not a new quit action. Do not add an iced-drawn titlebar or alter native minimize/maximize/fullscreen behavior as part of player styling.
+When keyboard focus is visible on a `ControlButton`, it draws a 2 px border using `onAction` (white) for `Primary` controls and `primary` (`#6366f1`) for all other variants. Text inputs retain native editing focus and caret behavior with a 1 px `primary` border while focused and a 1 px `error` border while invalid.
 
-### Embedded Player Synchronization
+### Toggle switches
 
-Accepted native targets: the [Paper complete player](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/1-0/A4P-1) and [Paper minimal player](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/1-0/CUA-0). **Implemented and code-level validated; human visual acceptance pending.** [ADR 0045](adr/0045-desktop-series-intro-skipper-preferences.md) records the desktop policy changes confirmed 2026-09-19. Paper remains unchanged. Player chrome changes apply to shared embedded-video presentation in normal, fullscreen, and Control-Only playback, not the home/footer Player Bar or External MPV controller presentation. Global and series Intro Skipper preferences are desktop playback policy, not a new App Mode; the Android client contract is unchanged.
+Boolean preferences use `widgets::switch::switch` (`crates/jellypilot-ui/src/widgets/switch.rs`) rather than text toggle buttons:
 
-- Cinema chrome stays dark in either app theme. Complete presentation uses a 160px top scrim and 340px bottom scrim, with controls floating directly on the bottom gradient rather than inside a filled card. The 36px horizontal inset becomes 12px on narrow surfaces. Scoped transparency, neutral translucent edges, timeline glow, and the compact green play-method pill live in `widgets/embedded_player.rs`; they do not change global palette, font, shadow, or opacity rules.
-- **Compact player controls:** retain Back in the upper-left corner; Information is reached through More, not a second top-corner button. The lower row keeps metadata at left, previous/play-pause/next centered at 40/44/40px with 16px gaps, and Subtitles, Volume, More and Fullscreen at right: four 40px targets with 8px gaps. Volume opens the existing independent 84px slider and mute action on demand; it is not permanently expanded. Metadata and controls reflow before the tools overflow. Do not add always-visible text beside these icon actions.
-- **2026-09-21 responsive alignment:** use the [six-width PlayBar reference](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/4-0/735-0) for control arrangement while retaining the current card-free scrim treatment. Keep identity, centered transport, and right-side tools on one row through 768px. Hide the 85×48 thumbnail at ≤900px and truncate both metadata lines independently. Below the single-row fit threshold, reflow without shrinking or clipping controls; below 600px retain 12px outer insets.
-- More is a viewport-constrained 300px cinema popover, with 10px padding, 16px outer radius, `surfaceContainer` fill and a scoped black 45% shadow at y=16px, blur=40px. Its 44px rows contain Audio, Viewing Queue, A/B Repeat and Information; real selected-audio, queue-count and repeat-state values appear at right. Keep unknown/loading/failed values explicit. Eligible episodes add a separated 48px Automatic/Manual row with a 34×20 switch and 16px knob. The preference never returns inline at wider widths. Movies retain More but have no series preference row. Open menus hold chrome/cursor visible and block picture shortcuts, not their own controls. Esc and outside presses dismiss without activating the picture. Playback replacement, leaving the player and competing menus/modals retire the popup. Closing Volume cancels only its staged gesture, preserving independent seeks and volume commands already sent to MPV.
-- The complete timeline uses a 4px rail, genuine buffered ranges, indigo gradient progress, and a persistent 14px outlined knob. Show elapsed time and remaining / total time, real chapter markers and names, and real intro/credit ranges. Chapters are time points; Intro Skipper ranges are intervals, never inferred from ordinary chapter names. The shared timeline owns input and the viewport-clamped overlay; its render-only track retains cinema decoration. Hover shows time and real labels, preferring Trickplay images and otherwise independently decoding the current authenticated seekable source under the [Seek Preview contract](playback-features-spec.md#seek-preview). Nonseekable streams retain time hints. Missing data produces no invented markers, labels, ranges, or buffer values. Preserve drag previews, release-to-seek, focused keyboard adjustment and busy-input guards; do not migrate the volume slider.
-- Episode metadata opens a 320px queue with real 56×32 thumbnails, a highlighted current episode, and a scrollable list capped at 186px. Image demand belongs only to the visible queue viewport; closing or covering the queue retires its image demand. Overflow fades follow measured scroll geometry. Preserve manual scroll state across same-list media changes and temporary Settings coverage; discard stale geometry when the list changes or the popup actually closes.
-- Information is a native, right-aligned popover capped at 380px and constrained to the window, using a 16px radius, `#191A21CC` fill and a neutral 1px edge, without an additional cast shadow. The single rounded boundary replaces the former heavy offset shadow, which could be cut into a hard rectangle by the overlay clip. Its filename/title header, actual Direct Play / Direct Stream badge, and Close action precede File, Display, Video, and Audio groups. There is **no pin or fixed-panel feature**, regardless of the Paper icon. Once opened from More, Information remains visible and updated while the transport may auto-hide; close it explicitly, with Esc, or by pressing outside the panel. The whole panel scrolls in short windows so Close remains reachable.
-- Populate Information from real MPV properties. Unavailable values remain explicit, never fabricated zeros. Derive the display filename from the raw playback path, separating URL components before decoding so credentials, query parameters, and fragments cannot appear in the filename. GPU timing is the sum of MPV GPU passes (last / average / per-pass peak), **not** total JellyPilot frame time or a whole-frame peak. Source color/HDR metadata is not a claim about display HDR output.
-- Full statistics are sampled only while Information is open; buffer-only sampling is limited to visible controls. Closing, hiding, or replacing playback cancels retired observation demand and rejects late replies. Information and the existing MPV stats shortcut are independent entry points; retain the shortcut's MPV OSD behavior.
-- Complete and minimal presentation are automatic visibility states, not selectable layouts or App Modes. Leaving a control region hides that region immediately; leaving the player also enters minimal presentation. Retain independent reveal zones: the bottom region reveals bottom controls, the top corners reveal top controls, and continued central pointer movement renews only the cursor. Stationary complete controls retain the 3-second idle timeout. Dragging, keyboard focus within controls, and active menu interaction prevent control hiding; releasing that hold outside the control regions enters minimal immediately. Tab/Shift+Tab reveals controls before focus traversal, while ordinary playback shortcuts keep their independent feedback instead of expanding complete chrome. Focus inside Information alone does not hold the transport open. All chrome visibility changes are instantaneous, with no entrance/exit transition or outgoing visible-but-inert controls.
-- Minimal presentation uses the reference's shallow 80px bottom scrim and a read-only, full-width 4px bottom progress line with available real chapter and intro/credit markers; seeking uses the complete timeline after reveal. During playback, the minimal scrim and progress line hide after 3 seconds without central pointer movement extending that timeout. While paused, retain the minimal line and central 72px pause indicator; the indicator appears and disappears immediately, with no animation, and uses a circular contour without continuous corner smoothing. Resuming with complete controls hidden starts a fresh 3-second minimal timeout. Pause never forces complete controls to remain visible. Do **not** apply the Paper paused example's extra 60% opacity to the progress line. The extra paused-state example and its explanatory captions on the Paper artboard are design annotations, not additional runtime content.
-- The player skip toggle selects Automatic when on and Manual when off. Changing it for an episode persists a Series Intro Skipper Preference within the active Profile Scope, without changing the global default. Store only values different from the global setting: selecting the global value clears that series' override; changing the global setting also clears every override that now matches it. There is no separate reset action. The global Intro Skipper Setting becomes Automatic / Manual, with legacy Off migrated to Manual and existing Automatic / Manual preserved. Keep this capability episode-only: movies and content without an identified series do not expose the toggle, and this change does not add movie intro/credit fetching or per-movie preferences. Retain existing provider capability boundaries and do not invent missing ranges.
-- In Manual mode, a real intro/credit range offers its skip action throughout the current stay in the range, rather than for only three seconds, unless dismissed or used. Leaving and re-entering the range makes the manual action available again; dismissal does not suppress the range for the rest of the Playback Session. The prompt remains independently available even after the minimal timeline hides and does not force complete controls to stay visible. Automatic mode remains silent with at most one attempt per range per Playback Session, including failed attempts. Credit Skip seeks to the range end rather than directly selecting the next episode.
-- Preserve captured-input handling, adjacent playback, track selection, truthful statistics, queue image ownership, and existing playback safety boundaries. Do not restyle External MPV or the footer bar to match this embedded-only reference.
+- Track dimensions are 40 x 22 px (`full` radius, borderless) centered inside a 40 px minimum height hit target.
+- The circular knob is 18 px with a 2 px inset.
+- On state uses `primary` track and `onPrimary` knob.
+- Off state uses `surfaceContainerHighest` track (`controlHover` on hover) with `onPrimary` knob in dark mode and `onControl` knob in light mode.
+- Disabled state uses `control` track and `text.muted` knob.
+- Knob travel and color changes animate over 150 ms under the active motion policy.
 
-Human acceptance (pending): check normal, fullscreen, and Control-Only embedded playback in both app themes and languages; wide/narrow layout and long titles/timestamps; independent top/bottom reveal, immediate region/window exit, and instantaneous visibility changes with matching hit targets; playing minimal presentation disappearing after 3 seconds despite continued picture motion; paused minimal presentation without extra progress opacity or central-indicator animation; resume restarting the minimal timeout; a read-only minimal line and complete seek hover/drag/release; real chapters and intro/credit intervals, including missing data; independent Information visibility, every dismissal path, and the separate MPV stats shortcut; queue thumbnails/current-row reveal, scrolling, short-season replacement, and Settings cover/uncover without losing manual scroll position. Exercise a manual prompt beyond the minimal timeout, dismiss it, leave and re-enter its range, and verify that it never forces complete controls open. Confirm unchanged external-controller and footer-bar presentation. Code-level acceptance covers old Off-to-Manual migration, profile-scoped series persistence across restarts, normalization after either series or global changes, once-only automatic attempts including failure, manual re-entry, and stale observation rejection. Initial delivery passed focused regressions and clippy, `bun run check`, workspace Rust tests, and the isolated headless native smoke gate. Visibility refinements passed focused iced tests/clippy and Rust format checking; the earlier timer/subscription change also passed isolated native startup smoke. Regressions cover immediate exit, minimal expiry, pause/resume, stale wakes, and leaving during a control hold. A real headless MPV smoke also verified production chapter reads and the persistent-prompt duration boundary. Agents did not perform visual acceptance, capture desktop screenshots, or inject desktop input.
+### Text inputs, status tags, and overlays
 
-### Danmaku Rendering Module
+Standard form and overlay components use these styles:
 
-This delivery provides the rendering module and an opt-in native verification scene only. The normal player has no danmaku entry or data source yet. External MPV is excluded; no MPV adapter, online provider, file import, subtitle-stream modification, or synthetic data is added to normal playback.
+- Filled text inputs (`FieldVariant::Filled`, `widgets/field.rs`) use opaque `surfaceContainerHigh` fill, radius `xl` (12 px), 1 px `borderSubtle` idle edge, and 12 px text (monospace for paths and parameters). Focus switches to `controlHover` fill and a 1 px `primary` border. Invalid input draws a 1 px `error` border. Disabled input draws `control` fill, `text.muted` text, and no border.
+- Status tags (`widgets::badge::status_tag`) are 24 px tall with 10 px horizontal padding, radius `full`, and no border. Each tag centers a 6 px dot beside a 12 px semibold label over `tertiaryContainer`, `warningContainer`, `surfaceContainerHigh`, or `errorContainer`. `badge_variant` (radius `md`) remains only for large non-tag panels such as Quick Connect code containers.
+- Default popovers (`overlay/popover.rs`) use opaque `surfaceContainerHigh`, radius `lg` (8 px), a 1 px `outlineVariant` edge, and `raised_high` shadow. Specialized popovers select `PopoverAppearance` variants (`Account`, `EmbeddedPlayer`, `EmbeddedQueue`, `PlaybackInformation`, `PlaybackMenu`, and `TrackList` with 16 px radius). Open popovers suppress hover and focus tooltips belonging to their trigger while keeping tooltips inside the popover active.
+- Tooltips (`overlay/tooltip.rs`) use opaque `surfaceContainerHighest`, radius `md` (6 px), no border, `raised` shadow, a 200 ms delay, 300 px max width, and word-or-glyph wrapping.
+- Toasts use `Floating` styling with opaque severity container fills, a neutral 1 px `outlineVariant` edge, radius `lg`, and `raised_high` shadow. While a Playback Session is active (including pause and pending start or stop commands), Desktop and TV hide active global warning and error toasts immediately. Notifications raised during playback are discarded without replay on exit, while diagnostics still record them.
 
-- `jellypilot_core::danmaku` owns validated immutable tracks, the confirmed playback clock, and shared lane scheduling for right-to-left, top-fixed, and bottom-fixed comments. Colliding or excess comments are dropped rather than queued for a late barrage. Seek reconstruction may reflow lane choices at its lookback boundary.
-- `jellypilot_ui::widgets::danmaku` draws cached native shaped paragraphs, not ASS or MPV OSD. It clips to the viewport and passes input through. Scrolling uses renderer redraws; pause, buffering, seeking, stale observations, disabled/empty/exhausted tracks, and fully clipped overlays do not keep a frame loop.
-- The clock interpolates confirmed samples for at most 500 ms. A future playback adapter must supply fresh observations and reject retired-generation responses itself; `media_id` is an identity tag, not asynchronous-response authorization.
-- Renderer defaults are 24px text, 75% opacity, 50% coverage, 48 simultaneous comments (hard cap 128), 10-second scrolling and 5-second fixed lifetimes. Text keeps its supplied RGB color above a 1px eight-direction cinema-dark outline and a soft downward shadow. The shadow uses the dark `raised` color and 2px vertical offset with a compact five-sample kernel, not the surface-shadow blur radius. Shadow, outline and foreground reuse the same shaped paragraph, share viewport clipping and follow comment opacity; zero opacity leaves no residual effects. Callers reserve top/bottom subtitle space explicitly; the module does not infer subtitle bounds.
-- `Style::outline_enabled` and `Style::shadow_enabled` independently enable the effects; both default to `true`. Disabling an effect skips its draw passes without reshaping glyphs or changing lane geometry. These are renderer settings, not persisted player preferences.
+### Scrollbars
 
-Run the isolated scene with `cargo xtask iced danmaku`. It labels its synthetic clock and comments, offers pause/buffering, seek, speed, typography, coverage, opacity, offset, dense-burst and track-replacement controls, and reports clicks that pass through the overlay. Independent 描边 and 阴影 switches apply immediately, including while paused. It opens no media session or network source.
+Scrollbars (`widgets/scrollable.rs`) obey these geometry and interaction rules:
 
-The nonvisual startup gate is `env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo xtask iced danmaku --smoke`. It cycles all four outline/shadow combinations through the scene's real toggle handlers across frames, then restores both effects. Passing it proves native scene startup and toggle/frame progress, not rendering performance or appearance.
+- Minimum thumb length on both axes is 32 px, capped to available track length.
+- Track and drag hit width is 14 px. Visible thumb width is 10 px inside a 2 px transparent border.
+- Track fill uses `surfaceContainerLowest` at 40% alpha. The thumb uses `outlineVariant` at rest and `outline` when hovered or dragged, tracked independently for horizontal and vertical rails.
+- Dragging preserves the initial grab point along the thumb and maps cleanly to both ends of scrollable content. Tracks too short for thumb travel preserve the current offset.
 
-Human acceptance remains pending: inspect mixed CJK/Latin/RTL and long text, diagonal outline coverage, the downward shadow on light/dark backgrounds, colored foreground legibility, scrolling/fixed lane separation, subtitle-safe insets, resizing, the dense segment, pause/buffering/resume, backward seeks, track replacement and click-through. Real-video, SDR/HDR contrast and integration with actual player controls require separate acceptance once the playback adapter is connected.
+## Motion and native blur
 
-### Content Patterns
+### Desktop motion
 
-- **Long overviews**: clamp to 2 lines with an end-fade and a 展开/收起 toggle, shown only when the text actually overflows (measured, not character-counted). Expansion/collapse follows the [desktop motion contract](#2026-09-15-desktop-motion-contract), replacing the former no-animation decision.
-- **Library browse**: grid/list segmented toggle; grid posters carry watch-progress bars; long titles single-line ellipsis; infinite scroll shows a loading indicator. List view lanes: index, 40×60 poster, title + episode count, year, rating (amber, tabular-nums), watch progress, favorite — fixed-width slots keep the lanes aligned.
-- **Empty/loading/focus**: empty states are centered icon + message + one primary recovery action; loading uses flat breathing skeleton blocks; keyboard focus is a 2px `primary` outer ring.
-- **Detail pages** share one skeleton (full-bleed hero with two-layer scrim — bottom fade to canvas plus a left darkening lane for the logo/legibility — action row, info columns, cast carousel, similar posters). 接下来观看 exists only on the series page, never on the single-episode page. Episode rows show watched check + 重看, in-progress bar + 继续, or plain 播放.
+Desktop transitions across both App Modes use `jellypilot_ui::widgets::motion` (`scope`, `transition`, `resize`, `reveal`, and `collapse`) with one shared easing curve: `TOKENS.easings.standard` = `cubic-bezier(0.24, 1, 0.4, 1)`. `Easing::sample` inverts the x axis against elapsed time rather than sampling by curve parameter.
 
-### Settings and Account Popover
+Timing hierarchy follows change scope:
 
-- Settings uses the scoped [2026-09-13 Settings synchronization](#2026-09-13-settings-synchronization) below: a floating panel over the existing dimmed blurred backdrop, with 208px section navigation and `primaryContainer` / `secondary` selection colors.
-- Boolean settings use real switches (40×22 track, 18px knob) — never 开启/关闭 text buttons. Destructive actions (`退出登录`) render in `error` and sit right; recovery actions sit left.
-- The Account Popover shows the current identity once in its header; only alternative accounts appear in the switch list. The sidebar's 40×40 avatar target exposes complete username and provider/server information through a wrapping hover/focus hint, suppressed while the menu is open. There is no permanent identity subline or switch chevron in the footer; never substitute a raw device ID for human-readable server identity.
+| Duration token | Value | Scope |
+| --- | --- | --- |
+| `durations.ms150` | 150 ms | Button hover, button press, and toggle switches |
+| `durations.ms200` | 200 ms | Settings modal, account overlays, and menus |
+| `durations.ms300` | 300 ms | Page navigation, Sidebar expand and collapse, grid-column reflow, App Mode changes, long-overview disclosure, theme color transitions, and manual Hero changes |
 
-### 2026-09-13 Settings Synchronization
+Motion obeys five behavioral invariants:
 
-Accepted native target: all eight sections in the [Paper Settings reference](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/1-0/2ZF-0), with the [shared switch reference](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/4-0/3ZR-0). Paper remains unchanged; human visual acceptance is pending.
+- Continuous window resizing, maximize, restore, playback timecodes, loading progress, first-arriving artwork, background list refreshes, and direct seek or volume dragging update immediately without animation.
+- Transitions are interruptible and retarget from the currently displayed state without queuing. Actions execute immediately, and hit targets follow visible geometry during movement.
+- Popover callers continue supplying real panel content during exit animations so geometry does not collapse prematurely.
+- Embedded player chrome (complete, minimal, and hidden states) and its central pause chip switch instantaneously with zero animation so drawing and hit targets change together.
+- Under reduced motion, transitions jump directly to final states and skeletons stay static on `surfaceContainerLow`. First paint, restoration from Background Residency, hidden UI, window close, and Quit Application never run stale or blocking animations.
 
-- Settings always uses the normal floating layout in both App Modes and at every window size, targeting 1080×700 and constrained to the available window with 24px outer margins. Its scoped 16px radius and `surface` content background do not retarget other dialogs. Retain the semantic high shadow, neutral 1px edge, live backdrop blur, and existing dismissal/focus behavior.
-- The full-height 208px navigation uses `surfaceVariant`, 12px vertical / 10px horizontal padding, and 6px row gaps. Selected rows use `primaryContainer` with `secondary` content. Remove the large Settings header and redundant section titles. The pinned navigation footer contains a 40×40 Close icon with a localized hover/focus hint that includes Esc, rather than a separate decorative keycap. There is no global auto-save guidance; section navigation scrolls independently in short windows so Close remains reachable.
-- Content uses 20px vertical / 24px horizontal padding with 20px group separation. Settings groups are flat on the panel surface, not nested Canvas cards. Field/save pairs, subtitle-priority rows, shortcuts, appearance segments, diagnostics, and account management follow their corresponding reference hierarchy.
-- There is no compact header, section picker, full-window Settings, or alternate account arrangement. The 208px left navigation remains beside content that fills the remaining width. The right pane scrolls vertically only: never give it a fixed desktop width or move trailing controls outside the viewport behind horizontal scrolling. Control-Only retains Now Playing inert beneath the same dialog and exposed backdrop.
-- Every existing setting remains available, including settings absent from Paper. Preserve field Save/Enter handling, immediate selections, validation, persistence failures, backend restart requirements, account safeguards, and shortcut capture. Never claim all changes auto-save. Keep real connection and remote-control states instead of reference sample data.
-- Start minimized belongs to Interface beside App Mode, retaining its existing tray-availability and persistence rules. Subtitle priority up/down/remove controls have independent 40×40 hit regions around their existing 14px icons; the first up and last down actions remain disabled. On narrow settings panes the action group wraps without compressing its targets.
-- Interface Rendering Backend uses the existing select/popover pattern in Interface (TV: Appearance), separately showing the saved next-start preference and observed current backend. Explain the full restart requirement and Vulkan-only Embedded MPV restriction inline; incompatible choices remain visibly disabled. Keep software recovery available through the command line when the UI cannot start.
-- Settings navigation, segmented/select/filter controls, menu rows, subtitle addition, shortcut capture, export, license expansion and Save use a 40px minimum target height. Text may grow the target; do not force a fixed height that clips it. The global Intro Skipper selector is labeled Default skip mode and explains that matching series choices follow the default, retaining ADR 0045's Automatic/Manual normalization.
-- Boolean preferences use the shared 40×22 switch with an 18px knob and 2px inset, not On/Off buttons. On uses `primary` / `onPrimary`; off uses `surfaceContainerHighest`, with `onPrimary` in dark mode and the readable `onControl` adaptation in light mode. Preserve disabled styling, keyboard focus, and a 40px-high hit target.
-- Keep both themes and all UI languages through existing tokens and localization. Settings-only Catalog styles must not restyle the Sidebar Account Popover, add-account dialog, or confirmation dialogs; the explicitly app-wide switch migration also covers the sign-out confirmation's delete-Watchlist preference.
+### Native blur treatments
 
-Human acceptance: check all eight sections in both themes; wide, short, and 480px Control-Only windows; unchanged left-navigation/right-content organization during resizing; visible rightmost controls without horizontal scrolling; reachable navigation and Close during scrolling; localized long labels; visible switch positions/focus; field Save/Enter and error feedback; subtitle ordering; shortcut capture/Esc; account switching and sign-out confirmation; diagnostic menus/export; backdrop dismissal in both App Modes and nested-dialog dismissal priority.
+JellyPilot permits blur only in four explicit, token-governed cases rather than as a general translucent UI style:
 
-## 2026-09-09 Paper Controls Sync (组件库 02 按钮与控件)
+| Treatment | Token or parameters | Scope and fallback |
+| --- | --- | --- |
+| Modal backdrop blur | `TOKENS.modal.backdrop_blur_sigma` = `40.0` logical px | Settings, add-account, confirmation, and saved-filter naming modals blur the live lower scene before dimming (`surface` at 60% alpha) while dialogs and toasts stay sharp. Account-over-Settings shares one scene marker. Opening or closing Settings keeps background page ancestry and scroll position stable. Primary click or touch on the dimmed backdrop dismisses only the topmost dialog. |
+| Sticky navigation blur | `TOKENS.navigation_blur`: sigma `20.0` logical px, bottom falloff `88.0` px (capped to measured header height), `0.92` canvas tint alpha fading to zero at bottom edge | Library and Search headers and Detail Back navigation (`widgets/sticky_navigation.rs`). Placed inside `Scrollable` so native scrollbars paint after blur and stay sharp. Navigation bounds capture pointer hits. Software rendering uses opaque canvas without blur. |
+| Hero progressive blur | `TOKENS.artwork_blur.hero`: vertical sigma gradient `0.0` to `12.0` logical px across the lower `55%` of the frame, capped at `240.0` logical px | Ready Desktop Home Hero and Detail Hero backdrops (`widgets/artwork_blur.rs`), drawn after the image and before scrims and copy. Preserves bottom corner radii and smoothing. Scrolling clips without restarting the gradient, and offscreen bands emit no marker. Software rendering keeps the sharp image and scrim. Never applied to Continue Watching cards, portrait posters, the Hero Selection Rail, or embedded video. |
+| Hero image and card progress blur | 10.0 logical px native image blur | Home Hero non-primary glass buttons (`button::hero_glass`) sample the selected Hero backdrop at its `Contain` frame (never Title Logos) under borderless tint (10% rest, 24% hover, 18% pressed, white ink dark, `onSurface` ink light). Poster card 4 px progress strips (`ArtworkProgress`) sample the poster with 10 px blur inside the full-frame mask (`POSTER_PROGRESS_TRACK` white 18%, `primary` fill). 16:9 strips use 0 px blur and `LANDSCAPE_PROGRESS_TRACK` (white 24%). Home cards use 6 px height through the same full-frame mask. |
 
-**Controls implementation delivered; human visual acceptance pending.** Scope: the controls artboard only — buttons, icon buttons, filter/season pills, toggle, status tags, inputs, and interaction states. Transition animations are explicitly excluded from this delivery; the season-selector popover remains deferred. Where this section differs from older text above, this section wins for new work; `tokens.rs` remains authoritative for token values. The pill active treatment was synced back into the Paper file in both themes.
+The wgpu backend uses isolated downsampled Gaussian targets capped at 1024 px per active rendition axis. The software backend uses a premultiplied three-box approximation capped at 2048 px. Matching sources and blur parameters share cached convolutions, so position, opacity, mask, tint, or progress-only updates skip recomputation.
 
-### Terminology
+## Shell and screen visual contracts
 
-- Paper's "SECONDARY · 次按钮" is the quiet action button and maps to the code's **Tonal** variant. The code's `Secondary` variant keeps its existing meaning — the switch-group active chip — and is not the Paper secondary button.
+### Sidebar and Account Popover
 
-### Size Ladder (统一规范 · 尺寸阶梯)
+The Sidebar renders only in authenticated Full mode over `sidebarBg`. At 1280 px window width and above it measures 220 px including the 1 px right hairline. Expanded padding is 16 px vertical and 12 px horizontal with 8 px section gaps and 195 px content width. Below 1280 px it collapses to a 72 px icon-only rail with full-name tooltips.
 
-| Tier | Geometry | Radius | Font | Use |
-|---|---|---|---|---|
-| M button | H36, PX16, gap 8, icon 15px | `xl` (12) | 14px/600 (Tonal 500) | Primary and Tonal action buttons |
-| S button | H32, PY7, PX12 | `lg` (8) | 12px | Compact in-row buttons (episode-card 播放, inline save) |
-| Icon button | 36×36, icon 16px | `xl` (12) | — | Icon-only actions; carousel arrows stay an 18px link-style exception |
-| Pill | H32, PY8, PX12, gap 7 | `lg` (8) | 12px | Filter/sort pills and the Season Pill |
-| Toggle | 40×22 track, 18px knob | `full` | — | Boolean settings |
-| Status Tag | H24, PX10, 6px dot | `full` | 12px/600 | Connection/remote-control status |
+| Region | Geometry and visual rules |
+| --- | --- |
+| Search field (`SearchField`) | 36 px minimum height, 12 px radius (`SIDEBAR_CONTROL_RADIUS`), 3 px padding, 9 px inset action radius (`SIDEBAR_INSET_RADIUS`), 30 px inset slots for leading magnifier and trailing shortcut keycap (`⌘K` on macOS, `Ctrl K` elsewhere) or clear button. Rest uses `surfaceContainerHigh` fill and 1 px `borderSubtle` border. Focused input swaps frame to `controlHover` fill and 1 px `primary` border while the inner `text_input` stays transparent and borderless. Compact rail opens a 288 px search popover. |
+| Personal navigation | Home, Personal Lists, and Saved Filters rows at 38 px minimum height and 12 px radius. Selected row uses `secondaryContainer` fill and `onSecondaryContainer` content. |
+| Library heading | Label on the left and actual library count right-aligned on the opposite edge (never an inline dot separator). |
+| Library rows | 38 px minimum height (including loading skeletons in both widths), 8 px radius, typed collection icons, and independent vertical scrolling. |
+| Footer row | Transparent 40 px single row with 16 px bottom clearance, no card fill, border, shadow, or dividers. Holds a 40 x 40 px avatar trigger (4 px padding around a 32 px radius-8 avatar, no permanent text or chevron), a 4 px gap, and equal-width icon-only **Settings**, **Refresh**, and **Control mode** buttons (16 px icons, 8 px radius, minimum 40 px width, 8 px group horizontal padding, 4 px gaps). Compact rail stacks tools vertically. Refresh failure adds a 40 px retry row 8 px below. |
+| Identity hint | Appears on avatar hover or keyboard focus, start-aligned 8 px above the avatar and clamped or flipped within the window. 195 px wide, 8 px padding, 2 px gap, 8 px radius, 1 px `outlineVariant` edge, `surfaceContainer` dark and `surface` light fill. Displays 14 px (20 px line height) semibold username and 12 px (16 px line height) provider and server wrapped without ellipsis. Suppressed while Account Popover is open. |
+| Account Popover | Targets 340 px width (clamped to window width), 16 px outer radius, 10 px padding, concentric 6 px inset rows, opaque `surface` fill in light mode and `surfaceContainer` in dark mode, 1 px `outlineVariant` edge, and `raised_high` shadow. Anchors 8 px above the actual avatar hitbox. Hugs content for short lists and caps alternative-profile list scrolling at 192 px. Shows current identity once in header with connection status tag, unframed single-line address with 40 x 40 px copy button, alternative saved accounts with fixed-size rounded-square monograms, and quiet transparent 40 px minimum height **Add account**, **Manage accounts**, and connected-only **Disconnect** rows. |
 
-### Buttons and States
+### Settings modal
 
-- **2026-09-21 implemented; human visual acceptance pending:** desktop filled primary actions use shared tokens/Catalogs for the Paper action palette: `#4F46E5` default, `#5B55E7` hover, `#4338CA` pressed in both themes. Keep brand/progress primary, switch tracks, selected-state colors and other roles independent; see [shared action-palette synchronization](desktop-design-sync-spec.md#shared-filled-action-palette).
-- The filled-action roles are `action`, `actionHover`, `actionPressed`, and `onAction`; `primary` continues to own brand/progress/switch treatment.
-- Disabled: `control` fill with `text.muted` content, non-interactive — supersedes the legacy 50% alpha scaling, for buttons and fields alike.
-- Pressed has a distinct fill (Primary → `actionPressed`; Tonal → `surfaceContainer`; glass → white/18%). Custom ControlButton styles also supply the actual icon and label colors.
-- State transitions remain instantaneous. The Paper 175ms easing treatment is explicitly excluded from this implementation.
+The Settings Modal uses one floating two-column layout across every window size and both App Modes (`widgets/settings.rs` and `view/settings.rs`). Target size is 1080 x 700 logical px (`SETTINGS_MODAL_WIDTH` and `SETTINGS_MODAL_HEIGHT`), clamped to window dimensions minus 48 px (24 px margin on each side).
 
-### Tonal (Paper Secondary Button)
+- Outer shell uses scoped 16 px radius (`SETTINGS_MODAL_RADIUS`), `surface` content background, 1 px `borderSubtle` edge, `raised_high` shadow, and live 40 px backdrop blur.
+- Left navigation is 208 px wide on `surfaceVariant` with 12 px vertical padding, 10 px horizontal padding, 6 px row gaps, and 40 px minimum row height. Selected rows use `primaryContainer` fill and `secondary` content. The pane scrolls independently so the pinned 40 x 40 px bottom Close button (with tooltip including Esc) stays reachable.
+- Right content pane uses 20 px vertical and 24 px horizontal padding, 20 px group spacing, flat settings groups directly on `surface`, and vertical scrolling only. Control-Only keeps Now Playing inert behind the same floating dialog.
+- Segmented tracks use `surfaceContainerHigh`, radius 8 px, 2 px padding, and radius 6 px options. Subtitle priority up, down, and remove buttons each have independent 40 x 40 px hit targets that wrap cleanly on narrow panes.
 
-- Global retarget: `surfaceContainerHigh` fill with a 1px `border-subtle` structural edge and `onControl` content at weight 500; hover uses `controlHover` fill with `onControlHover` content; pressed uses `surfaceContainer`. This applies to every Tonal action button (browse toolbar, settings, detail action rows); the Sidebar menu-action exception stays as scoped. Light mode uses the Paper light counterparts (`surface-container-high` fill, `light-outline-variant` edge) until a translucent light `border-subtle` equivalent is accepted.
+### Video Home Hero
 
-### Icon Buttons
+Video Home places a fixed 440 logical px foreground Hero over an uncropped, full-width Backdrop (`view/home.rs`):
 
-- Icon controls use radius `xl`; the reference geometry is 36×36 with a 16px icon, with existing scoped sizes retained where specified. Canvas controls use the neutral Tonal treatment. Hero glass applies over imagery only: white/10% fill and native blur(10), with no decorative border in any interaction state; hover white/24%, pressed white/18%. Its labels/icons are white and blur masks match the glass controls' radii. Functional keyboard focus remains separately visible. Primary actions stay solid and do not request a glass mask. Missing artwork uses ordinary opaque styles.
-
-### Pills
-
-- **Filter Pill**: default `surfaceContainerHigh` fill + 1px `borderSubtle` edge, 12px text. `PillActive` uses `primaryContainer` fill with `secondary` content; browse filters and season buttons now use the `Pill`/`PillActive` pair. Other switch groups retain their existing active treatments.
-- **Season Pill**: same pill spec plus a trailing chevron. Detail pages now use one selected-season trigger and a bounded native popover; see [Accepted Paper Detail Composition](#accepted-paper-detail-composition).
-
-### Toggle
+- The Backdrop scales to full content width preserving its source aspect ratio, extends naturally behind following rows, and scrolls with Home content. A vertical bottom gradient blends the Backdrop into the active theme canvas.
+- Lower-left foreground group displays the Title Logo or a text-headline fallback, episode identity, duration, and actions. The Title Logo uses an 88 px reference height with visual-area normalization and a baked alpha drop shadow. Actions include primary **Play** or **Resume**, **Details**, **Favorites**, and **Watchlist**.
+- Non-primary Hero controls use borderless `hero_glass` over the 10 px blurred Backdrop (falling back to opaque tonal styles when artwork is absent). The primary button stays solid `action` fill.
+- Lower-right Hero Selection Rail displays compact image-only 96 x 54 px cards with `imageOutline` and separate selected and keyboard-focus indicators. Hover and focus hints expose full title, episode, and source role.
+- Home shelves use 272 x 153 px 16:9 cards (6 px progress bar) and 175 x 262 px portrait posters.
 
-- Implemented: 40×22 borderless track, 18px knob, off track `surfaceContainerHighest`, and disabled `control` track with muted knob. The 40px hit target remains.
+### Library Browser, Personal Lists, and Saved Filters
 
-### Status Tag
+Library Browser (`view/browse.rs`) and Personal Lists (`view/personal_lists.rs`) share card chrome and spacing rules:
 
-- Account and settings status displays use the shared `status_tag` constructor: vertically centered dot and label in H24, with Error mapping for failures. The legacy badge surface remains only for non-tag uses such as Quick Connect's large code/progress panels; it is not a second status-tag implementation.
+- Library uses 36 px horizontal insets, 28 px top spacing, and a 36 px (40 px line height) heading. Its two-row sticky toolbar keeps 40 px minimum targets. Row one groups viewing-state controls and the independent Favorites filter. Row two puts the result count on the left and sort plus Grid or List controls on the right.
+- Library Grid lays out six 175 x 262 px posters at 1148 px inner width. Column gaps are 20 px, copy height is 74 px, and row gaps are 24 px. Sparse grid height derives from exact row pitch and cell height without trailing row-gap overhang.
+- Library List uses a 35 px header and 81 px rows, switching to 132 px stacked rows below 860 px content width. Rows align 40 x 60 px thumbnails (8 px corners), index, title, year, amber tabular rating, a 220 px resume lane, and favorite actions. The wide resume lane pairs resolved episode identity and remaining time with an inline play or resume control.
+- `PosterCard` (`widgets/poster_card.rs`) hugs `poster_height + copy_height` with 12 px (`xl`) artwork corners, 1 px `imageOutline`, and no card-zone hover lift or border. Library Grid and Personal Lists layer hover and keyboard-focus actions over card artwork. Play uses a 48 px circular filled button (`library::card_play`, zero corner smoothing, centered 18 px play or replay glyph), and corner collection controls use 40 px targets. Each control owns its tooltip and stops event bubbling into card Detail navigation.
+- Rating badges stay dark-scrim in both themes: dark `background` at 65% alpha, 8 px corners, dark `text.secondary` digits, and dark `onWarningContainer` star glyph.
+- Personal Lists uses 40 px top and 36 px horizontal insets, a 36 px (40 px line height) page title, and 20 px (28 px line height) section headings. Sections keep 28 px separation, 14 px heading-to-content spacing, and a separate 16 px bottom gutter below horizontal shelves for the floating scrollbar. Watchlist and Watch History use four 272 x 153 px 16:9 cards with 74 px copy. Favorites uses six 175 x 262 px posters.
+- Saved Filters (`view/saved_browse.rs`) uses 36 px wide (16 px compact) horizontal insets and 40 px minimum targets. Its `Floating` naming modal caps at `min(520 px, viewport width - 32 px)` by `min(560 px, viewport height - 64 px)`. Fixed header **Close** and footer **Cancel** and **Save** controls stay outside the scrolling form body.
 
-### Inputs
+### Detail pages
 
-- Accepted target: `surfaceContainerHigh` fill, radius `xl`, 1px `border-subtle` idle border, 12px text, mono stack for path/parameter values, and inline save buttons at S tier (`lg` radius). The sidebar search frame already uses radius `xl` and the Ctrl-K keycap exists.
-- **Deliberate deviation from Paper**: field focus keeps the existing 1px `primary` inset border for any modality; the Paper 2px outer focus ring is not adopted for fields, and the outline-width encoding (1px functional field focus/error, 2px keyboard focus rings) is unchanged. The Paper file's focused-search drawing retains the 2px ring — the design file is not authoritative for this detail.
-
-### Delivery and Verification
-
-- Palette roles: `action`, `actionHover`, `actionPressed`, `onAction`, `borderSubtle`, `imageOutline`, and `sidebarBg`. Light `borderSubtle` preserves the code palette's `outlineVariant` value (`#e7ecf3`), rather than silently recoloring the existing role to Paper's different value.
-- `sidebarBg` applies only to the full/compact shell Sidebar. Other `Block` consumers retain `surfaceContainerLowest`. `imageOutline` is available as a token; applying artwork outlines belongs to the separate artwork/card scope.
-- Scoped Sidebar menu actions remain borderless at rest; their Catalog radii survive unless a caller explicitly uses `.radius(...)`.
-- Post-review verification: `bun run check` and `bun run task rust test iced` passed. Workspace Rust tests passed before the review fixes; the final fixes were rechecked in the affected iced group. No application visual acceptance is claimed.
-
-## Accepted Paper Home Composition
-
-The [Home specification](home-hero-design-spec.md#accepted-paper-home-synchronization) supersedes the older Home/player/Sidebar geometry above. Human visual acceptance remains separate from code-level verification.
-
-- Hero foreground: fixed 440 logical pixels, lower-left identity/actions and lower-right compact selection rail. The original-aspect, full-width Backdrop is independently sized and scrolls with Home; Logo remains preferred over text.
-- Keep real Home sections and independent direct resume. Continue Watching may require vertical scrolling; selection never explicitly scrolls the page vertically.
-- Hero Favorite/Watchlist target the movie or episode's parent series. The player-bar Favorite independently targets Now Playing's movie/series. Unknown target/status disables mutation with an explanatory hint.
-- Sidebar: expanded 220 including the right divider, compact 72; expanded padding 16 vertically/12 horizontally, gaps 8, and 38px navigation/library targets. Its transparent 40px footer row contains the 40×40 avatar and centered Settings, Refresh and Control mode icons. The tool group follows a 4px gap, uses 8px horizontal padding and 4px gaps, and divides remaining width into targets of at least 40px. Tab order follows these four targets; the compact rail retains vertical tools. Full identity wraps in a separate 195px-wide hover/focus hint, never a permanent label. Account Popover targets 340px width, constrained by the window, with radius 16 and padding 10; it anchors 8px above the actual avatar even when refresh failure/retry adds a row below. Long menu addresses retain truncation and full-value hints. Native window decorations and Control-Only behavior are unchanged.
-- Player bar remains docked, with metadata/Favorite, transport/seek, and queue/audio/subtitle/volume/fullscreen controls. Preserve direct Stop; reflow at narrow widths rather than discarding controls.
-- Fullscreen operates the current playback backend. External MPV receives its fullscreen command. Embedded playback uses the scoped composition below, preserving the concealed browser's widget state when fullscreen is entered from browsing.
-- Opening or reopening a playback queue scrolls the current episode into view, centered where the list bounds permit. This uses the rendered row bounds, including wrapped titles, and also runs when an open queue finishes loading. Ordinary redraws preserve manual scrolling.
-- Dark and light themes resolve separately through semantic tokens/Catalogs. Hero glass controls stay borderless, including disabled states; keyboard focus remains distinct.
+Movie, series, and episode details (`view/detail.rs`) share one layout skeleton:
 
-## Accepted Paper Library and Personal Lists
+- The full-bleed hero is 520 logical px tall with centered `Cover` artwork and two theme-resolved canvas scrims. The vertical bottom fade uses alpha 0.30 at top, 0.28 at 45%, 0.72 at 78%, and 1.0 at bottom. The horizontal left darkening lane fades from alpha 0.55 at left to 0.0 at 55% width.
+- **Back** sits at 18 px top and left inside the sticky navigation backdrop using borderless `button::detail_back` (canvas tint 40% rest, 50% hover, 60% pressed, 20% disabled).
+- Title Logo uses a 96 px reference height near lower-left and falls back to the text headline when absent.
+- Below-hero content sits on `Canvas` with 28 px top spacing and 36 px horizontal insets (18 px below 600 px width). Metadata uses 14 px (18 px line height) text. Overview uses 16 px (24 px line height) text clamped to 2 measured lines with an end fade and overflow-only toggle. Action buttons use M-tier dimensions, 10 px spacing, and 40 px minimum hit targets.
+- Media Specifications sit between metadata and overview on movies and episodes. Static resolution and dynamic range text precede clickable **Audio** and **Subtitles** chips that open 16 px radius `TrackList` popovers.
+- Season selection uses one 32 px Season Pill (40 px minimum hit height) and a bounded popover. Episode rows are flat with 300 x 169 px artwork (4 px full-frame progress mask) and 20 px lane gaps. Copy uses 16 px titles, 12 px metadata, and 12 px (20 px line height) two-line overviews. Rows stack below 720 px content width.
+- Cast cells are 96 px wide with 72 px circular portraits, 24 px spacing, and wrapped 12 px names and roles. Missing portraits show only the centered Outline `Icon::User2` glyph.
+- Similar posters are 150 x 225 px with 18 px spacing. Complete Media Information aligns to the same content insets with consistent label and value columns wide and stacked rows narrow.
 
-References: [Library Grid TK-0](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/1-0/TK-0),
-[Library List 23D-0](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/1-0/23D-0),
-and [Personal Lists 7XI-0](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/1-0/7XI-0).
-These measurements supersede the older generic browse geometry. Human visual acceptance remains pending.
-
-- Library uses 36px desktop side insets and 28px top spacing, with a 36px/40px heading, 40px minimum filter targets, real result count and keyboard-operable Grid/List segments. The first toolbar row groups viewing state and independent Favorites; the second places count left and sort/presentation controls right.
-- At 1148px inner width, Grid shows six approximately 175×262 posters, 20px column gaps, 74px title/metadata areas and 24px row gaps. Sparse paging, loading placeholders and image visibility use the same measured cell geometry.
-- List uses a 35px header and 81px rows with 40×60 artwork, 8px thumbnail corners, and aligned index/title/year/rating/resume/favorite lanes. The wide resume lane is 220px and pairs the resolved episode identity/remaining time with an inline play/resume action. Narrow rows reflow metadata without losing actions.
-- Grid and List retain the same query, sorting and filters, but keep independent in-memory scroll positions through navigation. Confirmed collection changes update visible flags immediately and refresh server-side membership/order without accepting pre-write deliveries.
-- Favorite, watched-state, and local Watchlist writes share one pending slot per item across Detail, Library, Personal Lists, Hero, and Now Playing. All same-item write controls disable together; other items remain independently actionable. Flags and local membership change only after confirmation, never optimistically. Server success must return the requested item and flag; Watchlist storage remains independent of server Favorites.
-- Pending writes survive navigation and App Mode changes. Accepted flags update live projections and saved Detail pages; pending reads are superseded before they can restore older flags. Detail failures stay inline only while the originating view is current, otherwise use the existing error Toast. Detail also shows the existing Updating indicator during a pending Watchlist write.
-- Personal Lists shows Watchlist, Favorites, then Watch History. Its header has 40px top/36px side spacing; the title uses 36px/40px, sections use 20px/28px, section separation is 28px and title-to-content spacing is 14px. Counts belong to each section. Watchlist/History use four approximately 272×153 landscape cards plus 74px copy areas; Favorites uses six posters. Narrow overviews scroll shelves horizontally; View all pages reflow.
-- Library and Personal Lists expose independent 48px circular play and 40px collection actions on artwork hover/keyboard focus. The play action uses a true circular contour without continuous corner smoothing. The play/replay glyph is 18px and centered on both axes within its 48px target, independently of poster size. Outside controls, cards open Detail. Each control owns its tooltip; episode identity and time remain separate from flexible titles.
-- Series playback/progress describes only the real native Next Up target. Loading, no target, failed lookup with retry, unavailable media and no resume progress remain distinct; no first-episode fallback is synthesized.
-- Successful Favorites, Watchlist and local History removals provide independent Undo notices in the content area above the docked footer. At most three are visible, fewer in short windows. Each receives eight seconds of actual presentation, paused by its own hover/focus/pending Undo; overflow waits FIFO. Failed Undo retains retry, ordinary navigation keeps receipts, and committed scope changes or exit retire them.
-- History hiding persists locally per Profile Scope. A strictly newer comparable server last-played observation or successful new local Playback Session restores visibility. Display visible History counts only when known, and retain server cursors for pagination. See [the desktop specification](desktop-design-sync-spec.md) and ADR 0046.
-- Footer seeking uses a 4px resting rail, 6px hover/drag rail and 40px hit area; the bar remains docked and retains native controls and narrow-window reflow.
-- Footer transport, mute and volume controls also retain independent hit regions at least 40px high without enlarging their existing glyphs. These shared controls remain available in the external Control-Only composition.
-- Embedded and responsive seeking/volume use 40px input regions around their existing rails. Player action buttons and detail hero, season-selection, episode-play and track controls use at least 40px targets; keep the larger 44px main transport and existing content text-link presentation. Read-only minimal progress lines retain their visual size and do not become seek targets.
-- Personal Lists shelves reserve a separate 16px bottom gutter below the full card copy area for the floating horizontal scrollbar; card dimensions do not include this gutter.
-- Artwork has a 1px `imageOutline`. New card progress strips are 4px: poster strips use a white-18% frosted track, landscape strips white-24%, with `primary` progress. Home retains its existing 6px treatment through the same native full-frame masking primitive.
-- Rating badges stay artwork-local in both themes: dark-background 65% scrim, 8px corners, light secondary digits and dark-palette `onWarningContainer` stars. Keyboard focus remains separate from pointer hover.
-- Counts, ratings, progress and landscape images come from real data. Jellyfin series episode totals use its episode-only recursive count; unknown Emby totals are omitted rather than relabeling descendants or issuing per-card count requests. Watchlist remains a local viewing plan, not Continue Watching.
-- Watch History merges server-played and resumable movie/episode records, newest first. It is a latest-item list, not a per-play event log. Timestamps show local calendar dates, with an honest Played fallback when absent; no sample counts or relative-time labels are fabricated. See [Personal Lists contract](sidebar-design-spec.md#3-personal-lists) for paging semantics.
+### Docked footer Player Bar and Control-Only
 
-### Saved Filters
+The footer Player Bar docks flush to the bottom of the Full-mode content area with zero outer margin, zero outer radius, and the 1 px top hairline (`view/player.rs`):
 
-The [saved-filter contract](saved-browse-filters-spec.md) adds an independent
-personal-navigation destination for device-local named queries. Records show
-their name, library snapshot and complete conditions, with Apply, Rename and
-Delete. The Browse save action retains the current query. Use existing surface,
-field and button Catalogs, wrapping text, bounded scrolling and at least 40px
-Desktop targets; TV uses its existing scaled 64px controls and text entry.
+- The left zone shows the 2:3 poster, title, remaining time, and Favorite action. The center zone holds transport controls (including direct **Stop**) and the integrated seek rail. The right zone holds icon tools for queue, audio, subtitles, permanent volume slider, fullscreen, and backend-specific **Show video**.
+- Seeking uses a 4 px resting rail and 6 px hovered or dragged rail inside a 40 px hit region. Intro and credit segments paint a 9% white wash with 2 px boundary ticks. Footer transport, mute, and volume controls each enforce at least 40 px hit heights. Narrow widths reflow without dropping controls.
+- Queue, audio, and subtitle popovers use radius `xl` (12 px), `surfaceContainer` fill, a 1 px edge, and a 280 px max height with scrollbar. Selected rows use `primaryContainer` fill and a `secondary` checkmark. Opening a queue scrolls the current episode near center when bounds allow.
+- External MPV Control-Only renders full-window Now Playing with a 200 x 300 px poster and independent truncating title and caption. It keeps icon-only queue, audio, and subtitle triggers with tooltips, a permanent volume slider, return-to-Full, and Settings entry.
 
-Applying a definition retains every condition across Detail and presentation
-changes. Expose those conditions with individual removal and clear actions;
-mark later query edits Modified without silently overwriting the saved record.
-Loading, network failure and a confirmed missing library are separate states.
-Input and focus use stable record identity, and saving or renaming failures
-retain the entered name. Saved Filters does not merge with Personal Lists,
-Favorites, Watchlist or server playlists.
+### Embedded player chrome
 
-## 2026-09-09 Embedded Player
+Embedded playback (`widgets/embedded_player.rs`, `view/player.rs`, and `view/player_info.rs`) always uses dark Charcoal cinema chrome in normal, fullscreen, and Control-Only video regardless of the app theme. It uses a compact card-free scrim layout with no filled control card, no upward queue chevron, and no progressive live-video blur.
 
-**Implemented; human visual acceptance pending.** References: [Desktop - 播放器 Player](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/1-0/5QE-0) and [responsive player frames](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/4-0/735-0), not the neighboring Apple Blur variant. Scope is embedded playback only; the browser's docked playback bar and external Control-Only screen retain their existing treatment.
+- Complete chrome uses a 160 px top scrim and a 340 px bottom scrim (`TOKENS.player_chrome.backdrop_height`) with controls floating directly on the bottom scrim. Outer horizontal inset is 36 px (12 px below 600 px width).
+- Top-left holds a framed **Back** control. **Information** opens from **More** rather than a second top-corner button.
+- Left metadata shows an 85 x 48 px thumbnail (hidden at or below 900 px width) and truncating title and caption. Activating episode metadata opens the 320 px season queue popover (186 px max list height, 56 x 32 px thumbnails, and scroll-edge fades).
+- Center transport is 156 px wide with 16 px gaps. Previous and next use 40 px targets with 22 px glyphs. Play or pause uses a 44 px target, 18 px glyph, 16 px radius, and 80% `action` fill.
+- Right tools span 184 px with four 40 px controls and 8 px gaps: **Subtitles**, **Volume**, **More**, and **Fullscreen** (`ArrowsMaximize` and `ArrowsMinimize`). One row holds through 768 px width, and narrower viewports reflow without shrinking targets.
+- **Volume** opens its 84 px white 4 px rail (40 px hit height, 4 px radius hover knob) and mute toggle on demand. The 18 px volume glyph follows four states: muted or 0%, 1% to 33%, 34% to 66%, and above 66%.
+- **More** opens a viewport-clamped 300 px popover with 10 px padding, 16 px radius, `surfaceContainer` fill, and a black 45% shadow (y 16 px, blur 40 px). Its 44 px rows expose **Audio**, **Viewing queue**, **A-B repeat**, **Information**, and **Picture-in-picture** (when available). Eligible episodes add a separated 48 px Automatic or Manual Intro Skipper row with a 34 x 20 px switch (16 px knob, 2 px inset).
+- **Information** opens a right-aligned viewport-clamped popover capped at 380 px with 16 px radius, `#191a21` at 80% alpha fill, a 1 px `borderSubtle` edge, and no cast shadow. Its green play-method badge (`#10b981`, 18 px height, 6 px dot, 10 px bold text) and **Close** button sit above scrollable File, Display, Video, and Audio groups. There is no pin action, and **Information** stays open independently while transport auto-hides.
+- The complete timeline uses a 4 px rail inside a 40 px hit region. It paints a white 22% rail, white 35% buffered ranges and intro or credit washes, and `#6366f1` to `#818cf8` gradient progress. Chapter and skip ticks are 2 x 10 px at white 70%, and the hover tick is 2 x 12 px. The persistent 14 px outlined knob uses a 7 px radius and 2.5 px border.
+- Seek Preview renders a 256 x 179 px card with 12 px outer radius, opaque `#191a21` fill, and a black 45% shadow (y 8 px, blur 24 px). Inside 8 px padding sits a 240 x 135 px aspect-preserving image slot with 8 px image corners (an explicit non-concentric exception). An 8 px gap separates the image from a 20 px line of bold 14 px monospace timestamp and real label. The card bottom sits 22 px above the 4 px rail center (2 px above the 40 px hit region). Vertical position stays fixed across pointer Y movement and image aspect changes.
+- Minimal chrome uses an 80 px bottom scrim (black 30% to transparent) and a read-only full-width 4 px bottom progress line with chapter and intro or credit markers. It omits the knob and never applies extra paused dimming. During playback, minimal chrome hides after 3 seconds. While paused, it stays visible alongside a centered 72 px circular pause chip. That chip uses black 60% fill, a 1 px white 15% border, zero corner smoothing, and a black 35% shadow (y 8 px, blur 32 px). All chrome visibility changes are instantaneous.
 
-- **2026-10-05 global notification revision:** Desktop and TV suppress all global warning/error toasts while the Playback Session is active, including pause and pending start/stop commands. Entering playback hides an existing toast immediately; notifications raised during playback are discarded rather than replayed after exit. Diagnostic recording remains available. New notifications outside playback retain their normal presentation. Player controls and user-requested dialogs follow their own interaction contracts.
-- Windowed and fullscreen playback share uncropped, aspect-preserving video and the same controls. The standalone player omits the Sidebar and duplicate docked bar. Back stops successfully before restoring the source page and leaving fullscreen.
-- Floating chrome uses scoped `jellypilot-ui::widgets::embedded_player` Catalog styles, independently of the browser theme. Wide composition uses 36px outer insets, 24px horizontal/20px vertical card padding, and `x2l` radius. The 14px timeline row, 16px gap and 48px controls row produce a 118px card. At ≤900 logical pixels the thumbnail is hidden and the card is 114px tall; the single controls row and centered transport remain through the 768px reference. Only smaller widths reflow controls; below 600px, outer insets reduce to 12px.
-- The left identity uses real 85×48 landscape artwork, the unprefixed media title, series/episode metadata and remaining time. Metadata truncates within symmetric side slots, without displacing transport. The title/chevron queue trigger is content-sized with 6px horizontal and 4px vertical padding around its 20px line, giving a 28px-high target. The subtitle is separately aligned with the title text and is not clickable; unused side-slot width remains noninteractive. There is no duplicate queue icon on the right. Audio/subtitle menus remain anchored to their controls; Intro skip/dismiss appears above the card.
-- The upward queue chevron is shown only when an episode queue is available; movies have no queue chevron. Busy playback can temporarily disable queue activation without removing an otherwise available episode affordance.
-- Primary play/pause is 44×44 with an 18px glyph; previous/next have 40px targets and 22px glyphs. Framed Back/audio/subtitle/fullscreen controls use the reference's 36px targets, 12px radius and centered 16px glyphs. The [Right Zone reference](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/1-0/6Y8-0) retains its 251×36 extent and 8px visual gaps: audio, subtitles, volume, a 1×18 separator, and fullscreen. Volume retains the 18px glyph and 84px rail. Its 34×36 mute target incorporates the 8px whitespace on each side of the glyph without moving the glyph or rail or overlapping adjacent targets. The square-headband and sound-wave glyphs use the supplied reference geometry, leaving external-player icons unchanged.
-- The embedded fullscreen control uses Reicon `maximize` to enter fullscreen and `minimize` to leave it. Both retain the same framed 36px target and centered 16px glyph.
-- Centered control buttons apply spacing only between actual icon/label content, not between the content and its centering spacers. Glyph dimensions and pointer-target dimensions are independent.
-- Embedded volume follows the [four-state reference](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/4-0/7GC-0): crossed speaker for mute or zero volume, bare speaker through 33%, one wave through 66%, two waves above 66%. These numeric boundaries are an implementation choice; the reference does not specify them. Drag previews update the glyph immediately. All states remain 18px within the unchanged 34×36 target; rest uses white at 85%, hover/press uses white at 100%, and neither paints a background block. Keyboard focus indication remains available.
-- Timeline uses a 4px track and persistent 14px indigo knob with a 2px white border; volume uses an 84px white 4px track and reveals its small knob on hover/drag. Timestamps use monospace type. No fabricated buffering or chapter markers are shown when real data is unavailable.
-- **2026-10-05 revision:** the user removed progressive live-video blur. Full controls retain the native 340px bottom scrim without video sampling or blur. The scrim stays below all controls and follows Full visibility; Minimal, independent top controls and Floating Popovers keep their accepted behavior. See the [playback feature specification](playback-features-spec.md#embedded-player-progressive-blur).
-- Visibility follows the [current embedded-player synchronization contract](#embedded-player-synchronization): immediate control-region exit, transient minimal presentation during playback, and persistent paused indication. Hidden transport reveals near the bottom control area, including a 48px approach band derived from the responsive controls height. The cursor reappears on pointer motion and has its own three-second idle deadline, independent of either control region. Dragging and open menus hold controls and cursor visible; pause, Information, and intro prompts do not. Seek/volume feedback expires independently. Complete-timeline hover shows time and available real labels; the [Seek Preview contract](playback-features-spec.md#seek-preview) adds Trickplay-first images and independent resolved-source decoding without changing the main playback clock. Dragging previews a target and release submits one seek only for fully seekable media. Preview cancellation/retirement clears the image. Keep the 12px tooltip contour, 8px inset and concentric 4px image corners; do not add a debug panel or restyle cinema chrome.
-- Left/Right seek five seconds, Up/Down change volume five percentage points within 0–100%, and held arrows repeat. F toggles fullscreen without repeating; Esc leaves fullscreen after menu/modal priority. Space or a video click in an already active window toggles pause; no double-click action. Browsing and captured input do not trigger these player keys.
-- Click-to-activate background presses do not toggle playback; explicit play/pause controls, seek, and volume remain operable on that same first click. Focus bookkeeping belongs to the stable window view, survives player mounting, and observes captured menu input in event order. No timed input lockout is used. iced does not expose activation-origin metadata: keyboard/taskbar activation followed by a background click without intervening distinct pointer movement or a key event can also consume one click conservatively.
-- Windowed Settings is composed above the player. Search is not opened into an absent Sidebar; fullscreen does not open hidden Settings. Busy controls do not begin new slider drags, but an existing drag retains release delivery through asynchronous commands.
-- Slider drag lifetime follows actual pointer press/release, including pressing the existing knob without changing its value. Tooltip or responsive relayouts before the application processes drag-start must not cancel the gesture. Keyboard/wheel adjustments submit immediately without holding a drag open. An actual fullscreen transition cancels unfinished previews and resets the slider's private interaction state, so a later release cannot submit a cancelled target. Clicking the picture while a player menu is open dismisses the menu without toggling playback.
-- Seek/volume drafts and accumulated committed targets belong to one display-free adjustment module (`jellypilot-core::now_playing_adjustments`), owned by playback rather than embedded chrome. Repeated keys accumulate from the committed target while transport observations lag; an uncommitted drag draft stays distinct. Relative-key feedback does not replace the slider's preview. Playback Session still owns command ordering and coalescing; widgets own pointer tracking, while embedded presentation owns feedback text, timing, and hover.
+### Native picture-in-picture
 
-Human acceptance: check windowed/fullscreen video proportions, 1099/900/768/400px layouts, true transport centering, thumbnail removal at ≤900px, title-triggered queue and track menus, readable translucent chrome and scrims under both browser themes, bottom-only reveal and independent Back reveal, three-second hiding/cursor recovery, hover/drag times, held arrows, F/Esc, and Back restoring the source page after playback stops. Also switch away and click back onto the picture (no pause toggle), cold timeline (one seek on release), and explicit play/volume controls (first click works); verify normal picture clicks after selecting a menu item. Headless layout tests measure actual card/control bounds and exercise pointer events; native smoke proves startup, not appearance, OS focus-event ordering, or actual media presentation.
+Picture-in-picture (`view/pip.rs`) opens a separate video-first dark cinema window. It reuses player scrims (68 px top scrim and 96 px minimal bottom scrim) and control styles without extra blur or palette tokens:
 
-## Accepted Paper Detail Composition
-
-**Implemented; human visual acceptance pending.** References: [single episode](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/1-0/102-0), [series](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/1-0/2BU-0), and [movie](https://app.paper.design/file/01M1XG9QCM2M58ENY2ZVA2YTWA/1-0/2I6-0). This section supersedes older Detail geometry and scrim descriptions, not the Home or player compositions. The 2026-09-15 additions below are implemented alongside the base composition.
-
-- The hero is full-bleed within the content lane, 520 logical pixels high, with centered `Cover` artwork. Unlike actual playback video, decorative Detail Backdrops are deliberately cropped. Logos preserve their intrinsic aspect near the lower-left; unavailable logos fall back to the real title.
-- Two independent canvas-colored scrims provide legibility: bottom fade (top-to-bottom alpha 0.30, 0.28 at 45%, 0.72 at 78%, 1.0 at the bottom) and left darkening (0.55 at the left to transparent at 55% width). Both resolve through the active theme.
-- Back sits 18px from the top/left, with native 10px blur sampled from the same full hero frame, a scoped 40% canvas tint, and no decorative border. Its localized label, keyboard focus and disabled behavior remain sharp and independent of the blur.
-- Metadata, overview and actions live **below** the hero on Canvas. Sections start with 28px top spacing and 36px horizontal insets; content widths below 600px use 18px insets. Metadata is 14px/18px; the overview is 16px/24px. Actions use the 36px M tier with 10px inter-button spacing and wrap instead of disappearing.
-- Overview disclosure measures actual shaped text, clamps to two lines with an end fade, and exposes More/Less only on overflow. Expanding text moves subsequent content without resizing the hero. These prose-disclosure links are not primary action buttons.
-- The 2026-09-22 subtraction revision removes the duplicate genre/cast summary. Keep the complete Cast section and unique creator information there.
-- Series pages use the main playback action for the real Next Up target, with compact played/remaining progress when known; no duplicate Next Up card appears below. The season control is one 32px Season Pill and a bounded, keyboard-operable popover. Choosing the current season closes the menu without reloading; changing seasons preserves exact server IDs. Pending season loads disable selection, and leaving/reloading Detail closes the menu.
-- The episode reference contains series-level sample copy; production episode pages keep the actual episode identity and existing current-season neighbor navigation rather than presenting that sample as real data. Next Up resolution remains series-only. Movies have no episode shelf. All three types include Cast and Similar; file-level media information remains available after those core sections.
-- Episode rows are flat, with 300×169 artwork, 20px between lanes, 16px titles, 12px metadata and 12px/20px two-line overviews. Below 720px content width, rows stack without losing actions. Play, Resume and Replay retain their actual playback start semantics. Watched rows show a check; in-progress artwork carries the reference's **4px** progress rail, a Detail-specific exception to the older generic 6px target.
-- Cast cells are 96px wide with 72px round portraits, 24px spacing, wrapped 12px names/roles, and honest missing-art placeholders. Missing or failed portraits show only the centered Reicon `user2` Outline glyph inside the avatar, with no movie icon or name initial; names and roles remain below. Jellyfin and Emby supply real names, roles and tagged portrait references; no reference assets or fabricated credits are bundled. Each credit has a separate visibility slot even when multiple roles share an image, while the underlying image cache remains shared.
-- Similar cards are 150×225 posters with 18px spacing and real title/year/type metadata. Both Cast and Similar scroll horizontally, retain measured visibility admission, and show explicit empty states. Decorative outlines and placeholders preserve the requested image box; they must not inflate an unbounded scroll layout.
-- Premiere dates preserve the server's calendar date rather than shifting midnight through the desktop time zone. Missing dates, portraits and roles remain absent or use the established empty presentation.
-
-Human acceptance: compare a movie, series and episode against the references in both themes; check hero crop/logo/scrims, below-hero copy, season popover and its dismissal, one main series playback action with truthful progress, Play/Resume/Replay, long-text disclosure, real cast photos/roles, horizontal shelves, and narrow-width reflow. Headless tests exercise layout and pointer/state behavior; they do not establish visual acceptance.
-
-### 2026-09-15 Media Specifications and Parent Series Navigation
-
-**Implemented; human visual acceptance pending.** The updated single-episode and movie references above add a Media Specifications row between metadata and overview, plus a read-only track popover. These rules apply across the movie, episode and series detail family; they supersede only the affected presentation rules above. Existing Hero composition, real episode identity, section ordering and playback semantics remain unchanged.
-
-#### Scope and Source Ownership
-
-- Movies and individual episodes show Media Specifications. Series details have no series-wide specifications, do not borrow the Next Up episode's specifications, and do not add per-episode specifications to the season list.
-- Continue using the first media source returned by the server. The top summary, track popovers and bottom media information describe the same source; never combine video facts or tracks across versions.
-- When multiple sources are available, explicitly identify the summary as describing the first media version. There is no version selector, and this source is not promised to be the version eventually chosen for playback.
-- Specifications describe source media, not effective playback output or device capabilities. HEVC alone is not evidence of HDR; EAC3 alone is not evidence of Dolby Atmos. Show a specific format only when the server metadata supports it; otherwise use the available ordinary codec/channel facts.
-
-#### Specifications Row and Track Popovers
-
-- The 2026-09-22 summary contains resolution and dynamic range as unboxed static text, followed by interactive audio and subtitle controls, between item metadata and overview. Video codec and frame rate remain in Complete Media Information. Use actual server facts, never the reference's sample values.
-- Audio and subtitle summaries prefer a track explicitly marked default in the source metadata, otherwise the first track in server order. This choice does not resolve user preferences or predict the track the backend will play.
-- `+N` counts the other tracks of that type in the same source, not additional languages or tracks from other versions. Do not merge tracks sharing a language; each remains a separate entry.
-- Clicking the entire audio or subtitle chip opens its read-only track list. Preserve real language, format and default-track information. The Paper selected-row highlight and checkmark are deliberately not adopted: a default marker is metadata, not a selected playback state.
-- The popovers do not select tracks, change preferences, start playback or control an active Playback Session. They have no “disable subtitles” action; Direct Playback remains unchanged.
-- Only one track popover is open at a time. Support keyboard opening and dismissal; Esc, outside click and navigation close it. Bound long lists to the available viewport with scrolling rather than clipping inaccessible rows.
-- Omit unknown specification fields rather than inventing values. Keep known tracks with missing language metadata and label their language as unknown. Distinguish explicitly absent subtitles from unavailable subtitle metadata; unavailable data must not be presented as a confirmed zero-track count.
-- Chips wrap at narrow widths rather than disappearing or overflowing. Adapt their treatment through the existing light/dark theme tokens rather than copying hard-coded dark-only colors from Paper.
-
-#### Complete Media Information Alignment
-
-- Keep the full media-information section after the existing core sections for movies and episodes, including video, audio, subtitles, container, file size and bitrate when available. The top summary does not replace or silently remove this information.
-- Align the section heading and information body to the same content insets as overview, summary, cast and similar sections. Remove the extra inner indentation that currently shifts the information body away from that shared edge.
-- At wide widths, use consistent label and value columns across all information rows; allow long track descriptions and values to wrap. At narrow widths, stack labels above values without losing fields.
-
-#### Episode to Parent Series
-
-- Make the parent series name in the episode metadata area a discoverable, keyboard-operable text link. Keep the episode title separate; do not add a competing action-row button or make the Title Logo the navigation control.
-- Follow the episode's server-provided parent series ID, never a name-based guess. Without a usable parent ID, retain any available series name as plain text rather than offering a broken link.
-- Open the parent series detail at the top and preselect the episode's season using the real server season identity. If that season cannot be identified or is unavailable, use the series page's normal default season.
-- Do not auto-scroll to the originating episode, start playback or change Next Up. Favorites, Watchlist and watched actions on the episode still target the episode.
-- This is parent navigation, not Back: Back continues to follow browsing history, which may lead to Video Home, search or Personal Lists.
-
-#### Delivery and Acceptance
-
-The desktop implementation and shared media-info/FFI contracts are delivered; Paper references remain unchanged. Headless regressions cover provider metadata boundaries, default-first summaries, long-text layout, keyboard popover behavior, and originating-season navigation through retry and history restoration. Workspace checks/tests and the isolated native first-frame smoke gate pass; these checks do not establish visual acceptance. No new ADR is needed for these presentation and information-ownership rules.
-
-Human acceptance: compare all three detail types in both themes and at narrow widths; check truthful resolution/range summaries and complete codec/frame-rate information, default-first track summaries and `+N` counts, same-language tracks, missing/default-less metadata, confirmed no-subtitle versus unavailable data, multi-source disclosure, long read-only popovers and keyboard dismissal, complete bottom-information alignment, and absent series-wide specifications. From a non-first-season episode opened through home, search or Personal Lists, check the series-name link, top-of-series arrival with the originating season selected, missing-parent/season fallbacks, and unchanged Back, Next Up and playback behavior.
-
-
-### 2026-10-08 Sticky navigation backdrop
-
-Desktop Library/Search titles, filters and presentation controls now pin to the top of their
-own Scrollable. Detail Back navigation uses the same surface above the hero and subsequent
-sections; its previous hero-image-only sampling is replaced by the live page backdrop.
-Sidebar, TV navigation and player controls retain their existing surfaces and behavior.
-
-`TOKENS.navigation_blur` owns sigma 20 logical px, an 88 px falloff within the bottom of
-the measured navigation height, and a 92% canvas tint underneath controls. For shorter
-navigation, the falloff spans its height. Blur and tint fade vertically to zero at the
-navigation's bottom edge; content below that edge stays sharp, including the first poster
-row before scrolling. The wgpu renderer
-samples the page already drawn in scene order; navigation text, controls and independent
-popover/tooltip overlays draw afterwards. The wrapper stays inside Scrollable so native
-scrollbars draw after the blur and remain clear. Software rendering uses an opaque canvas
-surface without blur. No transition or timer is introduced, including with reduced motion.
-
-Browse retains sparse artwork-grid viewport measurement, page-specific scroll IDs, filters,
-retry banners and focus behavior. Loading placeholders do not carry result scroll IDs or
-update result viewport state. The page scroll memory restores real results and the independent
-Grid/List offsets after layout. Result identity changes reset Scrollable's drag/touch state
-before restoration, including Loading settlement, while preserving toolbar focus. Detail keeps its original hero/section heights
-and Back action. Retry banners remain outside the scrolling scene. Navigation owns pointer hits in
-its measured bounds so obscured cards cannot activate through its surface.
-
-Human acceptance: check Library and Search scrolling in light/dark themes and a narrow
-window with wrapped filters; open sort/Save Filters menus and verify focus and popup anchors
-while scrolled; on Detail scroll past the hero, use Back, and check the scrollbar remains
-sharp. Native smoke and headless tests establish startup/behavior, not visual acceptance.
-
-## 2026-10-28 UI geometry consistency
-
-This correction preserves the accepted compositions, colors and interaction contracts:
-
-- Sidebar loading and ready library rows reserve the same 38px height, including the compact rail.
-- Sparse grids derive their final extent from their own row pitch and cell height. Zero-gap List rows must expose the complete last row; Grid layouts must not leave an extra trailing row gap.
-- Detail episode progress uses the shared full-artwork mask with a 4px bottom reveal, not a separately rounded inset strip. Loading artwork/actions and Similar-card copy retain ready-state radii and dimensions. Ready Home card and selection-rail artwork carries the existing `imageOutline`.
-- Wrapped controls keep vertical separation. Login cards shrink to available width; account actions, diagnostics and long recovery messages wrap instead of displacing adjacent controls. Shared button labels, tooltips and toast messages allow glyph-level wrapping for unbroken values. Single-line ellipsis draws nothing when even the ellipsis cannot fit.
-- External MPV Control-Only keeps queue/audio/subtitle actions icon-only with tooltips and a permanent volume slider; title and caption truncate independently. Embedded transport uses the compact four-action, 184px tools group and demand-open Volume described above.
-- TV poster artwork uses a constant 2px inset and concentric 12px/10px frame/image corners at both supported scales; missing backdrops stay square. Fixed-height Settings values truncate while reserving their toggle/chevron slots. Explicit Up Next start positions display their real resume time.
-- Android Appearance groups share one content inset; multiline empty/error states, cast captions and track continuation hints follow their centered containers. Phone player bottom-chrome measurements include padding in both ordinary and reflow layouts; see the [Android presentation contract](android-client-design-spec.md#prototype-and-presentation-contract).
-
-Code-level validation: shared-workspace Rust tests, the iced test group, `bun run check`,
-`bun run task android check`, and desktop/TV Xvfb startup smoke passed. Android lint still
-reports 60 warnings across its three modules; this is not a warning-free result.
-Human acceptance remains required: check both themes/languages, narrow and short windows,
-loading-to-ready transitions, final list rows, episode progress corners, TV focused posters,
-and Android large-text player/Appearance layouts. Startup smoke does not verify appearance.
-
-## Interaction simplification
-
-Keep primary task labels and meaningful state; remove repeated labels and decoration rather than
-features. Play/Resume, Sign in/Sign out, Clear queue, Undo/Retry, watched state, sort/filter values,
-track names, and TV navigation remain explicit. Do not use an ambiguous glyph for Rename,
-Play next versus Add to queue, or A/B point operations.
-
-- Desktop secondary Close, Refresh, Copy, Favorite/Watchlist, queue reorder/remove and saved-filter
-  Delete use recognizable icons and localized pointer/keyboard-focus hints. New compact actions
-  retain at least 40×40 targets, selected/disabled feedback, stable identities and existing guards.
-  The dense Sidebar search keeps its established inset geometry.
-- Settings no longer repeats Close as text plus an Esc keycap. Error/Undo notices use quiet,
-  reachable icon dismissals; actionable failure and Undo/Retry copy remains.
-- Playback tools fit their content up to the window-height cap instead of reserving an empty tall
-  sheet. Close stays outside the scrolling body; the compact Refresh action remains available
-  under its existing admission rules. Information uses its rounded edge without a black shadow.
-- Android uses 48dp Refresh, player Settings and tablet Watchlist icons with existing localized
-  content descriptions. Player-panel Close has no second inset background. Connections exposes
-  one confirmed Sign out action per saved account, without repeating the active account at the
-  bottom. TV filters omit the idle instructional subtitle but retain pending-change status and
-  contextual remote-control hints.
-
-Validation: `bun run check` and the shared-workspace Rust tests passed. After removing obsolete
-text-width and total-panel-height assertions, the iced package group, focused Clippy and Rust
-format checks passed; behavioral reachability/scroll/focus checks remain. Android check passed
-111 app host tests, with zero lint errors and 60 warnings across the three modules. The native
-first-frame smoke exited successfully under isolated Xvfb, D-Bus and configuration directories.
-These are code-level/startup results, not visual acceptance or new native screen-reader support.
-
-Human acceptance: inspect the Information edge over bright and dark video; compare narrow/short
-desktop windows in both themes and languages; Tab through icon actions and verify their hints,
-selected states and disabled boundaries. Check Android large text/TalkBack and TV remote focus.
-No physical-device, screen-color or screenshot acceptance is claimed.
-
-## Compact embedded controls and stable preview
-
-The compact player synchronization keeps native window decorations, Control-Only geometry,
-return-to-Full, close/hide semantics, TV/Android surfaces and the footer Player Bar unchanged.
-Subtitles retain their primary/secondary editor; Audio selects real MPV tracks; Viewing Queue
-and A/B Repeat open the existing independent panels. The season queue remains reachable
-through episode metadata without a decorative chevron.
-
-Preview images occupy a stable 240×135 slot inside a 256×179 card: 8px padding, an 8px
-image/text gap and a fixed 20px line of bold 14px monospace time/real labels. Long labels
-truncate rather than changing the card height. Image aspect ratio is preserved inside the
-slot; narrow timelines shrink it proportionally. The card uses radius 12, image radius 8,
-opaque `#191A21` fill and a scoped black 45% shadow at y=8px, blur=24px. This is an explicit
-Paper contour exception, not a change to shared concentric-radius tokens.
-The card bottom sits 22px above the 4px visual rail center (24px from its bottom edge);
-the shared timeline's 40px input region therefore uses a 2px preview gap. Pointer Y and
-decoded-image aspect changes cannot move the card vertically. Actual viewport clamping
-still applies. Missing images retain truthful time/label hints, not a stale image.
-The decoder, authentication/source leases, cancellation and keyboard/drag semantics are
-unchanged; see [Seek Preview](playback-features-spec.md#seek-preview).
-
-No video blur, glass sampling or hidden inline control is restored. Historical Paper names
-such as FrostedPanel describe design layers, not an implemented blur effect.
-
-Validation: focused iced tests and Clippy passed; `bun run check` passed all gates including
-46 script tests. Workspace Rust tests passed 1711 independent cases, with one existing
-ignored lifecycle helper; the private D-Bus child is not counted twice. Isolated Xvfb/D-Bus
-native first-frame smoke exited successfully. Xvfb/portal/XRandR/DRI3 warnings remain;
-this is startup evidence, not hardware presentation or visual acceptance.
-
-Regression coverage measures actual software-renderer layout and overlay draw bounds at
-left/center/right hover positions, within-target pointer Y changes and multiple image
-aspect ratios. Real popup interactions cover 1440×900, 768×576 and 480×480 layouts, skip
-selection, mute/slider isolation, dismissal capture and cancellation of an unfinished
-volume gesture without discarding another control's state.
-
-Human acceptance remains pending: inspect both themes/languages and long metadata in normal,
-fullscreen and Control-Only video; check 22px preview clearance over bright/dark footage,
-frame changes during hover/drag and time-only fallback; exercise More, audio selection,
-both subtitle roles, Viewing Queue, A/B Repeat, automatic skip and independent Information;
-confirm native close/hide, return-to-Full and fullscreen behavior. No desktop capture/input
-automation or Windows/macOS visual acceptance was performed.
-
-## Native picture-in-picture
-
-PiP is a separate video-first window, not a compact variant of the main application shell.
-Its dark cinema surface reuses the player's existing scrims and control styles; there is
-no new blur, palette or main-window decoration change. The header truncates the real media
-title and provides Return and Close; the footer centers Play/Pause and the current time.
-These controls use 40px targets and localized labels/tooltips.
-
-The video background initiates native window dragging. Six-pixel edge zones and twelve-pixel
-corner zones initiate native resizing; control presses do not also drag the window.
-Controls hide after idle, reveal on pointer movement or keyboard interaction, and remain
-available while focused or reporting a transition failure. Hidden controls release their
-hit targets. Keyboard traversal is scoped to the window's own controls.
-
-The main player becomes a truthful “Playing in picture-in-picture” placeholder with Return
-and, in Full mode, Back to library. Its menus and playback tools are not duplicated in
-the small window. Session and close behavior are defined in the
-[playback feature contract](playback-features-spec.md#native-picture-in-picture).
-
-Headless interaction coverage exercises English and Chinese at 280×158, 480×270 and
-280×480, including control hit isolation, dragging, corners and hidden hit targets.
-Human acceptance remains required: inspect long titles and subtitles over bright/dark
-footage, keyboard focus and idle controls, native dragging/resizing, return from fullscreen,
-main-window close while playing, and repeated return/re-entry. Check niri floating placement
-and workspace behavior separately; an application topmost request is not a Wayland guarantee.
-Windows native playback and desktop appearance were not exercised by the Linux checks.
+- The header truncates the real media title next to 40 px **Return** (`ArrowsMaximize`) and **Close** controls.
+- The footer centers a 40 px **Play** or **Pause** button and a 12 px monospace playback timestamp.
+- Pressing the video background starts native window dragging. Six-pixel edge strips and 12 px corner squares start native resizing while control hits remain isolated.
+- Controls auto-hide on idle, reveal on pointer motion or keyboard focus, stay open while focused or showing a transition notice, and release hit targets when hidden. The main player displays a placeholder with **Return** and, in Full mode, **Back to library**.
+
+### Danmaku renderer
+
+The native danmaku module (`jellypilot_core::danmaku` and `jellypilot_ui::widgets::danmaku`) is a standalone overlay exercised through `cargo xtask iced danmaku`. It is not yet connected to normal playback or External MPV:
+
+- It renders cached native shaped paragraphs directly in iced, clips to viewport bounds, and passes all pointer input through. Scrolling comments request redraws. Pause, buffering, seeking, stale observations, disabled or exhausted tracks, and clipped overlays run no frame loop.
+- Clock interpolation extrapolates confirmed playback samples for at most 500 ms. Tracks cap at 100,000 comments and 4,096 bytes per comment. Colliding or excess comments drop rather than queuing a late barrage.
+- Default `Style` sets 24 px font size, 75% opacity, 50% vertical coverage, and 48 simultaneous comments (widget hard cap 128). Lifetimes default to 10 s for scrolling comments and 5 s for top-fixed or bottom-fixed comments. Top and bottom insets default to zero because callers reserve subtitle space explicitly.
+- Comments render in their supplied `0xRRGGBB` RGB color over a 1 px eight-direction cinema-dark outline (`OUTLINE_OFFSETS`). A soft downward shadow uses the dark `raised` color at 2 px vertical offset with a five-sample weighted kernel (0.5 center weight and four 0.125 cardinal weights). Shadow, outline, and foreground share one shaped paragraph and follow comment opacity (zero opacity leaves no residue). `Style::outline_enabled` and `Style::shadow_enabled` default to `true` and toggle independently without reshaping glyphs or changing lane geometry.
+
+### TV presentation summary
+
+Native TV mode shares the renderer and `jellypilot-ui` crate with scoped TV styles defined in [TV mode](specs/tv-mode.md). Focused TV controls use a light `#e8e9ed` fill, `#17181c` foreground, and `#494b54` secondary text. Focused posters grow 3% from bottom center inside fixed slots with a 2 px light edge and concentric 12 px and 10 px corners. Primary transport grows from 80 px to 84 px, controls scale on a 64 px grid, and interruptible 175 ms transitions honor reduced motion.

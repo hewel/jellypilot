@@ -1,0 +1,227 @@
+# Android client specification
+
+The Android client is an independent native Kotlin and Jetpack Compose application for phones and tablets. It shares JellyPilot's repository and Rust business SDK with desktop without depending on iced, desktop windows, or desktop playback assets. For domain terms, see the [Glossary](../../GLOSSARY.md). For shared architecture, accounts, and playback rules, see [Architecture](../architecture.md), [Browsing and accounts](browsing-and-accounts.md), and the [Playback and engine specification](playback-and-engine.md).
+
+## Module layout and toolchain
+
+The Android build contains three Gradle modules under `android/` backed by two shared Rust crates in the root Cargo workspace. The root workspace excludes desktop iced crates so Android builds never require `target/vendor/iced` or desktop MPV staging.
+
+| Module | Responsibility |
+| --- | --- |
+| `android/app` | Compose screens, navigation, ViewModels, MediaSession wiring, Coil artwork, and Android lifecycle integration. |
+| `android/core-bridge` | Kotlin SDK wrapper (`CoreBridge.kt`), generated UniFFI bindings, `libjellypilot_ffi.so`, and Keystore-backed credential storage (`KeystoreCredentialStore.kt`). |
+| `android/player-mpv` | Thin JNI bindings (`MpvJni.kt`, CMake `jellypilot_player`), `libmpv` host (`MpvPlayerHost.kt`), `SurfaceView` wrapper (`MpvSurfaceView.kt`), Media3 `SimpleBasePlayer` adapter (`MpvMedia3Player.kt`), and subtitle timing session (`SubtitleTiming.kt`). |
+| `crates/jellypilot-sdk` | Shared account, browse, collection, playback, and remote business orchestration consumed directly by desktop and through FFI by Android. |
+| `crates/jellypilot-ffi` | UniFFI conversion layer, async operations, typed errors, and object lifetime management. |
+
+### Pinned toolchain and packaging requirements
+
+Dependency versions are authoritative in `android/gradle/libs.versions.toml`, `android/app/build.gradle.kts`, `android/gradle/wrapper/gradle-wrapper.properties`, `tools/android/mpv-deps.json`, and `Cargo.lock`:
+
+| Component | Pinned value |
+| --- | --- |
+| Android `minSdk` | 26 |
+| Android `compileSdk` and `targetSdk` | 37 |
+| Android NDK | `28.2.13676358` |
+| CMake (`player-mpv`) | `3.22.1` |
+| Java and JVM target | Java 17 |
+| Gradle | `9.7.1` |
+| Android Gradle Plugin (AGP) | `9.4.0` |
+| Kotlin and Compose compiler | `2.4.0` |
+| Jetpack Compose BOM | `2026.09.00` |
+| AndroidX Media3 (`common` and `session`) | `1.11.1` |
+| Coil (`coil-compose` and `coil-network-okhttp`) | `3.6.2` |
+| UniFFI | `0.32.1` (Cargo spec `0.32.0`) |
+| JNA (`jna` AAR) | `5.19.1` |
+| Target ABI | `arm64-v8a` only |
+| Native library packaging | Uncompressed (`useLegacyPackaging = false`), 16 KB ELF load-segment alignment, 16 KB ZIP alignment, debug symbols retained |
+
+The native `libmpv` pipeline (`tools/android/mpv-deps.json`) builds the pinned `mpv` fork as a shared library with Vulkan-first `gpu-next` and GLES fallback. Lua and curl are disabled, and the Android forced-demuxer-directory patch is applied. Transitive native pins are `ffmpeg 9.0`, `libplacebo 7.387.0`, `glslang 16.6.0`, `libass 0.17.5`, `dav1d 1.5.4`, and `mbedtls 3.6.7`. Text shaping and XML pins are `freetype2 2.14.3`, `fontconfig 2.18.2`, `fribidi 1.0.16`, `harfbuzz 14.3.1`, `libunibreak 7.0`, and `libxml2 2.15.3`.
+
+## Shared SDK and Kotlin ownership
+
+Desktop and Android share one implementation of business rules in `jellypilot-sdk`. Kotlin ViewModels retain presentation state only and do not reimplement account handoff, paging admission, track precedence, or reporting cadence.
+
+| Responsibility | Owner |
+| --- | --- |
+| Login, profile transitions, provider compatibility, and authenticated server queries | `jellypilot-sdk` and domain crates |
+| `BrowseSession` paging admission, superseded HTTP cancellation, stale-result rejection, and confirmed user-data reconciliation | `jellypilot-sdk` (Android supplies viewport demand and renders bounded sparse snapshots) |
+| `item_actions` per-item admission for Favorite, Played, and Watchlist writes | `jellypilot-sdk` (server flags update only after server acceptance) |
+| Playback planning, track preference resolution, reporting cadence, Intro Skipper policy, and remote command translation | `jellypilot-sdk` and domain crates |
+| `libmpv` instance, JNI event handling, Android `Surface` attachment, and foreground eligibility | `android/player-mpv` and `android/app` |
+| Media3 `SimpleBasePlayer` and `MediaSession` system media integration | `android/player-mpv` and `android/app` |
+| Protected credential storage and app-private directories | Kotlin host adapter (Android Keystore keys and encrypted private files outside backup storage) |
+| Android theme, navigation, and gesture preferences | Kotlin platform storage (one authoritative copy per setting) |
+| Shared business preferences and local recovery rules | Rust SDK with platform-provided storage roots |
+| Image references, authentication rules, and fallback order | Rust SDK |
+| Image download, original-response disk cache, decoding, and memory cache | Android Coil module (no parallel Rust image cache and no RGBA pixels across FFI) |
+
+The FFI boundary enforces these invariants:
+
+- Operations expose structured requests, snapshots, and typed errors. `Disconnect` and `Sign Out` remain separate operations.
+- The SDK and Tokio runtime live at application process scope rather than per Compose recomposition. Closing an Android `BrowseSession` calls `shutdown()` before releasing its UniFFI handle.
+- Playback plans bind to the originating Profile Scope and operation generation. Secret-bearing media URLs stay out of ordinary UI state, logs, and persistent recovery files.
+- Platform callbacks never block the Android UI thread on Rust or network calls.
+- No video frames, raw cover rasters, or desktop viewport geometry cross FFI.
+
+## Product scope and explicit non-goals
+
+The first release implements JellyPilot's applicable media-client capabilities for Android phones and tablets:
+
+- Two-step full-screen server connection and login. Public probing preserves ports and reverse-proxy paths without sending saved credentials or altering the active profile. Restricted public info (HTTP 401 or 403) offers manual server-type selection. Supports Jellyfin Quick Connect, Jellyfin Password Login, and Emby Password Login. Passwords remain optional and memory-only and clear on address edit, flow exit, or activation. `Back` cancels in-flight requests.
+- Multi-profile management with validated Profile Switch, scoped connection checks separate from account identity, and Disconnect. Saved profiles expose one confirmed Sign Out action each with separate opt-in Watchlist deletion.
+- Four-destination phone shell (**Home**, **Personal Lists**, **Library**, and **Account**) with a Search entry, and a docked navigation rail on wide tablets.
+- Video Home (Featured Item, Continue Watching, Next Up, and latest shelves) plus retained Library and Search filters and scroll with temporary preferences. Movie, Series, and Episode Detail include preplay track selection sheets.
+- Personal Lists with device-local Watchlist, server Favorites (count stays unknown until the server answers), local Watch History hiding (never modifies Played or server resume), and 8-second batch Undo.
+- Direct Playback, per-season volume memory, Media3 system controls, audio focus and headset disconnection pause, sanitized diagnostics export, and image cache clearing.
+- Dark, light, and system themes, English and Simplified Chinese UI languages, reduced motion, Local Playback Recovery Point, and the Android Remote Controller.
+
+These items are explicit non-goals for the Android client:
+
+- Android TV and remote-focus television layouts.
+- Fold-posture Split View or Tabletop hinge behavior. Ordinary phone and tablet window-size adaptation remains required on foldables.
+- Background audio playback, picture-in-picture, and remote playback while the app is invisible or the device is locked.
+- Desktop App Modes, Control-Only Mode, system tray, close-to-tray, external MPV processes, and the desktop iced compositor.
+- Arbitrary `mpv.conf`, Lua scripts, user shaders, user-supplied player arguments, and editable playback hotkeys.
+- Provider Transcode, a second playback engine, offline media downloads, Watchlist cloud sync, Saved Filters, public SDK publication, and store release as first-release gates.
+
+## Player engine, foreground lifecycle, and Media3
+
+Android playback uses Kotlin, a thin JNI wrapper, and an application-managed `libmpv` instance. Compose hosts the video output through `AndroidView` and `SurfaceView`. `TextureView` is rejected. The engine is fixed to `libmpv` with Direct Play only. JellyPilot never switches engines or requests Provider Transcode if a sample fails.
+
+Playback starts through `NativePlayback.startMedia` inside the coordinator's serialized SDK-admitted operation. That module performs paused media loading, external subtitle source-to-track resolution, acknowledged volume and track configuration, a `beforeResume` business checkpoint, and physical resume. Startup succeeds only after resume is acknowledged. Failure or cancellation waits for confirmed stop or full disposal before releasing SDK admission.
+
+### Foreground-only unlocked playback
+
+Foreground eligibility means the application UI is visible and the device is unlocked. A visible split-screen window remains eligible without input focus. Audio focus loss and headset disconnection are honored separately.
+
+| Event | Required outcome |
+| --- | --- |
+| User starts media locally or via an eligible remote command | Resolve within active Profile Scope, open the player screen, and tag commands and observations with the session generation. |
+| User explicitly leaves the player screen | End the Playback Session, attempt the stop report, release resources, and clear that session's Local Playback Recovery Point. |
+| App becomes invisible or device locks | Acknowledge pause, retain the session while its owner survives, and keep the Local Playback Recovery Point. Do not treat this as an explicit stop. |
+| App becomes visible and unlocked again | Remain paused until an explicit eligible play action. Never auto-resume on visibility return. |
+| `Surface` detaches or recreates on rotation or resize | Wait for safe native handoff before detach and rebind without ending playback, duplicating the session, or resetting position. |
+| Playback ends naturally | End the item, clear its recovery point, and run natural-end next-episode rules only while foreground-eligible. |
+| Profile Switch succeeds | Complete old playback and remote teardown before activating the candidate and clear recovery for the ended playback. |
+| Candidate login fails or cancels before handoff | Keep the existing active profile and Playback Session unchanged. |
+| Android reclaims the process | The live session no longer exists. Never claim final stop reporting succeeded or automatically resurrect the session on reopen. |
+
+Player instance lifetime and `Surface` ownership stay separate. Composable disposal or transient `Surface` loss does not destroy `libmpv`, and retaining the instance never permits background audio or background remote starts. Remote command admission rechecks foreground eligibility at execution time. Commands arriving while ineligible are never queued for replay after returning, though stop and cleanup commands remain permitted.
+
+### Media3 `SimpleBasePlayer` and `MediaSession`
+
+`MpvMedia3Player` extends Media3 `SimpleBasePlayer` over `PlayerHost` and exposes a unique `MediaSession` per player owner for system media controls and hardware media keys.
+
+- Media3 reflects actual observed `PlayerSnapshot` facts. Buffering, desired play state, actual playing state, seek completion, natural end, errors, and tracks remain distinct rather than collapsing into one boolean.
+- Every MediaSession command translates into a `PlayerIntent` routed through the same SDK admission and foreground eligibility checks as local and remote controls.
+- Unconfirmed play and seek intents are discarded on admission loss, generation replacement, and terminal states so stale commands cannot replay later.
+- Media3 owns no independent queue or reporting loop. Exposing `MediaSession` does not adopt `MediaSessionService` or allow background playback.
+
+## Local playback recovery point
+
+A Local Playback Recovery Point is a device-local, Profile-Scope-owned record of the item reference and last observed playback position for interrupted Android playback. It persists while the process is alive so correctness does not depend on receiving a process-death callback. Persisted recovery records contain no access tokens or authenticated playback URLs.
+
+- **Restore Local Playback** is an explicit user action that resumes from the local position. If the old session no longer exists, JellyPilot validates the active profile, prepares playback again, and starts a new Playback Session.
+- **Continue Watching** and ordinary server-resume actions continue to use server progress. JellyPilot never merges local and server positions or picks the larger timestamp automatically.
+- Temporary backgrounding, device locking, and process reclamation preserve the recovery point. Explicit player exit, natural completion, and a successful Profile Switch ending that playback clear it. Sign Out clears that profile's recovery point regardless of whether the user deletes its Watchlist.
+- If authentication or item resolution fails during restore, JellyPilot reports a real error and never reuses stale credentials or stored media URLs.
+
+## Remote controller contract
+
+The Android **Remote Controller** controls one server-authorized Playback Target on the current media server. It is distinct from Android's local foreground Playback Target receiver and never redirects ordinary local **Play** actions.
+
+- Entry points are **Remote control** under **Account** and **Play on another device** on any playable movie or resolved episode Detail screen. Both open the same independent, back-navigable single-column screen (centered on tablets, with 48 dp minimum button and slider targets) showing the current server and selected target.
+- Discovery queries each provider's generated Sessions API with `ControllableByUserId` fixed to the authenticated user and excludes the local device identity. Target identity combines session ID and device ID. Selection accepts only targets from the current server-authorized response. Jellyfin `IsActive` and Emby session fields follow their native provider contracts without inventing a shared online flag.
+- Opening from Detail retains the resolved item ID and start position while the user selects a target. Selecting a target never sends `PlayNow`. The user must explicitly press **Play on this device**. A series without a resolved playable episode cannot be sent as an arbitrary first episode.
+- Sending `PlayNow` never prepares local playback, opens a local video surface, or submits local playback reports. Provider item IDs preserve their native formats (Jellyfin UUIDs and Emby numeric IDs).
+- The first version exposes text metadata and playback state without a media-image reference. Unknown pause state never invents a play or pause button, and unknown position or volume renders as an em dash. Independent capabilities (`Stop`, seek on seekable targets with valid duration, and `SetVolume` within 0 to 100) enable only when advertised by the target.
+- Sliders preview locally during drag and dispatch one serialized command on release. Accepted HTTP responses show command-sent or updating status, while authoritative playback state comes solely from refreshed snapshots.
+- The SDK binds the controller to the active Profile Scope epoch, a unique process-wide controller generation, target identity, and the target's Now Playing identity. Changing targets or Now Playing identity retires the previous generation. Buttons capture rendered generation and sliders lock identity at drag start so late releases never retarget a different item.
+- Write admission is rechecked after target refresh and before command dispatch so account handoffs or pending credential cleanup block writes.
+- Polling runs only while the controller screen is visible and the device is unlocked, with at most one refresh in flight plus a post-command refresh. Closing, backgrounding, locking, or switching profiles cancels waiting work. Missing targets or failed refreshes disable stale controls until retry succeeds.
+- First-version scope covers one selected target on the current server. It excludes pairing services, cross-server discovery, direct phone-to-PC sockets, TV key emulation, and server-independent remote services.
+
+## Phone player, gestures, brightness shader, subtitle timing, and intro skipper
+
+### Orientation, immersive bars, and phone controls
+
+Phone playback layout and system integration follow these rules:
+
+- Entering playback requests `ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE` to allow either horizontal orientation. Leaving restores the Activity's prior orientation policy. Rotation and window-size changes update Compose layout without restarting the Activity or interrupting playback. The player remains adaptive when Android ignores orientation requests in multi-window mode or on large screens.
+- Status and navigation bars hide during playback and while track-selection dialogs are open. Edge swipes reveal transient system bars, and exiting playback restores browsing bars.
+- Phone Full controls put transparent **Back** and **Settings** buttons at the top. Center transport uses borderless 56 dp seek-back 10 seconds, 72 dp play or pause, and 56 dp seek-forward 10 seconds buttons. The bottom region holds metadata, queue, audio, subtitle, elapsed and remaining time, and a 4 dp timeline rail with a 12 dp thumb. All touch targets remain at least 48 dp. The bottom block reports its complete laid-out height including bottom padding so scrims and skip or Undo prompts position accurately in reflow layouts.
+- Minimal view renders only clean video with no progress line or pause badge. Pausing reveals Full controls, which the user can dismiss while staying paused. Full controls auto-hide after 3 seconds of active playback, paused during slider drags, open panels, or accessibility focus.
+- Selection panels are 340 dp wide with 16 dp margins, a 16 dp corner radius, a fixed header with Back and Close, and scrolling 56 dp rows. Selected rows use a neutral fill and check mark, and panels use flat translucency with no video blur. **Settings** houses volume, a nested playback-speed page, session skip, picture brightness, and video information. Nested panels restore focus to their opening control on close.
+
+### Picture gestures
+
+The device-local **Player gestures** switch defaults to on and includes a scrollable help page under Picture and gestures. Gesture recognition reserves system insets and at least 24 dp at each edge. Visible controls and overlays own their hit regions, and a second pointer anywhere cancels recognition synchronously. When touch exploration is active, custom gestures disable and Full controls stay visible. Passive feedback indicators use a 130 ms opacity fade (disabled by **Reduced motion**), sit behind actionable controls, and reserve the bottom 64 dp subtitle lane.
+
+| Gesture | Behavior |
+| --- | --- |
+| Single tap | Toggles Full and Minimal control visibility without altering playback state. |
+| Left or right double tap | Seeks backward or forward 10 seconds. Repeated taps on the same side accumulate. |
+| Horizontal drag | Captures start position and intended play state, pauses the native clock and automatic marker skips, previews in a minimum 112 by 56 dp bubble, and commits one seek on release. |
+| Downward cancel during horizontal drag | Latches cancellation, freezes the seek bubble at its last position with the captured start time and cancel label, and restores the origin on release. |
+| Left-side vertical drag | Adjusts picture brightness between 20 and 100 percent. |
+| Right-side vertical drag | Adjusts player volume between 0 and 100 percent. |
+| Center press-and-hold | Temporarily sets 2x playback speed and restores the captured base rate on release, pause, interruption, or media replacement. |
+
+During horizontal drag, the seek bubble tracks the finger horizontally and locks its vertical offset at gesture lock. It sits 36 dp above the touch point when space fits, otherwise below touch, or at top center. Explicit pause, focus or background loss, and media replacement revoke a pending seek transaction's permission to resume. Token and generation checks reject stale releases.
+
+### Output picture brightness shader
+
+Picture brightness runs as an application-owned `OUTPUT` GLSL shader (`picture-dim.glsl` loaded via `glsl-shaders` and controlled via `glsl-shader-opts` parameter `picture-dim/gain`). It multiplies video RGB from 20 to 100 percent after video color management and before subtitle composition (`blend-subtitles=no`).
+
+- Brightness defaults to 100 percent and never modifies Android system or window brightness, Compose controls, or rendered subtitles.
+- Picture brightness and playback speed persist across continuous episode replacement and reset to defaults when exiting the player.
+- This shader is a relative signal multiplier and does not claim calibrated display luminance or HDR accuracy.
+
+### Subtitle timing
+
+The playback **Subtitles** panel includes a fixed **Subtitle timing** entry beneath the scrolling track list. Preplay detail track sheets do not expose timing.
+
+- Adjusts `sub-delay` from minus 10.0 seconds to plus 10.0 seconds in 0.1-second steps, with hold-to-repeat and reset. Positive values delay subtitles.
+- Displays only the offset confirmed by reading `sub-delay` back from `libmpv`. Pending writes disable controls, and failed writes retain the last confirmed value with retry.
+- Adjustment capability is determined by applying and reading back `sub-delay` on an active subtitle track rather than inspecting format names. No burned-in subtitle detector is claimed. UI states distinguish `NO_TRACKS`, `SUBTITLES_OFF`, `UNSUPPORTED`, and `AVAILABLE`.
+- Offsets persist per track ID across subtitle Off and track switches within one media load. Every new media load or explicit stop resets the offset to `0.0`.
+- Context tuples `(generation, trackId, revision)` reject stale or concurrent replies, even across track A to B to A round trips. Rotation and nested `Back` retain the confirmed offset. Timing adjustments never seek or alter play state.
+
+### Android intro skipper
+
+Android retains a three-state global Intro Skipper preference (**Automatic**, **Manual**, and **Off**) and does not import desktop's persisted per-series overrides. The in-player skip toggle changes only the current session.
+
+- Automatic skip shows a compact bottom-right **Undo** button for 8 seconds (extended for focus and accessibility) without forcing Full controls open. Activating **Undo** seeks back to the pre-skip position and switches that session to **Manual**.
+- Explicitly seeking into an intro or credit marker suppresses automatic skipping for that marker until playback leaves it.
+- Credit Skip seeks past the credit range and leaves next-episode advancement to natural EOF while foreground-eligible.
+
+## Tablet layout and predictive Back
+
+### Tablet two-pane detail
+
+Wide tablet Home uses a docked navigation rail, 24 dp content insets, a 400 dp rounded Hero, and shelves whose card widths derive from available space. Detail displays a static episode preview and an explicit **Play** button so tapping an episode updates the preview without autoplaying.
+
+Detail activates its two-pane layout only when `contentWidth - 48 dp >= 960 dp * max(fontScale, 1.0)`. Narrower windows or enlarged text fall back to a single column. Selected episode ID and all three pane scroll anchors survive layout transitions. Restored selections beyond the loaded episode page are validated against the current series and season before playback or item actions enable.
+
+### Predictive Back
+
+Detail screens support Android predictive Back gestures when returning to their retained source (Library, Search, Personal Lists, or a related Detail).
+
+- Preview and active compositions share one keyed rendering entry so saveable scroll state uses identical keys in both layers.
+- Previewing never changes routes, triggers source reloads, enables hidden source actions, or allows collection Undo timers to expire.
+- Canceling leaves the Detail screen mounted. Committing checks live navigation, player, and login state synchronously before popping only the route where the gesture began.
+- Profile changes and route replacements retire active gestures. **Reduced motion** disables the visual page transform while keeping identical cancel and commit semantics.
+
+## Output acceptance and delivery gates
+
+For metadata-confirmed Dolby Vision Profile 5 media, validated HDR-capable Android targets must deliver correct HDR output (native Dolby Vision signaling is not required). Other supported devices must deliver correct SDR tone mapping. Opening a file or reporting a decoder name is not proof of color accuracy. Unsupported combinations report explicit playback errors.
+
+| Gate | Scope | Current status |
+| --- | --- | --- |
+| Gate 1 (Risk bring-up) | Compose-to-Rust login and query error propagation plus independent `libmpv` playback, `Surface` recreation, and Profile 5 HDR and SDR evidence. | Implemented and verified in host and translated emulator instrumentation, plus an uncatalogued physical-device pass. Detailed device-recorded Profile 5 HDR and SDR evidence remains pending. |
+| Gate 2 (Shared vertical path) | Real-server account, browse, detail, playback, reporting, and resume flow shared by desktop and Android through `jellypilot-sdk`. | Implemented and verified in protocol fixtures and shared tests. Real-server physical-device acceptance remains pending. |
+| Gate 3 (Product completeness) | Full phone and tablet UI, gestures, subtitle timing, output brightness shader, Media3 `MediaSession`, Remote Controller, Local Playback Recovery Point, and predictive Back. | Implemented and verified in host, Compose, and translated emulator suites. Physical phone and tablet human visual, audio, HDR, and process-loss acceptance remains pending. |
+| Gate 4 (Controlled delivery) | Clean-room Android-only build, reproducible native pins and bindings, signed install and upgrade, release symbol and license bundling, 16 KB-page device runtime verification, and recorded device output matrix. | Open. Clean-room Android-only isolation, controlled signing, 16 KB-page hardware runtime, and human output matrix acceptance remain pending. |
+
+For Android build commands and verification checklists, see the [Building and packaging guide](../guides/building-and-packaging.md) and the [Verification and forks guide](../guides/verification-and-forks.md).
