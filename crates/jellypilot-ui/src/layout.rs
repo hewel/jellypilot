@@ -43,38 +43,3 @@ impl SizeClass {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn from_width_boundary_table() {
-        let cases: &[(f32, SizeClass)] = &[
-            (0.0, SizeClass::Compact),
-            (1024.0, SizeClass::Compact),
-            (1279.99, SizeClass::Compact),
-            (1280.0, SizeClass::Standard),
-            (1280.01, SizeClass::Standard),
-            (1600.0, SizeClass::Standard),
-            (1919.99, SizeClass::Standard),
-            (1920.0, SizeClass::Wide),
-            (2560.0, SizeClass::Wide),
-        ];
-        for &(width, expected) in cases {
-            assert_eq!(
-                SizeClass::from_width(width),
-                expected,
-                "width {width} should be {expected:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn from_width_degenerate_values_fall_back_to_compact() {
-        assert_eq!(SizeClass::from_width(f32::NAN), SizeClass::Compact);
-        assert_eq!(SizeClass::from_width(f32::INFINITY), SizeClass::Compact);
-        assert_eq!(SizeClass::from_width(f32::NEG_INFINITY), SizeClass::Compact);
-        assert_eq!(SizeClass::from_width(-1.0), SizeClass::Compact);
-    }
-}

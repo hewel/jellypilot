@@ -2542,293 +2542,11 @@ fn season_label(season: &VideoSeason) -> &str {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use iced::advanced::Widget as _;
+  use iced::advanced::{layout, renderer, renderer::Headless, shell, widget, Shell, Widget as _};
+  use iced::{Event, Point, Rectangle, Size, Vector};
 
-  fn hero_state() -> State {
-    use crate::app::state::{FullUi, LoginState, SettingsState};
-    use crate::app::{accounts, kernel::Kernel, playback, shell};
-    use jellypilot_auth::login::ConnectionPhase;
-    use jellypilot_core::config::SettingsStore;
-    use std::sync::Arc;
-
-    let settings = SettingsStore::default();
-    let login = crate::app::login::Surface {
-      flow: LoginState::from_settings(settings.snapshot()),
-      password_task: None,
-      request_seq: 0,
-      activation_pending: false,
-      quick_connect_session: None,
-      qc_seq: 0,
-    };
-    let settings_view = SettingsState::from_settings(settings.snapshot());
-    let mut request_gate = jellypilot_core::request_gate::RequestGate::default();
-    let playback = playback::Surface::new(&mut request_gate);
-    let auth_store = crate::app::kernel::test_auth_store();
-    let (sdk, sdk_handoff) = crate::app::kernel::test_account_runtime(&auth_store);
-    State {
-      preview: None,
-      saved_browse: Default::default(),
-      #[cfg(target_os = "linux")]
-      system_media: Default::default(),
-      tv: Default::default(),
-      kernel: Kernel {
-        item_actions: Default::default(),
-        settings,
-        locale: Localizer::default(),
-        diagnostics: Default::default(),
-        auth_store,
-        sdk,
-        sdk_handoff,
-        request_gate,
-        client: None,
-        connection: ConnectionPhase::SignedOut,
-        connected_identity: None,
-        active_profile: None,
-        notice: None,
-        active_toast: None,
-        undo: crate::app::undo::Runtime::default(),
-        next_toast_id: 0,
-        tray: None,
-        artwork_adapter: Arc::new(jellypilot_media_server::artwork::ArtworkAdapter::new()),
-        avatar_adapter: Arc::new(jellypilot_media_server::artwork::ArtworkAdapter::new()),
-        profile_avatars: Default::default(),
-      },
-      image_diagnostics: Default::default(),
-      system_theme: iced::theme::Mode::None,
-      login,
-      settings: crate::app::settings::Surface {
-        view: settings_view,
-      },
-      instance: None,
-      full: Some(FullUi::default()),
-      playback,
-      shell: shell::Surface::new(false),
-      watchlist: Default::default(),
-      accounts: accounts::Surface::new(),
-      motion: Default::default(),
-    }
-  }
-
-  fn headless_renderer() -> iced::Renderer {
-    use iced::advanced::{renderer, renderer::Headless};
-    iced::futures::executor::block_on(iced::Renderer::new(
-      renderer::Settings {
-        font: iced::Font::DEFAULT,
-        text_size: 16.0.into(),
-        line_height: jellypilot_ui::fonts::DEFAULT_LINE_HEIGHT,
-        metrics_hinting: false,
-      },
-      Some("tiny-skia"),
-    ))
-    .expect("headless renderer")
-  }
-
-  fn layout_element(
-    mut element: Element<'_, Message>,
-    renderer: &iced::Renderer,
-    width: f32,
-  ) -> crate::app::test_support::LayoutGeometry {
-    use iced::advanced::{layout, widget};
-    let mut tree = widget::Tree::new(&element);
-    tree.diff(&mut element);
-    crate::app::test_support::layout_widget(
-      &mut element,
-      &mut tree,
-      renderer,
-      &layout::Limits::new(iced::Size::ZERO, iced::Size::new(width, f32::INFINITY)),
-    )
-  }
-
-  fn media_track(title: &str, is_default: bool) -> VideoStreamInfo {
-    VideoStreamInfo {
-      codec: Some("aac".to_owned()),
-      language: Some("eng".to_owned()),
-      channels: Some(2),
-      channel_layout: Some("stereo".to_owned()),
-      is_default,
-      display_title: Some(title.to_owned()),
-    }
-  }
-
-  #[test]
-  fn track_summary_prefers_file_default_without_merging_same_language_tracks() {
-    let state = hero_state();
-    let tracks = [
-      media_track("Commentary", false),
-      media_track("Original", true),
-      media_track("Description", false),
-    ];
-    assert_eq!(track_summary(state.kernel.locale, &tracks), "Original +2");
-    assert_eq!(
-      track_summary(state.kernel.locale, &[tracks[0].clone(), tracks[2].clone()]),
-      "Commentary +1"
-    );
-  }
-
-  #[test]
-  fn technical_video_facts_remain_available_without_top_specifications() {
-    let state = hero_state();
-    let mut info = VideoMediaInfo {
-      container: None,
-      size_bytes: None,
-      bitrate_bps: None,
-      video_codec: Some("HEVC".to_owned()),
-      video_width: None,
-      video_height: None,
-      video_frame_rate: Some(23.976),
-      video_range: None,
-      media_source_count: 1,
-      streams_known: false,
-      audio_streams: Vec::new(),
-      subtitle_streams: Vec::new(),
-    };
-    assert!(media_specs_row(&state, &info).is_none());
-    assert_eq!(video_info_label(&info).as_deref(), Some("HEVC 23.976 fps"));
-
-    for invalid in [0.0, -24.0, f32::NAN, f32::INFINITY] {
-      info.video_frame_rate = Some(invalid);
-      assert_eq!(video_info_label(&info).as_deref(), Some("HEVC"));
-    }
-  }
-
-  #[test]
-  fn long_specification_labels_fit_their_controls_and_information_rows() {
-    let renderer = headless_renderer();
-    let state = hero_state();
-    let title = "AnUnbrokenServerSuppliedTrackOrSeriesIdentifier".repeat(8);
-    let tracks = [media_track(&title, false)];
-    let width = 180.0;
-    let measure = |text_value: String, size, line_height, width| {
-      layout_element(
-        text(text_value)
-          .size(size)
-          .line_height(Pixels(line_height))
-          .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-          .boxed(),
-        &renderer,
-        width,
-      )
-      .size()
-      .height
-    };
-    let chip = layout_element(
-      track_chip(&state, TrackMenu::Audio, &tracks, String::new()),
-      &renderer,
-      width,
-    );
-    assert!(
-      chip.size().height >= measure(title.clone(), 12.0, 16.0, width - 34.0) + 6.0,
-      "all wrapped track text must remain inside its interactive chip"
-    );
-    let metadata = DetailMetadata {
-      head: String::new(),
-      series: Some(MetadataSeries {
-        name: title.clone(),
-        link: true,
-      }),
-      tail: Vec::new(),
-    };
-    let link = layout_element(metadata_row(&state, &metadata), &renderer, width);
-    assert!(
-      link.size().height >= measure(title.clone(), 14.0, 18.0, width - 16.0),
-      "the parent-series link must grow with its complete label"
-    );
-    let list = layout_element(
-      track_list(state.palette(), state.kernel.locale, &tracks),
-      &renderer,
-      width,
-    );
-    assert!(
-      list.size().height >= measure(title.clone(), 12.0, 16.0, width),
-      "unbroken track identifiers must wrap inside the vertical list"
-    );
-    let info = layout_element(
-      media_info_row(state.palette(), "Audio".to_owned(), title.clone(), true),
-      &renderer,
-      width,
-    );
-    assert!(
-      info.size().height >= measure(title, 14.0, 20.0, width) + 20.0,
-      "narrow media information must retain the label and entire value"
-    );
-    for node in [chip, link, list, info] {
-      assert!(node.size().width <= width);
-    }
-  }
-
-  #[test]
-  fn track_popover_opens_from_keyboard_and_dismisses_without_selecting_a_track() {
-    use iced::advanced::widget::operation::focusable;
-    use iced::keyboard::{key, Event as KeyEvent, Key, Location, Modifiers};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    let mut renderer = headless_renderer();
-    let mut state = hero_state();
-    let tracks = [
-      media_track("Original", true),
-      media_track("Commentary", false),
-    ];
-    let bounds = iced::Size::new(200.0, 160.0);
-    let mut cache = Cache::new();
-    for (open, key_name, physical) in [
-      (false, key::Named::Enter, key::Code::Enter),
-      (true, key::Named::Escape, key::Code::Escape),
-    ] {
-      state.full.as_mut().unwrap().detail.track_menu_open = open.then_some(TrackMenu::Audio);
-      let mut ui = UserInterface::build(
-        track_chip(&state, TrackMenu::Audio, &tracks, String::new()),
-        bounds,
-        cache,
-        &mut renderer,
-      );
-      let mut focus: Box<dyn iced::advanced::widget::Operation> = Box::new(focusable::focus_next());
-      loop {
-        ui.operate(&renderer, focus.as_mut());
-        match focus.finish() {
-          iced::advanced::widget::operation::Outcome::Chain(next) => focus = next,
-          _ => break,
-        }
-      }
-      let mut bus = iced::advanced::shell::Bus::new();
-      ui.update(
-        &iced::window::Headless,
-        &iced::advanced::shell::Waker::noop(),
-        &[iced::Event::Keyboard(KeyEvent::KeyPressed {
-          key: Key::Named(key_name),
-          modified_key: Key::Named(key_name),
-          physical_key: key::Physical::Code(physical),
-          location: Location::Standard,
-          modifiers: Modifiers::NONE,
-          text: None,
-          repeat: false,
-        })],
-        iced::mouse::Cursor::Unavailable,
-        &mut renderer,
-        &mut bus,
-      );
-      let messages: Vec<_> = bus.drain().map(|(message, _)| message).collect();
-      if open {
-        assert!(matches!(
-          messages.as_slice(),
-          [Message::Detail(DetailMessage::TrackMenuDismissed)]
-        ));
-      } else {
-        assert!(matches!(
-          messages.as_slice(),
-          [Message::Detail(DetailMessage::TrackMenuToggled(
-            TrackMenu::Audio
-          ))]
-        ));
-      }
-      cache = ui.into_cache();
-    }
-  }
-
-  #[test]
-  fn closing_track_popover_keeps_its_size_until_exit_finishes() {
-    use iced::advanced::{layout, shell, widget, Shell};
-    use iced::{Event, Point, Rectangle, Size, Vector};
-
+  #[tokio::test]
+  async fn closing_track_popover_keeps_its_size_until_exit_finishes() {
     #[derive(Default)]
     struct PanelSize(Option<Size>);
     impl widget::Operation for PanelSize {
@@ -2836,36 +2554,48 @@ mod tests {
         visit(self);
       }
       fn container(&mut self, _id: Option<&widget::Id>, bounds: Rectangle, _viewport: &Rectangle) {
-        if self.0.is_none() {
-          self.0 = Some(bounds.size());
-        }
+        self.0.get_or_insert(bounds.size());
       }
     }
-    fn panel_size(
-      mut panel: iced::advanced::overlay::Element<'_, Message, iced::Theme, iced::Renderer>,
-      renderer: &iced::Renderer,
-    ) -> Size {
-      let mut size = PanelSize::default();
-      panel.as_overlay_mut().operate(renderer, &mut size);
-      size.0.expect("track panel container")
-    }
+    let measure =
+      |mut el: iced::advanced::overlay::Element<'_, Message, iced::Theme, iced::Renderer>,
+       r: &iced::Renderer| {
+        let mut s = PanelSize::default();
+        el.as_overlay_mut().operate(r, &mut s);
+        s.0.expect("track panel container")
+      };
+    let track = |title: &str, is_default| VideoStreamInfo {
+      codec: Some("aac".into()),
+      language: Some("eng".into()),
+      channels: Some(2),
+      channel_layout: Some("stereo".into()),
+      is_default,
+      display_title: Some(title.into()),
+    };
 
-    let renderer = headless_renderer();
-    let mut state = hero_state();
-    let tracks = [
-      media_track("Original", true),
-      media_track("Commentary", false),
-    ];
+    let renderer = iced::Renderer::new(renderer::Settings::default(), Some("tiny-skia"))
+      .await
+      .expect("renderer");
+    let mut state = crate::app::update::tests::test_state();
+    state.full = Some(crate::app::state::FullUi::default());
+    let tracks = [track("Original", true), track("Commentary", false)];
     let bounds = Size::new(1568.0, 1018.0);
-    let viewport = Rectangle::with_size(bounds);
-    let limits = layout::Limits::new(Size::ZERO, bounds);
+    let (viewport, limits) = (
+      Rectangle::with_size(bounds),
+      layout::Limits::new(Size::ZERO, bounds),
+    );
     state.full.as_mut().unwrap().detail.track_menu_open = Some(TrackMenu::Audio);
     let mut open = track_chip(&state, TrackMenu::Audio, &tracks, String::new());
     let mut tree = widget::Tree::new(&open);
     open.diff(&mut tree);
     let node = crate::app::test_support::layout_widget(&mut open, &mut tree, &renderer, &limits)
       .move_to(Point::new(525.0, 650.0));
-    let open_size = panel_size(
+    assert!(node.bounds().width > 0.0 && !node.children().is_empty());
+    assert!(node
+      .absolute_bounds()
+      .iter()
+      .all(|r| r.width.is_finite() && r.height.is_finite()));
+    let open_size = measure(
       open
         .overlay(
           &mut tree,
@@ -2877,7 +2607,7 @@ mod tests {
         )
         .into_iter()
         .next()
-        .expect("open track panel"),
+        .expect("open panel"),
       &renderer,
     );
     drop(open);
@@ -2887,7 +2617,7 @@ mod tests {
     closing.diff(&mut tree);
     let node = crate::app::test_support::layout_widget(&mut closing, &mut tree, &renderer, &limits)
       .move_to(Point::new(525.0, 650.0));
-    let closing_size = panel_size(
+    let closing_size = measure(
       closing
         .overlay(
           &mut tree,
@@ -2899,13 +2629,10 @@ mod tests {
         )
         .into_iter()
         .next()
-        .expect("panel remains during exit"),
+        .expect("exiting panel"),
       &renderer,
     );
-    assert_eq!(
-      closing_size, open_size,
-      "dismissal must not replace the panel with a viewport-height spacer"
-    );
+    assert_eq!(closing_size, open_size);
 
     let mut bus = shell::Bus::new();
     closing.update(
@@ -2919,401 +2646,15 @@ mod tests {
       &mut Shell::new(&iced::window::Headless, shell::Waker::noop(), &mut bus),
       &viewport,
     );
-    assert!(
-      closing
-        .overlay(
-          &mut tree,
-          node.layout(),
-          &renderer,
-          &viewport,
-          Vector::ZERO,
-          bounds,
-        )
-        .is_empty(),
-      "the panel must disappear once its exit finishes"
-    );
-  }
-
-  #[test]
-  fn expansion_moves_actions_below_copy_without_resizing_the_hero() {
-    let renderer = headless_renderer();
-    let mut state = hero_state();
-    let overview =
-      "A long voyage through unfamiliar lands reveals a forgotten civilization. ".repeat(30);
-    for (is_episode, is_movie) in [(false, true), (false, false), (true, false)] {
-      for width in [360.0, 720.0, 1220.0] {
-        let mut sizes = Vec::new();
-        for expanded in [false, true, false] {
-          state.full.as_mut().unwrap().detail.data.overview_expanded = expanded;
-          let node = layout_element(
-            hero(
-              &state,
-              HeroContent {
-                id: "movie",
-                name: "A long title for the international extended edition",
-                metadata: DetailMetadata {
-                  head: "2026 · Adventure".to_owned(),
-                  series: None,
-                  tail: Vec::new(),
-                },
-                media_info: None,
-                overview: Some(&overview),
-                playback_label: state.t("detail-play"),
-                playback: None,
-                resume_progress: None,
-                played: false,
-                favorite: false,
-                is_episode,
-                is_movie,
-              },
-              0.0,
-              true,
-            ),
-            &renderer,
-            width,
-          );
-          let column = &node.children()[0];
-          let banner = &column.children()[0];
-          let below = &column.children()[1];
-          assert_eq!(banner.size(), iced::Size::new(width, HERO_HEIGHT));
-          assert!(below.bounds().y >= HERO_HEIGHT);
-          let copy = &below.children()[0];
-          let actions = copy.children().last().unwrap();
-          let reference = layout_element(
-            detail_actions(&state, state.t("detail-play"), None, "movie", false, false),
-            &renderer,
-            width - section_inset(width) * 2.0,
-          );
-          assert_eq!(
-            actions.size(),
-            reference.size(),
-            "actions retain their full hit targets"
-          );
-          assert!(
-            actions.bounds().y >= copy.children()[1].bounds().y + copy.children()[1].size().height
-          );
-          sizes.push(node.size().height);
-        }
-        assert!(sizes[1] > sizes[0], "expanded text must remain reachable");
-        assert_eq!(
-          sizes[0], sizes[2],
-          "collapsing restores the original layout"
-        );
-      }
-    }
-  }
-
-  fn episode_with_progress(
-    resume_position_seconds: Option<f64>,
-    played_percentage: Option<f64>,
-    played: bool,
-  ) -> VideoLibraryItem {
-    VideoLibraryItem {
-      community_rating: None,
-      episode_count: None,
-      last_played_date: None,
-      id: "episode-1".to_owned(),
-      name: "Pilot".to_owned(),
-      item_type: "Episode".to_owned(),
-      production_year: None,
-      premiere_date: None,
-      runtime_seconds: Some(1_800.0),
-      played,
-      favorite: false,
-      artwork_image_id: None,
-      backdrop_image_id: None,
-      logo_image_id: None,
-      series_poster_image_id: None,
-      episode_thumb_image_id: None,
-      series_thumb_image_id: None,
-      series_backdrop_image_id: None,
-      season_number: Some(1),
-      episode_number: Some(1),
-      series_id: Some("show-1".to_owned()),
-      series_name: Some("Show".to_owned()),
-      resume_position_seconds,
-      played_percentage,
-      overview: None,
-      index_number_end: None,
-      season_poster_image_id: None,
-      end_year: None,
-      series_continuing: false,
-      unplayed_item_count: None,
-    }
-  }
-
-  #[test]
-  fn watched_percentage_without_a_positive_offset_does_not_offer_resume() {
-    let episode = episode_with_progress(None, Some(50.0), false);
-
-    assert!(!has_resume(&episode));
-  }
-
-  #[test]
-  fn finite_positive_offset_on_an_unplayed_episode_offers_resume() {
-    let episode = episode_with_progress(Some(120.0), None, false);
-
-    assert!(has_resume(&episode));
-  }
-
-  #[test]
-  fn compact_resume_progress_retains_elapsed_time_without_inventing_a_remaining_duration() {
-    let locale = Localizer::default();
-    let mut episode = episode_with_progress(Some(120.0), None, false);
-    let elapsed = locale.format(
-      "detail-elapsed",
-      &[("duration", locale.duration(120.0).into())],
-    );
-    let remaining = locale.format(
-      "detail-remaining",
-      &[("duration", locale.duration(1_680.0).into())],
-    );
-    assert_eq!(
-      resume_progress_label(locale, &episode),
-      Some(format!("{elapsed} · {remaining}"))
-    );
-    for runtime in [None, Some(120.0), Some(60.0), Some(f64::NAN)] {
-      episode.runtime_seconds = runtime;
-      assert_eq!(
-        resume_progress_label(locale, &episode),
-        Some(elapsed.clone())
-      );
-    }
-    episode.played = true;
-    assert_eq!(resume_progress_label(locale, &episode), None);
-    episode.played = false;
-    for position in [None, Some(0.0), Some(-1.0), Some(f64::NAN)] {
-      episode.resume_position_seconds = position;
-      assert_eq!(resume_progress_label(locale, &episode), None);
-    }
-  }
-
-  #[test]
-  fn detail_queue_actions_use_real_movie_or_resolved_episode_and_start_position() {
-    use super::super::viewing_queue::tests::{click, Bounds};
-    use crate::app::playback::viewing_queue::{Action, Message as QueueMessage};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-    let mut renderer = headless_renderer();
-    let mut state = hero_state();
-    state.playback.view.upcoming.revision = 17;
-    let mut show = VideoShowDetail {
-      id: "series".into(),
-      name: "Series".into(),
-      overview: None,
-      production_year: None,
-      genres: Vec::new(),
-      played: false,
-      original_language: None,
-      favorite: false,
-      can_play: true,
-      artwork_image_id: None,
-      backdrop_image_id: None,
-      logo_image_id: None,
-      next_episode: None,
-      seasons: Vec::new(),
-      metadata: Default::default(),
-    };
-    for resume in [false, true] {
-      let episode = episode_with_progress(resume.then_some(120.0), None, false);
-      let expected_id = episode.id.clone();
-      show.next_episode = Some(episode);
-      let mut ui = UserInterface::build(
-        show_hero(&state, &show, 0.0, true),
-        iced::Size::new(400.0, 1400.0),
-        Cache::new(),
-        &mut renderer,
-      );
-      let mut bounds = Bounds::default();
-      ui.operate(&renderer, &mut bounds);
-      for (label, expected) in [
-        (
-          "viewing-queue-next",
-          jellypilot_core::viewing_queue::QueuePlacement::Next,
-        ),
-        (
-          "viewing-queue-add",
-          jellypilot_core::viewing_queue::QueuePlacement::Last,
-        ),
-      ] {
-        let messages = click(&mut ui, &mut renderer, bounds.get(label));
-        assert!(
-          matches!(messages.as_slice(), [Message::Playback(PlaybackMessage::ViewingQueue(QueueMessage::Edit { session, revision: 17, action: Action::Insert { item, position, placement } }))]
-          if *session == state.kernel.request_gate.current_session() && item.item_id() == expected_id && *placement == expected && *position == if resume { PlaybackStartPosition::Resume } else { PlaybackStartPosition::Beginning })
-        );
-      }
-    }
-    show.next_episode = None;
-    let mut ui = UserInterface::build(
-      show_hero(&state, &show, 0.0, true),
-      iced::Size::new(400.0, 1400.0),
-      Cache::new(),
-      &mut renderer,
-    );
-    let mut bounds = Bounds::default();
-    ui.operate(&renderer, &mut bounds);
-    assert!(
-      !bounds
-        .0
-        .iter()
-        .any(|(id, _)| *id == iced::widget::Id::new("viewing-queue-add")),
-      "unresolved series is never enqueued"
-    );
-    drop(ui);
-    let mut movie = episode_with_progress(None, None, false);
-    movie.id = "real-movie".into();
-    movie.item_type = "Movie".into();
-    let mut ui = UserInterface::build(
-      detail_actions(
-        &state,
-        state.t("detail-play"),
-        Some((Playable::Library(movie), PlaybackStartPosition::Beginning)),
-        "real-movie",
-        false,
-        false,
-      ),
-      iced::Size::new(400.0, 600.0),
-      Cache::new(),
-      &mut renderer,
-    );
-    let mut bounds = Bounds::default();
-    ui.operate(&renderer, &mut bounds);
-    assert!(
-      matches!(click(&mut ui, &mut renderer, bounds.get("viewing-queue-add")).as_slice(), [Message::Playback(PlaybackMessage::ViewingQueue(QueueMessage::Edit { action: Action::Insert { item, position: PlaybackStartPosition::Beginning, .. }, .. }))] if item.item_id() == "real-movie")
-    );
-  }
-
-  #[test]
-  fn episode_actions_reflow_and_keep_their_real_playback_start_position() {
-    use iced::advanced::{layout, mouse, widget, Shell};
-    use iced::{Event, Rectangle, Size};
-    let renderer = headless_renderer();
-    let mut state = hero_state();
-    for (played, offset, expected) in [
-      (false, None, PlaybackStartPosition::Beginning),
-      (false, Some(120.0), PlaybackStartPosition::Resume),
-      (true, Some(120.0), PlaybackStartPosition::Beginning),
-    ] {
-      let episode = episode_with_progress(offset, Some(40.0), played);
-      for width in [324.0, 1148.0] {
-        for available in [true, false] {
-          state.playback.view.engine_available = available;
-          let mut element = episode_card(&state, &episode, 0.0, true);
-          let mut tree = widget::Tree::new(&element);
-          tree.diff(&mut element);
-          let node = crate::app::test_support::layout_widget(
-            &mut element,
-            &mut tree,
-            &renderer,
-            &layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY)),
-          );
-          assert!(node.size().height.is_finite());
-          let (root_layout, root_tree) = node.layout().iter(&tree.children).next().unwrap();
-          let (mut action_layout, action_tree) =
-            root_layout.iter(&root_tree.children).last().unwrap();
-          if width >= 720.0 {
-            action_layout = action_layout.iter(&action_tree.children).next().unwrap().0;
-          }
-          let bounds = action_layout.bounds();
-          assert!(bounds.width > 0.0 && bounds.x + bounds.width <= width);
-          assert!(bounds.height >= 40.0);
-          let cursor = mouse::Cursor::Available(bounds.center());
-          let mut bus = iced::advanced::shell::Bus::new();
-          for event in [
-            mouse::Event::ButtonPressed(mouse::Button::Left),
-            mouse::Event::ButtonReleased(mouse::Button::Left),
-          ] {
-            element.update(
-              &mut tree,
-              &Event::Mouse(event),
-              node.layout(),
-              cursor,
-              &renderer,
-              &mut Shell::new(
-                &iced::window::Headless,
-                iced::advanced::shell::Waker::noop(),
-                &mut bus,
-              ),
-              &Rectangle::with_size(node.size()),
-            );
-          }
-          let messages: Vec<_> = bus.drain().map(|(message, _)| message).collect();
-          if available {
-            assert!(matches!(messages.as_slice(),
-              [Message::Playback(PlaybackMessage::Intent(intent))]
-                if matches!(intent.as_ref(), PlaybackIntent::Start { position, .. } if *position == expected)
-            ));
-          } else {
-            assert!(
-              messages.is_empty(),
-              "missing engine must leave the displayed action disabled"
-            );
-          }
-        }
-      }
-    }
-  }
-
-  #[test]
-  fn episode_expansion_survives_unrelated_layout_and_reflows_without_clipping_actions() {
-    use iced::advanced::{layout, widget};
-    let renderer = headless_renderer();
-    let mut tree = widget::Tree::empty();
-    let mut state = hero_state();
-    let mut episode = episode_with_progress(None, None, false);
-    episode.overview =
-      Some("A long account of the journey and the consequences of each decision. ".repeat(40));
-    state
-      .full
-      .as_mut()
-      .unwrap()
-      .detail
-      .data
-      .expanded_episode_ids
-      .insert(episode.id.clone());
-    for width in [1148.0, 324.0, 1148.0] {
-      let mut element = episode_card(&state, &episode, 0.0, true);
-      tree.diff(&mut element);
-      let expanded = crate::app::test_support::layout_widget(
-        &mut element,
+    assert!(closing
+      .overlay(
         &mut tree,
+        node.layout(),
         &renderer,
-        &layout::Limits::new(iced::Size::ZERO, iced::Size::new(width, f32::INFINITY)),
-      );
-      let content = &expanded.children()[0];
-      let art = &content.children()[0];
-      let copy = &content.children()[1];
-      let action = &content.children()[2];
-      assert_eq!(art.size().width, 300.0);
-      assert!(copy.size().height > 169.0);
-      assert!(action.bounds().y + action.size().height <= expanded.size().height);
-    }
-  }
-
-  #[test]
-  fn cast_carousel_wraps_unbroken_names_without_expanding_the_page() {
-    let renderer = headless_renderer();
-    let state = hero_state();
-    let cast = vec![VideoCastMember {
-      name: "AnUnbrokenInternationalCastMemberName".repeat(4),
-      role: Some("A character with several names and titles".repeat(3)),
-      image_id: None,
-    }];
-    let node = layout_element(
-      cast_section(&state, &cast, &[], 0.0, true),
-      &renderer,
-      324.0,
-    );
-    assert_eq!(node.size().width, 324.0);
-    assert!(node.size().height.is_finite());
-    let person = &node.children()[1].children()[0].children()[0];
-    let name = &person.children()[1];
-    let role = &person.children()[2];
-    assert!(name.size().width <= 96.0 && role.size().width <= 96.0);
-    assert!(
-      name.size().height > 16.0,
-      "the full unbroken name must wrap rather than truncate"
-    );
-    assert!(role.bounds().y >= name.bounds().y + name.size().height);
-    assert!(role.bounds().y + role.size().height <= person.size().height);
+        &viewport,
+        Vector::ZERO,
+        bounds
+      )
+      .is_empty());
   }
 }

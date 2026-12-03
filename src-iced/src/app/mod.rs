@@ -4,6 +4,8 @@ pub(crate) mod avatars;
 pub mod browse;
 pub(crate) mod collections;
 pub mod detail;
+#[cfg(test)]
+mod e2e_journeys;
 pub mod embedded_player;
 pub mod home;
 pub(crate) mod item_actions;

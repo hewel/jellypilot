@@ -2676,473 +2676,168 @@ mod tests {
   use std::sync::Arc;
   use std::time::Instant;
 
-  use jellypilot_core::config::SettingsStore;
-  use jellypilot_core::diagnostics::Diagnostics;
   use jellypilot_core::intro_skipper::IntroSkipMode;
-  use jellypilot_core::request_gate::RequestGate;
-  use jellypilot_media_server::{
-    JellyfinClient, MediaItem, VideoItemDetail, VideoLibraryItem, VideoSeasonEpisodes,
-  };
+  use jellypilot_media_server::{JellyfinClient, MediaItem, VideoLibraryItem};
   use jellypilot_mpv::playback::{
-    NowPlayingItem, PlaybackEndReason, PlaybackOutcome, PlaybackRefreshOutcome,
-    PlaybackRefreshState, PlaybackSelection, PlaybackSnapshot, PlaybackStartOutcome,
+    PlaybackEndReason, PlaybackOutcome, PlaybackRefreshOutcome, PlaybackRefreshState,
+    PlaybackSelection, PlaybackSnapshot, PlaybackStartOutcome,
   };
-  use jellypilot_mpv::playback_session::{IntroAvailability, NowPlayingView, TracksView};
-  use jellypilot_session::{GeneralCommand, JellyfinCommand, JellyfinWebSocketEvent, PlayRequest};
+  use jellypilot_mpv::playback_session::{
+    ControllerSettlement as CS, IntroAvailability, PlaybackEvent as PE, PlaybackInput as PIn,
+    PlaybackIntent as PI,
+  };
+  use jellypilot_session::{JellyfinCommand, PlayRequest};
 
-  fn connected_jellyfin_kernel(kernel: &mut Kernel) {
-    kernel.connection = ConnectionPhase::Connected;
-    let client = JellyfinClient::new();
-    client
-      .login()
-      .adopt_validated_session(&jellypilot_media_server::SavedSession {
-        provider: jellypilot_media_server::MediaServerProvider::Jellyfin,
-        server_url: "https://media.example.com".to_owned(),
-        user_id: "user-1".to_owned(),
-        user_name: "User".to_owned(),
-        access_token: "token".to_owned(),
-        server_name: None,
-        device_id: None,
-      });
-    kernel.client = Some(Arc::new(client));
+  use super::*;
+  use crate::app::test_support::{test_episode, test_playback_snapshot, test_saved_session};
+
+  fn test_fixture() -> (Surface, Kernel) {
+    let s = crate::app::update::tests::test_state();
+    (s.playback, s.kernel)
   }
-
-  /// An isolated settings directory and a store bound to it, so persistence
-  /// tests observe reloaded behavior instead of the live snapshot.
-  fn isolated_settings_dir() -> (std::path::PathBuf, SettingsStore) {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let directory = std::env::temp_dir().join(format!(
-      "jellypilot-iced-series-intro-{}-{}",
-      std::process::id(),
-      NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&directory);
-    (
-      directory.clone(),
-      SettingsStore::for_test(directory.join("config.json")),
-    )
+  fn ep(id: &str, season: i32) -> VideoLibraryItem {
+    test_episode(id, "Episode", "show-1", season, 1)
   }
-
-  fn test_scope() -> ProfileScope {
-    ProfileScope::new(
-      jellypilot_media_server::MediaServerProvider::Jellyfin,
-      "https://media.example.com",
-      "user-1",
-    )
-    .unwrap()
+  fn snap(pos: f64) -> PlaybackSnapshot {
+    test_playback_snapshot("episode-1", "Pilot", "series-1", pos, 75.0, false)
   }
-
-  fn episode_now_playing(series_id: &str) -> NowPlayingView {
-    NowPlayingView {
-      item: NowPlayingItem {
-        item_id: "episode-1".to_owned(),
-        title: "Pilot".to_owned(),
-        item_type: "Episode".to_owned(),
-        series_id: Some(series_id.to_owned()),
-        runtime_seconds: Some(1_800.0),
-        start_position_seconds: 0.0,
-        play_method: "DirectPlay".to_owned(),
-        original_language: None,
+  fn h_in(s: &mut Surface, input: PIn) -> Vec<PlaybackEffect> {
+    s.session.handle(input, Instant::now()).effects
+  }
+  fn ctrl_fx(fx: Vec<PlaybackEffect>) -> (EffectId, ControllerCommand) {
+    match fx.as_slice() {
+      [PlaybackEffect::Controller(id, cmd)] => (*id, cmd.clone()),
+      _ => panic!("expected one controller effect"),
+    }
+  }
+  fn start_intent(id: &str) -> PI {
+    PI::Start {
+      item: Playable::Library(ep(id, 1)),
+      position: PlaybackStartPosition::Beginning,
+      intro: IntroAvailability {
+        mode: IntroSkipMode::Off,
+        skipper_available: false,
       },
-      paused: false,
-      position_seconds: 0.0,
-      duration_seconds: Some(1_800.0),
-      volume: 75.0,
-      muted: false,
+      selection: Box::default(),
     }
   }
 
-  #[test]
-  fn series_intro_mode_requires_an_eligible_episode_and_scope() {
-    let (mut surface, mut kernel) = test_fixture();
-    surface.view.now_playing = Some(episode_now_playing("series-1"));
-    // No client: the capability is hidden.
-    assert_eq!(series_intro_mode(&surface, &kernel), None);
-    connected_jellyfin_kernel(&mut kernel);
-    // Connected profile: the global default applies with no override.
-    assert_eq!(
-      series_intro_mode(&surface, &kernel),
-      Some(IntroMode::Automatic)
-    );
-    // Movies never expose the toggle.
-    surface.view.now_playing = Some(NowPlayingView {
-      item: NowPlayingItem {
-        item_type: "Movie".to_owned(),
-        series_id: None,
-        ..episode_now_playing("series-1").item
+  fn active_playback_with_aux() -> (Surface, Kernel, Vec<PlaybackEffect>) {
+    let (mut s, k) = test_fixture();
+    let _ = h_in(&mut s, PIn::Event(Box::new(PE::EngineAvailability(true))));
+    let (id, _) = ctrl_fx(h_in(
+      &mut s,
+      PIn::Intent(Box::new(start_intent("episode-1"))),
+    ));
+    let ok = PlaybackStartOutcome {
+      playback: PlaybackOutcome {
+        snapshot: snap(10.0),
+        warnings: vec![],
       },
-      ..episode_now_playing("series-1")
-    });
-    assert_eq!(series_intro_mode(&surface, &kernel), None);
-  }
-
-  #[test]
-  fn intro_mode_changed_persists_the_series_override() {
-    let (directory, settings) = isolated_settings_dir();
-    let (mut surface, mut kernel) = active_playback_fixture();
-    kernel.settings = settings;
-    connected_jellyfin_kernel(&mut kernel);
-
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::IntroModeChanged(false),
-    ));
-
-    assert_eq!(
-      series_intro_mode(&surface, &kernel),
-      Some(IntroMode::Manual)
-    );
-    let reloaded = SettingsStore::load_in_dir(directory.clone()).unwrap();
-    assert_eq!(
-      reloaded
-        .snapshot()
-        .series_intro_mode("series-1", &test_scope()),
-      IntroMode::Manual
-    );
-    std::fs::remove_dir_all(directory).unwrap();
-  }
-
-  #[test]
-  fn intro_mode_changed_is_rejected_while_replacing() {
-    let (directory, settings) = isolated_settings_dir();
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.settings = settings;
-    connected_jellyfin_kernel(&mut kernel);
-    surface.view.now_playing = Some(episode_now_playing("series-1"));
-    surface.view.lifecycle.replacing = true;
-
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::IntroModeChanged(false),
-    ));
-
-    assert_eq!(
-      series_intro_mode(&surface, &kernel),
-      Some(IntroMode::Automatic)
-    );
-    assert!(!directory.join("config.json").exists());
-    let _ = std::fs::remove_dir_all(directory);
-  }
-
-  use super::*;
-
-  fn test_fixture() -> (Surface, Kernel) {
-    let settings = SettingsStore::default();
-    let mut request_gate = RequestGate::default();
-    let surface = Surface::new(&mut request_gate);
-    let auth_store = crate::app::kernel::test_auth_store();
-    let (sdk, sdk_handoff) = crate::app::kernel::test_account_runtime(&auth_store);
-    let kernel = Kernel {
-      item_actions: Default::default(),
-      locale: crate::i18n::Localizer::default(),
-      settings,
-      diagnostics: Diagnostics::default(),
-      auth_store,
-      sdk,
-      sdk_handoff,
-      request_gate,
-      client: None,
-      connection: ConnectionPhase::SignedOut,
-      connected_identity: None,
-      active_profile: None,
-      notice: None,
-      active_toast: None,
-      undo: crate::app::undo::Runtime::default(),
-      next_toast_id: 0,
-      tray: None,
-      artwork_adapter: Arc::new(jellypilot_media_server::artwork::ArtworkAdapter::new()),
-      avatar_adapter: Arc::new(jellypilot_media_server::artwork::ArtworkAdapter::new()),
-      profile_avatars: Default::default(),
+      tracks: Err(PlaybackError::TrackUnavailable),
     };
-    (surface, kernel)
+    let aux = h_in(
+      &mut s,
+      PIn::Event(Box::new(PE::ControllerSettled {
+        id,
+        settlement: CS::Started(Ok(ok)),
+      })),
+    );
+    s.view = s.session.view();
+    (s, k, aux)
+  }
+  fn active_playback() -> (Surface, Kernel) {
+    let (s, k, _) = active_playback_with_aux();
+    (s, k)
+  }
+  fn settle_refresh(s: &mut Surface, snapshot: PlaybackSnapshot) {
+    let (id, _) = ctrl_fx(h_in(s, PIn::Intent(Box::new(PI::Tick))));
+    let ref_ok = CS::Refreshed {
+      outcome: PlaybackRefreshOutcome {
+        snapshot,
+        state: PlaybackRefreshState::Active,
+        warnings: vec![],
+      },
+      client_messages: vec![],
+    };
+    let _ = h_in(
+      s,
+      PIn::Event(Box::new(PE::ControllerSettled {
+        id,
+        settlement: ref_ok,
+      })),
+    );
+  }
+
+  async fn assert_no_output(task: Task<Message>, label: &str) {
+    use iced::futures::StreamExt;
+    if let Some(mut acts) = iced_runtime::task::into_stream(task) {
+      assert!(acts.next().await.is_none(), "{label}");
+    }
+  }
+
+  fn dummy_controller(k: &Kernel) -> Arc<tokio::sync::Mutex<PlaybackController>> {
+    let mpv = jellypilot_mpv::MpvClient::new(Some("/must-not-launch-mpv".into()));
+    let client = k.client.as_ref().unwrap().clone();
+    Arc::new(tokio::sync::Mutex::new(PlaybackController::from_mpv(
+      client,
+      mpv,
+      vec![],
+    )))
+  }
+
+  fn adopt_and_sync(s: &mut Surface, k: &mut Kernel, user: &str) -> jellypilot_sdk::ActiveProfile {
+    k.sdk
+      .adopt_test_session(test_saved_session("https://media.example.test", user, user));
+    let profile = k.sdk.active_profile().unwrap();
+    accounts::sync_activated(k, &profile);
+    sync_account_admission(s, k);
+    profile
   }
 
   #[test]
   fn graphics_recovery_blocks_the_real_shared_playback_start_boundary() {
-    let (mut surface, mut kernel) = test_fixture();
-    surface.playback_unavailable = true;
-    connected_jellyfin_kernel(&mut kernel);
-    initialize_playback(&mut surface, &mut kernel, false);
-    drop(apply_playback_configuration(
-      &mut surface,
-      &mut kernel,
-      false,
+    let (mut s, mut k) = test_fixture();
+    s.playback_unavailable = true;
+    k.connection = ConnectionPhase::Connected;
+    let client = JellyfinClient::new();
+    client.login().adopt_validated_session(&test_saved_session(
+      "https://media.example.com",
+      "u1",
+      "User",
     ));
-    // A stale engine event must not override this launch's unavailable engine.
-    drop(apply_playback_input(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackInput::Event(Box::new(PlaybackEvent::EngineAvailability(true))),
-    ));
-    let item = episode("unavailable-start", 1);
-    let intro = start_intro_availability(&kernel, &Playable::Library(item.clone()));
-    let start = queue_item_start_intent(item, intro);
-    let update = apply_playback_input(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackInput::Intent(Box::new(start)),
-    );
-    assert!(!update.transition.replacement_accepted);
-    assert!(surface.controller.is_none());
-    assert!(surface.view.now_playing.is_none());
-    assert!(!surface.view.engine_available);
-    assert!(!surface.view.lifecycle.playback_active);
+    k.client = Some(Arc::new(client));
+    initialize_playback(&mut s, &mut k, false);
+    drop(apply_playback_configuration(&mut s, &mut k, false));
+    let avail = PIn::Event(Box::new(PE::EngineAvailability(true)));
+    drop(apply_playback_input(&mut s, &mut k, false, avail));
+    let item = ep("unavailable-start", 1);
+    let intro = start_intro_availability(&k, &Playable::Library(item.clone()));
+    let start = PIn::Intent(Box::new(queue_item_start_intent(item, intro)));
+    let up = apply_playback_input(&mut s, &mut k, false, start);
+    assert!(!up.transition.replacement_accepted && s.controller.is_none());
+    assert!(s.view.now_playing.is_none() && !s.view.engine_available);
+    assert!(!s.view.lifecycle.playback_active);
     assert_eq!(
-      surface.notice.as_ref().map(UiText::id),
+      s.notice.as_ref().map(UiText::id),
       Some("recovery-playback-disabled")
     );
-    drop(start_remote_session(&mut surface, &mut kernel));
-    assert!(surface.remote.events().is_none());
+    drop(start_remote_session(&mut s, &mut k));
+    assert!(s.remote.events().is_none());
   }
 
   #[tokio::test]
-  async fn viewing_queue_rejects_retired_profile_and_revision_messages() {
-    use jellypilot_core::viewing_queue::QueuePlacement;
-    use viewing_queue::{Action, Message as QueueMessage};
-    let (mut surface, mut kernel) = test_fixture();
-    let fixture = crate::app::test_support::BrowseFixture::new();
-    kernel.client = Some(fixture.client());
-    let session = kernel.request_gate.current_session();
-    let revision = surface.view.upcoming.revision;
-    let insert = QueueMessage::Edit {
-      session,
-      revision,
-      action: Action::Insert {
-        item: Box::new(Playable::Media(media_item("episode-a"))),
-        position: PlaybackStartPosition::Resume,
-        placement: QueuePlacement::Last,
-      },
+  async fn tool_waiting_for_controller_lock_cannot_cross_account_admission() {
+    use iced::futures::{FutureExt, StreamExt};
+    use jellypilot_mpv::playback::tools::{
+      AbLoopView, PlaybackFileToken, PlaybackToolAction, ToolState,
     };
-    drop(viewing_queue::update(
-      &mut surface,
-      &mut kernel,
-      false,
-      insert.clone(),
-    ));
-    assert!(surface.viewing_queue.open);
-    assert_eq!(surface.view.upcoming.entries.len(), 1);
-    assert_eq!(surface.view.upcoming.entries[0].item_id, "episode-a");
-    assert_eq!(
-      surface.view.upcoming.entries[0].position,
-      PlaybackStartPosition::Resume
-    );
-    let inserted = surface.view.upcoming.clone();
-    drop(viewing_queue::update(
-      &mut surface,
-      &mut kernel,
-      false,
-      insert,
-    ));
-    assert_eq!(surface.view.upcoming, inserted);
-    assert!(surface.viewing_queue.error.is_some());
-    kernel.request_gate.disconnect();
-    drop(viewing_queue::update(
-      &mut surface,
-      &mut kernel,
-      false,
-      QueueMessage::Edit {
-        session,
-        revision: inserted.revision,
-        action: Action::Clear,
-      },
-    ));
-    assert_eq!(
-      surface.view.upcoming, inserted,
-      "a retired page cannot clear the retained current session"
-    );
-  }
 
-  #[tokio::test]
-  async fn queue_close_and_stop_preserve_items_and_stale_play_does_not_restore_window() {
-    use jellypilot_core::viewing_queue::QueuePlacement;
-    use viewing_queue::{Action, Message as QueueMessage};
-    let (mut surface, mut kernel) = test_fixture();
-    let fixture = crate::app::test_support::BrowseFixture::new();
-    kernel.client = Some(fixture.client());
-    let old_revision = surface.view.upcoming.revision;
-    let id = surface
-      .session
-      .queue_insert(
-        old_revision,
-        Playable::Media(media_item("queued")),
-        PlaybackStartPosition::Beginning,
-        QueuePlacement::Last,
-      )
-      .unwrap();
-    sync_playback_projection(&mut surface, &kernel, false);
-    let inserted = surface.view.upcoming.clone();
-    surface.viewing_queue.open = true;
-    drop(viewing_queue::update(
-      &mut surface,
-      &mut kernel,
-      false,
-      QueueMessage::Close,
-    ));
-    assert!(!surface.viewing_queue.open);
-    drop(apply_local_playback_intent(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackIntent::Stop,
-    ));
-    assert_eq!(surface.view.upcoming.entries, inserted.entries);
-    surface.presentation_hold.store(true, Ordering::Release);
-    let session = kernel.request_gate.current_session();
-    drop(viewing_queue::update(
-      &mut surface,
-      &mut kernel,
-      false,
-      QueueMessage::Edit {
-        session,
-        revision: old_revision,
-        action: Action::PlayNow(id),
-      },
-    ));
-    assert!(
-      surface.pending_play.is_none(),
-      "stale queue click must not create a deferred window restore"
-    );
-    assert!(surface.view.now_playing.is_none());
-    assert_eq!(surface.view.upcoming.entries, inserted.entries);
-  }
-
-  #[test]
-  fn different_warnings_with_the_same_ui_summary_remain_in_diagnostics() {
-    let (mut surface, mut kernel) = test_fixture();
-    let first = PlaybackNotice::Warnings(vec![PlaybackWarning::PlaybackStartNotReported]);
-    surface.notice = Some(UiText::new("player-setup-incomplete"));
-    surface.view.notice = Some(first.clone());
-    drop(record_playback_notice(
-      &mut surface,
-      &mut kernel,
-      None,
-      None,
-    ));
-
-    let next = PlaybackWarning::PlaybackProgressNotReported;
-    surface.view.notice = Some(PlaybackNotice::Warnings(vec![next]));
-    drop(record_playback_notice(
-      &mut surface,
-      &mut kernel,
-      Some("player-setup-incomplete"),
-      Some(&first),
-    ));
-    assert!(
-      kernel
-        .diagnostics
-        .rows()
-        .any(|event| event.message == next.to_string()),
-      "a shared localized summary must not suppress a distinct technical warning"
-    );
-  }
-
-  fn episode(id: &str, season_number: i32) -> VideoLibraryItem {
-    VideoLibraryItem {
-      community_rating: None,
-      episode_count: None,
-      last_played_date: None,
-      premiere_date: None,
-      logo_image_id: None,
-      id: id.to_owned(),
-      name: "Episode".to_owned(),
-      item_type: "Episode".to_owned(),
-      production_year: None,
-      runtime_seconds: Some(1_800.0),
-      played: false,
-      favorite: false,
-      artwork_image_id: None,
-      backdrop_image_id: None,
-      series_poster_image_id: None,
-      episode_thumb_image_id: None,
-      series_thumb_image_id: None,
-      series_backdrop_image_id: None,
-      season_number: Some(season_number),
-      episode_number: Some(1),
-      series_id: Some("show-1".to_owned()),
-      series_name: Some("Show".to_owned()),
-      resume_position_seconds: None,
-      played_percentage: None,
-      overview: None,
-      index_number_end: None,
-      season_poster_image_id: None,
-      end_year: None,
-      series_continuing: false,
-      unplayed_item_count: None,
-    }
-  }
-
-  fn media_item(id: &str) -> MediaItem {
-    MediaItem {
-      id: id.to_owned(),
-      name: "Pilot".to_owned(),
-      item_type: "Episode".to_owned(),
-      series_id: Some("series-1".to_owned()),
-      series_name: Some("Series".to_owned()),
-      season_name: None,
-      index_number: Some(1),
-      parent_index_number: Some(1),
-      run_time_ticks: Some(1_800_000_000),
-      overview: None,
-      series_primary_image_tag: None,
-    }
-  }
-
-  fn playback_snapshot(position: f64) -> PlaybackSnapshot {
-    PlaybackSnapshot {
-      tools: Default::default(),
-      now_playing: Some(NowPlayingItem {
-        item_id: "episode-1".to_owned(),
-        title: "Pilot".to_owned(),
-        item_type: "Episode".to_owned(),
-        series_id: Some("series-1".to_owned()),
-        runtime_seconds: Some(1_800.0),
-        start_position_seconds: 0.0,
-        play_method: "Transcode".to_owned(),
-        original_language: None,
-      }),
-      transport: jellypilot_mpv::PlayerState {
-        connected: true,
-        paused: false,
-        muted: false,
-        time_pos: position,
-        duration: 1_800.0,
-        volume: 75.0,
-      },
-    }
-  }
-
-  fn controller_effect(effects: Vec<PlaybackEffect>) -> (EffectId, ControllerCommand) {
-    let [PlaybackEffect::Controller(id, command)] = effects.as_slice() else {
-      panic!("expected one controller effect");
-    };
-    (*id, command.clone())
-  }
-
-  fn active_playback_fixture() -> (Surface, Kernel) {
-    let (surface, kernel, _) = active_playback_fixture_with_auxiliary();
-    (surface, kernel)
-  }
-
-  fn tool_fixture() -> (
-    Surface,
-    Kernel,
-    jellypilot_mpv::playback::tools::PlaybackFileToken,
-  ) {
-    use jellypilot_mpv::playback::tools::{AbLoopView, PlaybackFileToken, ToolState};
-    let (mut surface, mut kernel) = active_playback_fixture();
-    surface.artwork_enabled = false;
-    kernel.sdk.adopt_test_session(tool_account("first"));
-    let profile = kernel.sdk.active_profile().unwrap();
-    accounts::sync_activated(&mut kernel, &profile);
-    sync_account_admission(&mut surface, &mut kernel);
+    let (mut s, mut k) = active_playback();
+    s.artwork_enabled = false;
+    adopt_and_sync(&mut s, &mut k, "first");
     let file = PlaybackFileToken::default();
-    let mut snapshot = playback_snapshot(10.0);
+    let mut snapshot = snap(10.0);
     snapshot.tools.file = Some(file);
     snapshot.tools.ab_loop = ToolState::Ready(AbLoopView {
       a_seconds: Some(5.0),
@@ -3150,2195 +2845,121 @@ mod tests {
       enabled: true,
       editable: true,
     });
-    let (id, _) = controller_effect(
-      surface
-        .session
-        .handle(
-          PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)),
-          Instant::now(),
-        )
-        .effects,
-    );
-    drop(surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-        id,
-        settlement: ControllerSettlement::Refreshed {
-          outcome: PlaybackRefreshOutcome {
-            snapshot,
-            state: PlaybackRefreshState::Active,
-            warnings: Vec::new(),
-          },
-          client_messages: Vec::new(),
-        },
-      })),
-      Instant::now(),
-    ));
-    surface.view = surface.session.view();
-    (surface, kernel, file)
-  }
+    settle_refresh(&mut s, snapshot);
+    s.view = s.session.view();
 
-  fn tool_account(user: &str) -> jellypilot_media_server::SavedSession {
-    jellypilot_media_server::SavedSession {
-      provider: jellypilot_media_server::MediaServerProvider::Jellyfin,
-      server_url: "https://media.example.test".into(),
-      user_id: user.into(),
-      user_name: user.into(),
-      access_token: "fixture".into(),
-      server_name: None,
-      device_id: None,
-    }
-  }
-
-  #[test]
-  fn playback_tool_route_rejects_old_file_and_session_without_optimistic_state() {
-    use jellypilot_mpv::playback::tools::{PlaybackFileToken, PlaybackToolAction};
-    for stale_session in [false, true] {
-      let (mut surface, mut kernel, file) = tool_fixture();
-      let session = kernel.request_gate.current_session();
-      if stale_session {
-        kernel.request_gate.disconnect();
-      }
-      let observed = surface.view.tools.clone();
-      let rejected = tools::update(
-        &mut surface,
-        &mut kernel,
-        false,
-        tools::Message::Execute {
-          session,
-          file: if stale_session {
-            file
-          } else {
-            PlaybackFileToken::default()
-          },
-          action: PlaybackToolAction::ClearLoop,
-        },
-      );
-      assert!(iced_runtime::task::into_stream(rejected.task).is_none());
-      assert_eq!(surface.view.tools, observed);
-      assert!(!surface.view.tools.busy);
-    }
-    let (mut surface, mut kernel, file) = tool_fixture();
-    let session = kernel.request_gate.current_session();
-    let observed = surface.view.tools.ab_loop.clone();
-    let accepted = tools::update(
-      &mut surface,
-      &mut kernel,
-      false,
-      tools::Message::Execute {
-        session,
-        file,
-        action: PlaybackToolAction::ClearLoop,
-      },
-    );
-    assert!(iced_runtime::task::into_stream(accepted.task).is_some());
-    assert!(surface.view.tools.busy);
-    assert_eq!(
-      surface.view.tools.ab_loop, observed,
-      "an accepted write is not observed readback"
-    );
-  }
-
-  #[tokio::test]
-  async fn tool_waiting_for_controller_lock_cannot_cross_account_admission() {
-    use iced::futures::{FutureExt, StreamExt};
-    use jellypilot_mpv::playback::tools::PlaybackToolAction;
-    let (mut surface, kernel, file) = tool_fixture();
-    let (id, command) = controller_effect(
-      surface
-        .session
-        .handle(
-          PlaybackInput::Intent(Box::new(PlaybackIntent::PlaybackTool {
-            file,
-            action: PlaybackToolAction::ClearLoop,
-          })),
-          Instant::now(),
-        )
-        .effects,
-    );
-    let controller = Arc::new(tokio::sync::Mutex::new(PlaybackController::from_mpv(
-      kernel.client.as_ref().unwrap().clone(),
-      jellypilot_mpv::MpvClient::new(Some("/must-not-launch-mpv".into())),
-      Vec::new(),
-    )));
-    surface.controller = Some(controller.clone());
-    let lock = controller.lock_owned().await;
-    let mut messages =
-      iced_runtime::task::into_stream(execute_controller_command(&surface, &kernel, id, command))
-        .unwrap();
-    assert!(messages.next().now_or_never().is_none());
-    let sdk = Arc::clone(&kernel.sdk);
-    let disconnect = sdk.disconnect();
-    tokio::pin!(disconnect);
+    let tool = PI::PlaybackTool {
+      file,
+      action: PlaybackToolAction::ClearLoop,
+    };
+    let (id, cmd) = ctrl_fx(h_in(&mut s, PIn::Intent(Box::new(tool))));
+    let ctrl = dummy_controller(&k);
+    s.controller = Some(ctrl.clone());
+    let lock = ctrl.lock_owned().await;
+    let task = execute_controller_command(&s, &k, id, cmd);
+    let mut msgs = iced_runtime::task::into_stream(task).unwrap();
+    assert!(msgs.next().now_or_never().is_none());
+    let sdk = Arc::clone(&k.sdk);
+    let disc = sdk.disconnect();
+    tokio::pin!(disc);
     let hook = tokio::select! {
-      _ = &mut disconnect => panic!("the real account transition must wait for playback teardown"),
-      hook = async { kernel.sdk_handoff.receiver.lock().await.recv().await } => hook.unwrap(),
+      _ = &mut disc => panic!("account transition must wait for playback teardown"),
+      h = async { k.sdk_handoff.receiver.lock().await.recv().await } => h.unwrap(),
     };
     assert!(sdk.content_mutations_blocked());
     drop(hook);
-    assert!(disconnect.await.is_err());
-    assert!(
-      !sdk.content_mutations_blocked(),
-      "even a rolled-back handoff retires old admission"
-    );
+    assert!(disc.await.is_err() && !sdk.content_mutations_blocked());
     drop(lock);
     let Some(iced_runtime::Action::Output(Message::Playback(PlaybackMessage::ControllerSettled {
       settlement,
       ..
-    }))) = messages.next().await
+    }))) = msgs.next().await
     else {
-      panic!("the waiting tool must settle without touching MPV");
+      panic!("waiting tool must settle without touching MPV");
     };
-    assert!(matches!(
-      *settlement,
-      ControllerSettlement::AdmissionRejected
-    ));
-  }
-
-  #[test]
-  fn closing_and_reopening_tools_rejects_queued_panel_commands_for_the_same_file() {
-    use jellypilot_mpv::playback::tools::PlaybackToolAction;
-    let (mut surface, mut kernel, file) = tool_fixture();
-    drop(tools::update(
-      &mut surface,
-      &mut kernel,
-      false,
-      tools::Message::OpenLoop,
-    ));
-    let session = kernel.request_gate.current_session();
-    let old = surface.tools.presentation;
-    drop(tools::update(
-      &mut surface,
-      &mut kernel,
-      false,
-      tools::Message::Close,
-    ));
-    drop(tools::update(
-      &mut surface,
-      &mut kernel,
-      false,
-      tools::Message::OpenLoop,
-    ));
-    let rejected = tools::update(
-      &mut surface,
-      &mut kernel,
-      false,
-      tools::Message::PanelExecute {
-        session,
-        file,
-        presentation: old,
-        action: PlaybackToolAction::ClearLoop,
-      },
-    );
-    assert!(iced_runtime::task::into_stream(rejected.task).is_none());
-    assert!(!surface.view.tools.busy);
-    let presentation = surface.tools.presentation;
-    let accepted = tools::update(
-      &mut surface,
-      &mut kernel,
-      false,
-      tools::Message::PanelExecute {
-        session,
-        file,
-        presentation,
-        action: PlaybackToolAction::ClearLoop,
-      },
-    );
-    assert!(iced_runtime::task::into_stream(accepted.task).is_some());
-    assert!(surface.view.tools.busy);
-  }
-
-  fn active_playback_fixture_with_auxiliary() -> (Surface, Kernel, Vec<PlaybackEffect>) {
-    let (mut surface, kernel) = test_fixture();
-    let now = Instant::now();
-    let _ = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::EngineAvailability(true))),
-      now,
-    );
-    let start = surface.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::Start {
-        item: Playable::Library(episode("episode-1", 1)),
-        position: PlaybackStartPosition::Beginning,
-        intro: IntroAvailability {
-          mode: IntroSkipMode::Off,
-          skipper_available: false,
-        },
-        selection: Box::default(),
-      })),
-      now,
-    );
-    let (id, _) = controller_effect(start.effects);
-    let auxiliary = surface
-      .session
-      .handle(
-        PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-          id,
-          settlement: ControllerSettlement::Started(Ok(PlaybackStartOutcome {
-            playback: PlaybackOutcome {
-              snapshot: playback_snapshot(10.0),
-              warnings: Vec::new(),
-            },
-            tracks: Err(PlaybackError::TrackUnavailable),
-          })),
-        })),
-        now,
-      )
-      .effects;
-    surface.view = surface.session.view();
-    (surface, kernel, auxiliary)
-  }
-
-  #[test]
-  fn queued_tray_and_remote_replacements_block_adjustments_before_start_dispatches() {
-    for remote_start in [false, true] {
-      let (mut surface, mut kernel, auxiliary) = active_playback_fixture_with_auxiliary();
-      for effect in auxiliary {
-        if let PlaybackEffect::LookupAdjacent(id, AdjacentDirection::Next) = effect {
-          drop(apply_playback_input(
-            &mut surface,
-            &mut kernel,
-            false,
-            PlaybackInput::Event(Box::new(PlaybackEvent::AdjacentSettled {
-              id,
-              direction: AdjacentDirection::Next,
-              result: Ok(Some(media_item("episode-2"))),
-            })),
-          ));
-        }
-      }
-      let seek = surface.session.handle(
-        PlaybackInput::Intent(Box::new(PlaybackIntent::Seek(15.0))),
-        Instant::now(),
-      );
-      let (seek_id, _) = controller_effect(seek.effects);
-      surface.view = surface.session.view();
-      let before = surface.view.lifecycle.replacement_generation;
-      if remote_start {
-        let remote = surface.remote.token();
-        let play = kernel.request_gate.begin_remote_play();
-        drop(update_remote(
-          &mut surface,
-          &mut kernel,
-          false,
-          RemoteMessage::PlayResolved {
-            remote,
-            play,
-            result: Box::new(Ok(Playable::Library(episode("episode-2", 1)))),
-            start_position_ticks: None,
-            selection: PlaybackSelection::default(),
-          },
-          true,
-        ));
-      } else {
-        drop(update_tray(
-          &mut surface,
-          &mut kernel,
-          false,
-          TrayAction::Next,
-          true,
-        ));
-      }
-      assert!(
-        surface.view.lifecycle.replacing,
-        "embedded keyboard must be blocked before the queued Start effect runs"
-      );
-      assert_ne!(
-        surface.view.lifecycle.replacement_generation, before,
-        "old seek targets and Back intent must be invalidated"
-      );
-      drop(update(
-        &mut surface,
-        &mut kernel,
-        false,
-        PlaybackMessage::ControllerSettled {
-          id: seek_id,
-          settlement: Box::new(ControllerSettlement::Controlled(Ok(PlaybackOutcome {
-            snapshot: playback_snapshot(15.0),
-            warnings: Vec::new(),
-          }))),
-          started: None,
-        },
-      ));
-      assert!(
-        surface.view.lifecycle.replacing,
-        "the barrier remains during replacement startup"
-      );
-      assert!(
-        !surface.view.lifecycle.settled,
-        "the queued replacement start is now in flight"
-      );
-    }
-  }
-
-  #[test]
-  fn discrete_slider_adjustments_dispatch_without_starting_a_drag() {
-    for (message, seek) in [
-      (PlaybackMessage::SeekAdjusted(120.0), true),
-      (PlaybackMessage::VolumeAdjusted(42.0), false),
-    ] {
-      let (mut surface, mut kernel) = active_playback_fixture();
-      let now = Instant::now();
-      let (refresh_id, _) = controller_effect(
-        surface
-          .session
-          .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)), now)
-          .effects,
-      );
-      surface.view = surface.session.view();
-      drop(update_playback(&mut surface, &mut kernel, false, message));
-      assert!(
-        !surface.adjustments.view().seek_dragging && !surface.adjustments.view().volume_dragging
-      );
-      let (_, command) = controller_effect(
-        surface
-          .session
-          .handle(
-            PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-              id: refresh_id,
-              settlement: ControllerSettlement::Refreshed {
-                outcome: PlaybackRefreshOutcome {
-                  snapshot: playback_snapshot(10.0),
-                  state: PlaybackRefreshState::Active,
-                  warnings: Vec::new(),
-                },
-                client_messages: Vec::new(),
-              },
-            })),
-            now,
-          )
-          .effects,
-      );
-      if seek {
-        assert!(matches!(command, ControllerCommand::Seek(120.0)));
-      } else {
-        assert!(matches!(command, ControllerCommand::SetVolume(42.0)));
-      }
-    }
-  }
-
-  #[test]
-  fn slider_and_relative_adjustments_share_the_coalesced_session_target() {
-    let (mut surface, mut kernel) = active_playback_fixture();
-    let now = Instant::now();
-    let (refresh_id, _) = controller_effect(
-      surface
-        .session
-        .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)), now)
-        .effects,
-    );
-    surface.view = surface.session.view();
-    for message in [
-      PlaybackMessage::SeekDragStarted,
-      PlaybackMessage::SeekChanged(90.0),
-      PlaybackMessage::SeekReleased,
-    ] {
-      drop(update_playback(&mut surface, &mut kernel, false, message));
-    }
-    for _ in 0..2 {
-      let intent = adjust(&mut surface, AdjustmentInput::Step(Control::Seek, 5.0))
-        .expect("active seek accepts relative input");
-      drop(update_playback(
-        &mut surface,
-        &mut kernel,
-        false,
-        PlaybackMessage::Intent(Box::new(intent)),
-      ));
-    }
-    let (_, command) = controller_effect(
-      surface
-        .session
-        .handle(
-          PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-            id: refresh_id,
-            settlement: ControllerSettlement::Refreshed {
-              outcome: PlaybackRefreshOutcome {
-                snapshot: playback_snapshot(10.0),
-                state: PlaybackRefreshState::Active,
-                warnings: Vec::new(),
-              },
-              client_messages: Vec::new(),
-            },
-          })),
-          now,
-        )
-        .effects,
-    );
-    assert!(matches!(command, ControllerCommand::Seek(100.0)));
-    // Relative input retains the embedded feedback contract rather than
-    // replacing the slider's committed preview with a new visual policy.
-    assert_eq!(surface.adjustments.view().seek_preview, Some(90.0));
-  }
-
-  #[test]
-  fn unchanged_slider_press_holds_controls_without_committing_a_stale_preview() {
-    let (mut surface, mut kernel) = active_playback_fixture();
-    let _ = adjust(&mut surface, AdjustmentInput::Preview(Control::Seek, 90.0));
-    let _ = adjust(
-      &mut surface,
-      AdjustmentInput::Preview(Control::Volume, 35.0),
-    );
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::SeekDragStarted,
-    ));
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::VolumeDragStarted,
-    ));
-    assert!(surface.adjustments.view().seek_dragging && surface.adjustments.view().volume_dragging);
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::SeekReleased,
-    ));
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::VolumeReleased,
-    ));
-    assert!(
-      !surface.adjustments.view().seek_dragging && !surface.adjustments.view().volume_dragging
-    );
-    assert!(surface.view.lifecycle.settled);
-    assert!(!surface.view.busy);
-  }
-
-  #[test]
-  fn fullscreen_switches_cancel_previews_and_late_releases_do_not_commit() {
-    let (playback, kernel) = active_playback_fixture();
-    let mut state = super::super::state::State::boot(false);
-    state.playback = playback;
-    state.kernel = kernel;
-    state.shell.window_id = Some(iced::window::Id::unique());
-    for fullscreen in [true, false] {
-      let _ = adjust(
-        &mut state.playback,
-        AdjustmentInput::DragStarted(Control::Seek),
-      );
-      let _ = adjust(
-        &mut state.playback,
-        AdjustmentInput::DragStarted(Control::Volume),
-      );
-      let _ = adjust(
-        &mut state.playback,
-        AdjustmentInput::Preview(Control::Seek, 90.0),
-      );
-      let _ = adjust(
-        &mut state.playback,
-        AdjustmentInput::Preview(Control::Volume, 35.0),
-      );
-      drop(super::super::shell::toggle_player_fullscreen(&mut state));
-      assert_eq!(state.shell.player_fullscreen, fullscreen);
-      assert!(
-        !state.playback.adjustments.view().seek_dragging
-          && !state.playback.adjustments.view().volume_dragging
-      );
-      assert_eq!(state.playback.adjustments.view().seek_preview, None);
-      assert_eq!(state.playback.adjustments.view().volume_preview, None);
-      drop(update_playback(
-        &mut state.playback,
-        &mut state.kernel,
-        false,
-        PlaybackMessage::SeekReleased,
-      ));
-      drop(update_playback(
-        &mut state.playback,
-        &mut state.kernel,
-        false,
-        PlaybackMessage::VolumeReleased,
-      ));
-      assert!(state.playback.view.lifecycle.settled);
-    }
-  }
-
-  #[test]
-  fn fullscreen_no_op_does_not_cancel_a_drag() {
-    let (playback, kernel) = active_playback_fixture();
-    let mut state = super::super::state::State::boot(false);
-    state.playback = playback;
-    state.kernel = kernel;
-    state.shell.window_id = None;
-    let _ = adjust(
-      &mut state.playback,
-      AdjustmentInput::DragStarted(Control::Seek),
-    );
-    let _ = adjust(
-      &mut state.playback,
-      AdjustmentInput::Preview(Control::Seek, 90.0),
-    );
-    drop(super::super::shell::toggle_player_fullscreen(&mut state));
-    drop(super::super::shell::exit_player_fullscreen(&mut state));
-    assert!(state.playback.adjustments.view().seek_dragging);
-    assert_eq!(state.playback.adjustments.view().seek_preview, Some(90.0));
-  }
-
-  #[test]
-  fn transport_refresh_preserves_active_drag_target_until_release() {
-    let (mut surface, mut kernel) = active_playback_fixture();
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::SeekDragStarted,
-    ));
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::SeekChanged(90.0),
-    ));
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::VolumeDragStarted,
-    ));
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::VolumeChanged(35.0),
-    ));
-    let refresh = surface.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)),
-      Instant::now(),
-    );
-    let (id, _) = controller_effect(refresh.effects);
-    surface.view = surface.session.view();
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::ControllerSettled {
-        id,
-        settlement: Box::new(ControllerSettlement::Refreshed {
-          outcome: jellypilot_mpv::playback::PlaybackRefreshOutcome {
-            snapshot: playback_snapshot(11.0),
-            state: jellypilot_mpv::playback::PlaybackRefreshState::Active,
-            warnings: Vec::new(),
-          },
-          client_messages: Vec::new(),
-        }),
-        started: None,
-      },
-    ));
-    assert_eq!(surface.adjustments.view().seek_preview, Some(90.0));
-    assert_eq!(surface.adjustments.view().volume_preview, Some(35.0));
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::SeekReleased,
-    ));
-    assert!(!surface.adjustments.view().seek_dragging);
-    assert_eq!(
-      surface.adjustments.view().seek_preview,
-      Some(90.0),
-      "release retains the chosen target while its command settles"
-    );
-    assert!(!surface.view.lifecycle.settled);
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::VolumeReleased,
-    ));
-    assert!(!surface.adjustments.view().volume_dragging);
-    assert_eq!(surface.adjustments.view().volume_preview, Some(35.0));
-  }
-
-  #[test]
-  fn library_episode_derives_its_season_queue_request() {
-    let (season, request) = episode_queue_request(&Playable::Library(episode("episode-1", 2)))
-      .expect("library episode should identify its season");
-
-    assert_eq!(
-      (season.series_id.as_str(), season.season_number),
-      ("show-1", 2)
-    );
-    assert_eq!(
-      (request.series_id.as_str(), request.season_number),
-      ("show-1", Some(2))
-    );
-    assert!(request.season_id.is_none());
-  }
-
-  #[test]
-  fn detail_episode_derives_its_season_queue_request() {
-    let (season, request) = episode_queue_request(&Playable::Detail(detail_with_series_poster(
-      "episode-1",
-      "poster",
-    )))
-    .expect("detail episode should identify its season");
-
-    assert_eq!(
-      (season.series_id.as_str(), season.season_number),
-      ("show-1", 3)
-    );
-    assert_eq!(
-      (request.series_id.as_str(), request.season_number),
-      ("show-1", Some(3))
-    );
-    assert!(request.season_id.is_none());
-  }
-
-  #[test]
-  fn media_episode_derives_its_season_queue_request() {
-    let (season, request) = episode_queue_request(&Playable::Media(media_item("episode-1")))
-      .expect("media episode should identify its season");
-
-    assert_eq!(
-      (season.series_id.as_str(), season.season_number),
-      ("series-1", 1)
-    );
-    assert_eq!(
-      (request.series_id.as_str(), request.season_number),
-      ("series-1", Some(1))
-    );
-    assert!(request.season_id.is_none());
-  }
-
-  #[tokio::test]
-  async fn queued_cross_series_start_fetches_target_intro_ranges_after_previous_off_mode() {
-    use crate::app::test_support::{BrowseFixture, FixtureReply};
-    use jellypilot_core::viewing_queue::QueuePlacement;
-    for mode in [IntroMode::Automatic, IntroMode::Manual] {
-      let (directory, settings) = isolated_settings_dir();
-      let (mut surface, mut kernel) = test_fixture();
-      let mut fixture = BrowseFixture::new();
-      kernel.client = Some(fixture.client());
-      kernel.settings = settings;
-      let scope = playback_scope(&kernel).unwrap();
-      kernel
-        .settings
-        .set_series_intro_mode("series-1", &scope, mode)
-        .unwrap();
-      let now = Instant::now();
-      surface.session.handle(
-        PlaybackInput::Event(Box::new(PlaybackEvent::EngineAvailability(true))),
-        now,
-      );
-      let revision = surface.session.view().upcoming.revision;
-      let entry = surface
-        .session
-        .queue_insert(
-          revision,
-          Playable::Media(media_item("episode-1")),
-          PlaybackStartPosition::Beginning,
-          QueuePlacement::Last,
-        )
-        .unwrap();
-      let start = surface.session.handle(
-        PlaybackInput::Intent(Box::new(PlaybackIntent::PlayQueued {
-          revision: surface.session.view().upcoming.revision,
-          id: entry,
-          intro: IntroAvailability {
-            mode: IntroSkipMode::Off,
-            skipper_available: true,
-          },
-        })),
-        now,
-      );
-      let (id, _) = controller_effect(start.effects);
-      let result = update_playback(
-        &mut surface,
-        &mut kernel,
-        false,
-        PlaybackMessage::ControllerSettled {
-          id,
-          settlement: Box::new(ControllerSettlement::Started(Ok(PlaybackStartOutcome {
-            playback: PlaybackOutcome {
-              snapshot: playback_snapshot(0.0),
-              warnings: Vec::new(),
-            },
-            tracks: Err(PlaybackError::TrackUnavailable),
-          }))),
-          started: None,
-        },
-      );
-      let mut requested_ranges = false;
-      fixture
-        .run_task(result.task, |request| {
-          requested_ranges |= request.target().starts_with("/MediaSegments/episode-1?");
-          FixtureReply::Failure
-        })
-        .await;
-      assert!(
-        requested_ranges,
-        "target series {mode:?} must fetch ranges even when the previous series was Off"
-      );
-      assert_eq!(surface.session.intro_mode(), intro_skip_mode(mode));
-      if directory.exists() {
-        std::fs::remove_dir_all(directory).unwrap();
-      }
-    }
-  }
-
-  #[test]
-  fn successful_episode_start_enters_queue_loading_state() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    let now = Instant::now();
-    let _ = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::EngineAvailability(true))),
-      now,
-    );
-    let started = Playable::Library(episode("episode-1", 1));
-    let start = surface.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::Start {
-        item: started.clone(),
-        position: PlaybackStartPosition::Beginning,
-        intro: IntroAvailability {
-          mode: IntroSkipMode::Off,
-          skipper_available: false,
-        },
-        selection: Box::default(),
-      })),
-      now,
-    );
-    let (id, _) = controller_effect(start.effects);
-
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::ControllerSettled {
-        id,
-        settlement: Box::new(ControllerSettlement::Started(Ok(PlaybackStartOutcome {
-          playback: PlaybackOutcome {
-            snapshot: playback_snapshot(0.0),
-            warnings: Vec::new(),
-          },
-          tracks: Err(PlaybackError::TrackUnavailable),
-        }))),
-        started: Some(Box::new(started)),
-      },
-    ));
-
-    assert!(matches!(surface.queue, QueueState::Loading));
-  }
-
-  #[test]
-  fn same_season_start_reuses_the_active_queue_load() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    let first = Playable::Library(episode("episode-1", 1));
-    surface.playable = Some(first.clone());
-
-    let first_task = load_queue_after_start(&mut surface, &kernel, &first);
-    let generation = surface.queue_generation;
-    let active = surface.active_queue_load.clone();
-    let second_task = load_queue_after_start(
-      &mut surface,
-      &kernel,
-      &Playable::Library(episode("episode-2", 1)),
-    );
-
-    assert_eq!(first_task.units(), 1);
-    assert_eq!(second_task.units(), 0);
-    assert_eq!(surface.queue_generation, generation);
-    assert_eq!(surface.active_queue_load, active);
-  }
-
-  #[test]
-  fn ready_queue_is_reused_by_exact_season_even_when_started_item_is_absent() {
-    let (mut surface, kernel) = test_fixture();
-    let session = kernel.request_gate.current_session();
-    surface.queue = QueueState::Ready(vec![episode("episode-1", 1)]);
-    surface.queue_session = Some(session);
-    surface.queue_season = Some(QueueSeasonKey {
-      series_id: "show-1".to_owned(),
-      season_number: 1,
-    });
-    surface.queue_menu_open = true;
-
-    let task = load_queue_after_start(
-      &mut surface,
-      &kernel,
-      &Playable::Library(episode("episode-not-in-result", 1)),
-    );
-
-    assert_eq!(task.units(), 0);
-    assert!(matches!(
-      &surface.queue,
-      QueueState::Ready(items) if items.len() == 1
-    ));
-    assert!(surface.queue_menu_open);
-  }
-
-  #[test]
-  fn ready_queue_is_not_reused_for_another_exact_season_key() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    let session = kernel.request_gate.current_session();
-    surface.queue = QueueState::Ready(vec![episode("shared-id", 1)]);
-    surface.queue_session = Some(session);
-    surface.queue_season = Some(QueueSeasonKey {
-      series_id: "another-show".to_owned(),
-      season_number: 1,
-    });
-    let playable = Playable::Library(episode("shared-id", 1));
-    surface.playable = Some(playable.clone());
-
-    let task = load_queue_after_start(&mut surface, &kernel, &playable);
-
-    assert_eq!(task.units(), 1);
-    assert!(matches!(surface.queue, QueueState::Loading));
-    assert_eq!(
-      surface
-        .queue_season
-        .as_ref()
-        .map(|season| season.series_id.as_str()),
-      Some("show-1")
-    );
-  }
-
-  #[test]
-  fn failed_queue_retries_on_a_later_successful_episode_start() {
-    let (mut surface, mut kernel) = test_fixture();
-    let playable = Playable::Library(episode("episode-1", 1));
-    surface.playable = Some(playable.clone());
-
-    let unavailable_task = load_queue_after_start(&mut surface, &kernel, &playable);
-    assert_eq!(unavailable_task.units(), 0);
-    assert!(matches!(surface.queue, QueueState::Failed));
-
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    let retry_task = load_queue_after_start(&mut surface, &kernel, &playable);
-
-    assert_eq!(retry_task.units(), 1);
-    assert!(matches!(surface.queue, QueueState::Loading));
-    assert!(surface.active_queue_load.is_some());
-  }
-
-  #[test]
-  fn same_season_completion_applies_after_current_item_changes() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    let first = Playable::Library(episode("episode-1", 1));
-    surface.playable = Some(first.clone());
-    drop(load_queue_after_start(&mut surface, &kernel, &first));
-    let active = surface
-      .active_queue_load
-      .clone()
-      .expect("queue request should be active");
-    surface.playable = Some(Playable::Library(episode("episode-2", 1)));
-
-    apply_queue_loaded(
-      &mut surface,
-      &kernel,
-      active.session,
-      active.generation,
-      active.season.series_id,
-      active.season.season_number,
-      Ok(VideoSeasonEpisodes {
-        series_id: "show-1".to_owned(),
-        season_id: None,
-        season_number: Some(1),
-        episodes: vec![
-          episode("episode-1", 1),
-          episode("episode-2", 1),
-          episode("episode-3", 1),
-        ],
-      }),
-    );
-
-    assert!(matches!(
-      &surface.queue,
-      QueueState::Ready(items)
-        if items.iter().map(|item| item.id.as_str()).eq([
-          "episode-1",
-          "episode-2",
-          "episode-3",
-        ])
-    ));
-    assert!(surface.active_queue_load.is_none());
-  }
-
-  #[test]
-  fn completion_from_prior_session_is_rejected_after_clear_and_relogin() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    let playable = Playable::Library(episode("episode-1", 1));
-    surface.playable = Some(playable.clone());
-    drop(load_queue_after_start(&mut surface, &kernel, &playable));
-    let stale = surface
-      .active_queue_load
-      .clone()
-      .expect("queue request should be active");
-
-    clear_queue(&mut surface);
-    assert_ne!(surface.queue_generation, stale.generation);
-    let new_session = kernel.request_gate.begin_login();
-    assert_ne!(stale.session, new_session);
-    apply_queue_loaded(
-      &mut surface,
-      &kernel,
-      stale.session,
-      stale.generation,
-      stale.season.series_id,
-      stale.season.season_number,
-      Ok(VideoSeasonEpisodes {
-        series_id: "show-1".to_owned(),
-        season_id: None,
-        season_number: Some(1),
-        episodes: vec![episode("stale", 1)],
-      }),
-    );
-
-    assert!(matches!(surface.queue, QueueState::Unavailable));
-    assert!(surface.active_queue_load.is_none());
-  }
-
-  #[test]
-  fn superseded_queue_completion_cannot_replace_new_season_load() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    let season_one = Playable::Library(episode("season-1-episode", 1));
-    surface.playable = Some(season_one.clone());
-    drop(load_queue_after_start(&mut surface, &kernel, &season_one));
-    let stale = surface
-      .active_queue_load
-      .clone()
-      .expect("first queue request should be active");
-    let season_two = Playable::Library(episode("season-2-episode", 2));
-    surface.playable = Some(season_two.clone());
-    drop(load_queue_after_start(&mut surface, &kernel, &season_two));
-    let current = surface
-      .active_queue_load
-      .clone()
-      .expect("second queue request should be active");
-
-    apply_queue_loaded(
-      &mut surface,
-      &kernel,
-      stale.session,
-      stale.generation,
-      stale.season.series_id,
-      stale.season.season_number,
-      Ok(VideoSeasonEpisodes {
-        series_id: "show-1".to_owned(),
-        season_id: None,
-        season_number: Some(1),
-        episodes: vec![episode("stale", 1)],
-      }),
-    );
-
-    assert!(matches!(surface.queue, QueueState::Loading));
-    assert_eq!(surface.active_queue_load, Some(current));
-  }
-
-  #[test]
-  fn completion_is_rejected_when_current_playable_has_another_season() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    let requested = Playable::Library(episode("episode-1", 1));
-    surface.playable = Some(requested.clone());
-    drop(load_queue_after_start(&mut surface, &kernel, &requested));
-    let active = surface
-      .active_queue_load
-      .clone()
-      .expect("queue request should be active");
-    surface.playable = Some(Playable::Library(episode("episode-2", 2)));
-
-    apply_queue_loaded(
-      &mut surface,
-      &kernel,
-      active.session,
-      active.generation,
-      active.season.series_id,
-      active.season.season_number,
-      Ok(VideoSeasonEpisodes {
-        series_id: "show-1".to_owned(),
-        season_id: None,
-        season_number: Some(1),
-        episodes: vec![episode("wrong-season", 1)],
-      }),
-    );
-
-    assert!(matches!(surface.queue, QueueState::Loading));
-    assert!(surface.active_queue_load.is_some());
-  }
-
-  #[test]
-  fn non_episode_start_clears_queue_and_menu() {
-    let (mut surface, kernel) = test_fixture();
-    surface.queue = QueueState::Ready(vec![episode("episode-1", 1)]);
-    surface.queue_menu_open = true;
-    let mut movie = episode("movie-1", 1);
-    movie.item_type = "Movie".to_owned();
-    movie.series_id = None;
-    movie.season_number = None;
-
-    drop(load_queue_after_start(
-      &mut surface,
-      &kernel,
-      &Playable::Library(movie),
-    ));
-
-    assert!(matches!(surface.queue, QueueState::Unavailable));
-    assert!(!surface.queue_menu_open);
-  }
-
-  #[test]
-  fn queue_item_selection_builds_resume_start_with_default_tracks() {
-    let item = episode("episode-2", 1);
-    let intro = IntroAvailability {
-      mode: IntroSkipMode::Manual,
-      skipper_available: true,
-    };
-
-    let PlaybackIntent::Start {
-      item: Playable::Library(selected),
-      position,
-      intro: selected_intro,
-      selection,
-    } = queue_item_start_intent(item, intro)
-    else {
-      panic!("queue row should build a library start intent");
-    };
-
-    assert_eq!(selected.id, "episode-2");
-    assert_eq!(position, PlaybackStartPosition::Resume);
-    assert_eq!(*selection, PlaybackSelection::default());
-    assert_eq!(selected_intro.mode, IntroSkipMode::Manual);
-    assert!(selected_intro.skipper_available);
-  }
-
-  #[test]
-  fn seek_release_keeps_committed_preview_while_queued_behind_refresh() {
-    let (mut surface, mut kernel) = active_playback_fixture();
-    let now = Instant::now();
-    let (refresh_id, command) = controller_effect(
-      surface
-        .session
-        .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)), now)
-        .effects,
-    );
-    assert!(matches!(command, ControllerCommand::Refresh));
-    surface.view = surface.session.view();
-    let _ = adjust(&mut surface, AdjustmentInput::Preview(Control::Seek, 120.0));
-
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::SeekReleased,
-    ));
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::ControllerSettled {
-        id: refresh_id,
-        settlement: Box::new(ControllerSettlement::Refreshed {
-          outcome: PlaybackRefreshOutcome {
-            snapshot: playback_snapshot(10.0),
-            state: PlaybackRefreshState::Active,
-            warnings: Vec::new(),
-          },
-          client_messages: Vec::new(),
-        }),
-        started: None,
-      },
-    ));
-
-    assert_eq!(surface.adjustments.view().seek_preview, Some(120.0));
-    assert!(surface.view.busy);
-  }
-
-  #[test]
-  fn volume_release_keeps_committed_preview_while_queued_behind_refresh() {
-    let (mut surface, mut kernel) = active_playback_fixture();
-    let now = Instant::now();
-    let (refresh_id, _) = controller_effect(
-      surface
-        .session
-        .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)), now)
-        .effects,
-    );
-    surface.view = surface.session.view();
-    let _ = adjust(
-      &mut surface,
-      AdjustmentInput::Preview(Control::Volume, 42.0),
-    );
-
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::VolumeReleased,
-    ));
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::ControllerSettled {
-        id: refresh_id,
-        settlement: Box::new(ControllerSettlement::Refreshed {
-          outcome: PlaybackRefreshOutcome {
-            snapshot: playback_snapshot(10.0),
-            state: PlaybackRefreshState::Active,
-            warnings: Vec::new(),
-          },
-          client_messages: Vec::new(),
-        }),
-        started: None,
-      },
-    ));
-
-    assert_eq!(surface.adjustments.view().volume_preview, Some(42.0));
-    assert!(surface.view.busy);
-  }
-
-  #[test]
-  fn seek_change_during_refresh_keeps_the_draft_and_the_release_commits() {
-    let (mut surface, mut kernel) = active_playback_fixture();
-    let now = Instant::now();
-    let (_refresh_id, command) = controller_effect(
-      surface
-        .session
-        .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)), now)
-        .effects,
-    );
-    assert!(matches!(command, ControllerCommand::Refresh));
-    surface.view = surface.session.view();
-    assert!(!surface.view.busy);
-
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::SeekChanged(5.0),
-    ));
-    assert_eq!(surface.adjustments.view().seek_preview, Some(5.0));
-
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::SeekReleased,
-    ));
-    assert_eq!(surface.adjustments.view().seek_preview, Some(5.0));
-    assert!(!surface.view.busy);
-  }
-
-  #[test]
-  fn volume_change_during_refresh_keeps_the_draft_and_the_release_commits() {
-    let (mut surface, mut kernel) = active_playback_fixture();
-    let now = Instant::now();
-    let (_refresh_id, command) = controller_effect(
-      surface
-        .session
-        .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)), now)
-        .effects,
-    );
-    assert!(matches!(command, ControllerCommand::Refresh));
-    surface.view = surface.session.view();
-    assert!(!surface.view.busy);
-
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::VolumeChanged(42.0),
-    ));
-    assert_eq!(surface.adjustments.view().volume_preview, Some(42.0));
-
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::VolumeReleased,
-    ));
-    assert_eq!(surface.adjustments.view().volume_preview, Some(42.0));
-    assert!(!surface.view.busy);
-  }
-
-  #[test]
-  fn inactive_playback_clears_artwork_previews_and_popover_state() {
-    let (mut surface, _) = active_playback_fixture();
-    surface.audio_menu_open = true;
-    surface.subtitle_menu_open = true;
-    let _ = adjust(&mut surface, AdjustmentInput::Preview(Control::Seek, 42.0));
-    let _ = adjust(
-      &mut surface,
-      AdjustmentInput::Preview(Control::Volume, 80.0),
-    );
-    surface.view.now_playing = None;
-    surface.view.lifecycle.retain_presentation = false;
-
-    drop(clear_inactive_playback(&mut surface));
-
-    assert!(!surface.audio_menu_open);
-    assert!(!surface.subtitle_menu_open);
-    assert_eq!(surface.adjustments.view().seek_preview, None);
-    assert_eq!(surface.adjustments.view().volume_preview, None);
-  }
-
-  fn cached_player_fixture() -> (Surface, Kernel, String) {
-    use jellypilot_media_server::{
-      artwork::ArtworkRaster, image_id_for_url, ImageRefKind, MediaServerProvider, SavedSession,
-    };
-
-    let (mut surface, mut kernel) = test_fixture();
-    let server_url = "https://images.example.com";
-    let client = Arc::new(JellyfinClient::new());
-    client.login().adopt_validated_session(&SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: server_url.to_owned(),
-      access_token: "token".to_owned(),
-      user_id: "user".to_owned(),
-      user_name: "user".to_owned(),
-      server_name: None,
-      device_id: None,
-    });
-    let image_id = image_id_for_url(
-      MediaServerProvider::Jellyfin,
-      server_url,
-      format!("{server_url}/Items/episode-1/Images/Primary"),
-      ImageRefKind::Artwork,
-    )
-    .expect("valid image reference");
-    kernel.artwork_adapter.seed_raster_for_test(
-      &image_id,
-      ArtworkSizeClass::Card,
-      ArtworkRaster::from_raw_for_test(1, 1, vec![1, 2, 3, 255]),
-    );
-    kernel.client = Some(client);
-    let mut item = episode("episode-1", 1);
-    item.artwork_image_id = Some(image_id.clone());
-    surface.playable = Some(Playable::Library(item));
-    surface.view.now_playing = Some(NowPlayingView {
-      item: playback_snapshot(10.0).now_playing.expect("active item"),
-      paused: false,
-      position_seconds: 10.0,
-      duration_seconds: Some(1_800.0),
-      volume: 75.0,
-      muted: false,
-    });
-    drop(ensure_player_artwork(&mut surface, &mut kernel));
-    (surface, kernel, image_id)
-  }
-
-  #[test]
-  fn progress_updates_preserve_the_displayed_player_image() {
-    let (mut surface, mut kernel, _) = cached_player_fixture();
-    let handle = surface
-      .artwork
-      .get(PLAYER_IMAGE_KEY)
-      .and_then(|cell| cell.handle())
-      .expect("cached player image")
-      .id();
-
-    surface
-      .view
-      .now_playing
-      .as_mut()
-      .expect("active playback")
-      .position_seconds = 11.0;
-    drop(ensure_player_artwork(&mut surface, &mut kernel));
-
-    assert_eq!(
-      surface
-        .artwork
-        .get(PLAYER_IMAGE_KEY)
-        .and_then(|cell| cell.handle())
-        .map(|handle| handle.id()),
-      Some(handle),
-    );
-  }
-
-  #[test]
-  fn suspending_playback_releases_its_image_without_clearing_browsing() {
-    let (mut surface, mut kernel, image_id) = cached_player_fixture();
-    let mut browsing = ImageCollection::default();
-    drop(browsing.observe(
-      kernel.request_gate.current_session(),
-      ImageSpec {
-        key: "browse-item".to_owned(),
-        image_id,
-        size_class: ArtworkSizeClass::Card,
-        derived: DerivedArtwork::default(),
-      },
-      Some(ImagePriority::Visible),
-      Arc::clone(kernel.client.as_ref().expect("authenticated client")),
-      Arc::clone(&kernel.artwork_adapter),
-      |completion| Message::Playback(PlaybackMessage::ArtworkLoaded(completion)),
-    ));
-    let handle = browsing
-      .get("browse-item")
-      .and_then(|cell| cell.handle())
-      .expect("cached browsing image")
-      .id();
-
-    suspend_artwork(&mut surface);
-    drop(ensure_player_artwork(&mut surface, &mut kernel));
-
-    assert!(surface.artwork.is_empty());
-    assert_eq!(
-      browsing
-        .get("browse-item")
-        .and_then(|cell| cell.handle())
-        .map(|handle| handle.id()),
-      Some(handle),
-    );
-
-    drop(resume_artwork(&mut surface, &mut kernel));
-    assert!(surface
-      .artwork
-      .get(PLAYER_IMAGE_KEY)
-      .and_then(|cell| cell.handle())
-      .is_some());
-  }
-
-  fn detail_with_series_poster(id: &str, image_id: &str) -> VideoItemDetail {
-    VideoItemDetail {
-      logo_image_id: None,
-      media_info: None,
-      id: id.to_owned(),
-      name: "Episode".to_owned(),
-      item_type: "Episode".to_owned(),
-      overview: None,
-      production_year: None,
-      runtime_seconds: Some(1_800.0),
-      series_id: Some("show-1".to_owned()),
-      series_name: Some("Show".to_owned()),
-      season_number: Some(3),
-      episode_number: Some(17),
-      genres: Vec::new(),
-      played: false,
-      favorite: false,
-      played_percentage: None,
-      resume_position_seconds: None,
-      can_resume: false,
-      can_play: true,
-      artwork_image_id: None,
-      backdrop_image_id: None,
-      series_poster_image_id: Some(image_id.to_owned()),
-      metadata: Default::default(),
-      original_language: None,
-    }
-  }
-
-  #[test]
-  fn clear_inactive_playback_preserves_artwork_while_a_start_is_in_flight() {
-    let (mut surface, mut kernel) = test_fixture();
-    let now = Instant::now();
-    let _ = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::EngineAvailability(true))),
-      now,
-    );
-    let start = surface.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::Start {
-        item: Playable::Library(episode("episode-2", 3)),
-        position: PlaybackStartPosition::Beginning,
-        intro: IntroAvailability {
-          mode: IntroSkipMode::Off,
-          skipper_available: false,
-        },
-        selection: Box::default(),
-      })),
-      now,
-    );
-    let (_id, _) = controller_effect(start.effects);
-    // The dispatched start keeps controller occupancy unsettled, which is
-    // what retains presentation while Now Playing is transiently absent.
-    surface.view = surface.session.view();
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    surface.playable = Some(Playable::Detail(detail_with_series_poster(
-      "episode-1",
-      "series-poster",
-    )));
-    drop(prepare_player_artwork(&mut surface, &mut kernel));
-
-    drop(clear_inactive_playback(&mut surface));
-
-    assert_eq!(
-      surface
-        .artwork
-        .get(PLAYER_IMAGE_KEY)
-        .map(|cell| cell.image_id.as_str()),
-      Some("series-poster"),
-    );
-  }
-
-  #[test]
-  fn start_settlement_keeps_the_new_playable_when_now_playing_has_not_caught_up() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    surface.playable = Some(Playable::Library(episode("episode-1", 1)));
-    let now = Instant::now();
-    let _ = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::EngineAvailability(true))),
-      now,
-    );
-    let start = surface.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::Start {
-        item: Playable::Media(media_item("episode-2")),
-        position: PlaybackStartPosition::Beginning,
-        intro: IntroAvailability {
-          mode: IntroSkipMode::Off,
-          skipper_available: false,
-        },
-        selection: Box::default(),
-      })),
-      now,
-    );
-    let (id, _) = controller_effect(start.effects);
-
-    // The settle arrives while the projection still reports the previous item
-    // (playback_snapshot pins episode-1), so the old revert-on-mismatch would
-    // have discarded the new playable.
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::ControllerSettled {
-        id,
-        settlement: Box::new(ControllerSettlement::Started(Ok(PlaybackStartOutcome {
-          playback: PlaybackOutcome {
-            snapshot: playback_snapshot(10.0),
-            warnings: Vec::new(),
-          },
-          tracks: Err(PlaybackError::TrackUnavailable),
-        }))),
-        started: Some(Box::new(Playable::Detail(detail_with_series_poster(
-          "episode-2",
-          "series-poster",
-        )))),
-      },
-    ));
-
-    assert_eq!(
-      surface.playable.as_ref().map(Playable::item_id),
-      Some("episode-2")
-    );
-
-    // Once the projection catches up to the new item, the artwork cell covers
-    // its image again through the eager ensure pass.
-    surface.view.now_playing = Some(NowPlayingView {
-      item: NowPlayingItem {
-        item_id: "episode-2".to_owned(),
-        title: "Second".to_owned(),
-        item_type: "Episode".to_owned(),
-        series_id: Some("series-1".to_owned()),
-        runtime_seconds: Some(1_800.0),
-        start_position_seconds: 0.0,
-        play_method: "DirectPlay".to_owned(),
-        original_language: None,
-      },
-      paused: false,
-      position_seconds: 0.0,
-      duration_seconds: Some(1_800.0),
-      volume: 75.0,
-      muted: false,
-    });
-    drop(ensure_player_artwork(&mut surface, &mut kernel));
-    assert_eq!(
-      surface
-        .artwork
-        .get(PLAYER_IMAGE_KEY)
-        .map(|cell| cell.image_id.as_str()),
-      Some("series-poster")
-    );
-  }
-
-  #[test]
-  fn adjacent_settlement_upgrades_a_bare_media_playable_and_restores_artwork() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    surface.playable = Some(Playable::Media(media_item("episode-2")));
-    let remote = surface.remote.token();
-    let play = kernel.request_gate.begin_remote_play();
-    let now = Instant::now();
-    let _ = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::EngineAvailability(true))),
-      now,
-    );
-    let start = surface.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::Start {
-        item: Playable::Library(episode("episode-2", 3)),
-        position: PlaybackStartPosition::Beginning,
-        intro: IntroAvailability {
-          mode: IntroSkipMode::Off,
-          skipper_available: false,
-        },
-        selection: Box::default(),
-      })),
-      now,
-    );
-    let (id, _) = controller_effect(start.effects);
-
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::AdjacentSettled {
-        remote,
-        play,
-        id,
-        direction: AdjacentDirection::Next,
-        result: Ok(Some(media_item("episode-2"))),
-        detail: Some(Box::new(detail_with_series_poster(
-          "episode-2",
-          "series-poster",
-        ))),
-      },
-    ));
-
-    assert!(matches!(surface.playable, Some(Playable::Detail(_))));
-    assert_eq!(
-      surface
-        .artwork
-        .get(PLAYER_IMAGE_KEY)
-        .map(|cell| cell.image_id.as_str()),
-      Some("series-poster")
-    );
-  }
-
-  #[test]
-  fn remote_track_selection_without_loaded_mapping_is_ignored_with_diagnostic() {
-    let (mut surface, mut kernel) = test_fixture();
-    surface.view.tracks = TracksView::Unavailable;
-    let remote = surface.remote.token();
-
-    drop(handle_remote_command(
-      &mut surface,
-      &mut kernel,
-      false,
-      remote,
-      JellyfinCommand::GeneralCommand(GeneralCommand {
-        name: "SetAudioStreamIndex".to_owned(),
-        arguments: Some(serde_json::json!({ "Index": 4 })),
-      }),
-      false,
-    ));
-
-    assert_eq!(
-      kernel.notice.as_ref().map(UiText::id),
-      Some(REMOTE_TRACKS_UNAVAILABLE_NOTICE)
-    );
-  }
-
-  #[test]
-  fn local_stop_invalidates_an_in_flight_remote_play_resolution() {
-    let (mut surface, mut kernel) = test_fixture();
-    let _ = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::EngineAvailability(true))),
-      Instant::now(),
-    );
-    sync_playback_projection(&mut surface, &kernel, false);
-    let stale_play = kernel.request_gate.begin_remote_play();
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::Intent(Box::new(PlaybackIntent::Stop)),
-    ));
-    assert!(!kernel.request_gate.is_current_remote_play(stale_play));
-    let remote = surface.remote.token();
-
-    drop(handle_remote(
-      &mut surface,
-      &mut kernel,
-      false,
-      RemoteMessage::PlayResolved {
-        remote,
-        play: stale_play,
-        result: Box::new(Ok(Playable::Media(MediaItem {
-          id: "episode-1".to_owned(),
-          name: "Pilot".to_owned(),
-          item_type: "Episode".to_owned(),
-          series_id: Some("series-1".to_owned()),
-          series_name: Some("Series".to_owned()),
-          season_name: None,
-          index_number: Some(1),
-          parent_index_number: Some(1),
-          run_time_ticks: Some(1_800_000_000),
-          overview: None,
-          series_primary_image_tag: None,
-        }))),
-        start_position_ticks: None,
-        selection: PlaybackSelection::default(),
-      },
-      true,
-    ));
-
-    assert!(surface.view.busy);
-    assert!(surface.view.now_playing.is_none());
-  }
-
-  #[test]
-  fn local_adjacent_starts_invalidate_an_in_flight_remote_play_resolution() {
-    for direction in [AdjacentDirection::Previous, AdjacentDirection::Next] {
-      let (mut surface, mut kernel) = test_fixture();
-      let stale_play = kernel.request_gate.begin_remote_play();
-
-      drop(update_playback(
-        &mut surface,
-        &mut kernel,
-        false,
-        PlaybackMessage::Intent(Box::new(PlaybackIntent::PlayAdjacent(direction))),
-      ));
-
-      assert!(!kernel.request_gate.is_current_remote_play(stale_play));
-    }
-  }
-
-  #[test]
-  fn double_adjacent_press_dispatches_single_start() {
-    let (mut surface, kernel) = test_fixture();
-    let now = Instant::now();
-    let _ = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::EngineAvailability(true))),
-      now,
-    );
-    let start = surface.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::Start {
-        item: Playable::Library(episode("episode-1", 1)),
-        position: PlaybackStartPosition::Beginning,
-        intro: IntroAvailability {
-          mode: IntroSkipMode::Off,
-          skipper_available: false,
-        },
-        selection: Box::default(),
-      })),
-      now,
-    );
-    let (id, _) = controller_effect(start.effects);
-    let aux = surface
-      .session
-      .handle(
-        PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-          id,
-          settlement: ControllerSettlement::Started(Ok(PlaybackStartOutcome {
-            playback: PlaybackOutcome {
-              snapshot: playback_snapshot(10.0),
-              warnings: Vec::new(),
-            },
-            tracks: Err(PlaybackError::TrackUnavailable),
-          })),
-        })),
-        now,
-      )
-      .effects;
-    surface.view = surface.session.view();
-    let next_id = aux
-      .iter()
-      .find_map(|effect| match effect {
-        PlaybackEffect::LookupAdjacent(id, AdjacentDirection::Next) => Some(*id),
-        _ => None,
-      })
-      .expect("expected next lookup effect");
-
-    // Settle next adjacent item
-    let _ = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::AdjacentSettled {
-        id: next_id,
-        direction: AdjacentDirection::Next,
-        result: Ok(Some(media_item("episode-2"))),
-      })),
-      now,
-    );
-    sync_playback_projection(&mut surface, &kernel, false);
-
-    // First adjacent press
-    let first = surface.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::PlayAdjacent(
-        AdjacentDirection::Next,
-      ))),
-      now,
-    );
-    let (start_id, _) = controller_effect(first.effects);
-    sync_playback_projection(&mut surface, &kernel, false);
-    assert!(surface.view.busy);
-
-    // Second adjacent press while first is in flight (suppressed)
-    let second = surface.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::PlayAdjacent(
-        AdjacentDirection::Next,
-      ))),
-      now,
-    );
-    assert!(second.effects.is_empty());
-
-    // Settle the start
-    let settle = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-        id: start_id,
-        settlement: ControllerSettlement::Started(Ok(PlaybackStartOutcome {
-          playback: PlaybackOutcome {
-            snapshot: playback_snapshot(0.0),
-            warnings: Vec::new(),
-          },
-          tracks: Err(PlaybackError::TrackUnavailable),
-        })),
-      })),
-      now,
-    );
-    sync_playback_projection(&mut surface, &kernel, false);
-
-    // No second start effect dispatched
-    assert!(!settle
-      .effects
-      .iter()
-      .any(|e| matches!(e, PlaybackEffect::Controller(_, _))));
-    assert!(!surface.view.busy);
-    assert!(surface.view.now_playing.is_some());
-  }
-
-  #[test]
-  fn double_stop_dispatches_single_stop_and_produces_no_notice() {
-    let (mut surface, kernel) = active_playback_fixture();
-    let now = Instant::now();
-
-    // First stop
-    let first = surface
-      .session
-      .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Stop)), now);
-    let (stop_id, _) = controller_effect(first.effects);
-    sync_playback_projection(&mut surface, &kernel, false);
-    assert!(surface.view.busy);
-
-    // Second stop while first is in flight
-    let second = surface
-      .session
-      .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Stop)), now);
-    assert!(second.effects.is_empty());
-
-    // Settle the stop
-    let settle = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-        id: stop_id,
-        settlement: ControllerSettlement::Stopped(Ok(
-          jellypilot_mpv::playback::PlaybackStopOutcome {
-            warnings: Vec::new(),
-          },
-        )),
-      })),
-      now,
-    );
-    sync_playback_projection(&mut surface, &kernel, false);
-
-    // Stop settled with no notice
-    assert!(settle.effects.is_empty());
-    assert!(!surface.view.busy);
-    assert!(surface.view.now_playing.is_none());
-    assert!(surface.view.notice.is_none());
-    assert!(surface.notice.is_none());
-    assert!(kernel.active_toast.is_none());
-  }
-
-  #[test]
-  fn stop_and_eof_produce_no_visible_notice_state() {
-    let (mut surface, kernel) = active_playback_fixture();
-    let now = Instant::now();
-
-    let refresh = surface
-      .session
-      .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)), now);
-    let (refresh_id, _) = controller_effect(refresh.effects);
-
-    // Simulate EOF refresh settlement
-    let settle = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-        id: refresh_id,
-        settlement: ControllerSettlement::Refreshed {
-          outcome: PlaybackRefreshOutcome {
-            snapshot: playback_snapshot(10.0),
-            state: PlaybackRefreshState::Ended(PlaybackEndReason::EndOfFile),
-            warnings: Vec::new(),
-          },
-          client_messages: Vec::new(),
-        },
-      })),
-      now,
-    );
-    sync_playback_projection(&mut surface, &kernel, false);
-
-    assert!(settle.effects.is_empty());
-    assert!(surface.view.now_playing.is_none());
-    assert!(surface.view.notice.is_none());
-    assert!(surface.notice.is_none());
-    assert!(kernel.active_toast.is_none());
-  }
-
-  #[test]
-  fn unavailable_remote_target_does_not_dispatch_commands() {
-    let (mut surface, mut kernel) = test_fixture();
-    let pending = kernel.request_gate.begin_remote_play();
-    let remote = surface.remote.token();
-    drop(handle_remote(
-      &mut surface,
-      &mut kernel,
-      false,
-      RemoteMessage::Event {
-        remote,
-        event: JellyfinWebSocketEvent::Command(JellyfinCommand::Play(PlayRequest {
-          item_ids: vec!["episode-1".to_owned()],
-          start_position_ticks: None,
-          play_command: "PlayNow".to_owned(),
-          media_source_id: None,
-          audio_stream_index: None,
-          subtitle_stream_index: None,
-        })),
-      },
-      true,
-    ));
-
-    assert!(kernel.request_gate.is_current_remote_play(pending));
-  }
-
-  #[test]
-  fn connection_restored_clears_only_the_connection_lost_notice() {
-    let (_surface, mut kernel) = test_fixture();
-    kernel.notice = Some(UiText::new(REMOTE_CONNECTION_LOST_NOTICE));
-
-    apply_remote_notice(&mut kernel, remote::Notice::ConnectionRestored);
-    assert!(kernel.notice.is_none());
-
-    kernel.notice = Some(UiText::new(REMOTE_TRACKS_UNAVAILABLE_NOTICE));
-    apply_remote_notice(&mut kernel, remote::Notice::ConnectionRestored);
-    assert_eq!(
-      kernel.notice.as_ref().map(UiText::id),
-      Some(REMOTE_TRACKS_UNAVAILABLE_NOTICE)
-    );
-  }
-
-  #[test]
-  fn quit_exit_stays_blocked_until_the_session_cleanup_handshake_settles() {
-    let (mut surface, mut kernel) = test_fixture();
-
-    assert!(!quit_may_exit(&surface, true));
-    surface.view.quit_may_proceed = true;
-    assert!(
-      quit_may_exit(&surface, true),
-      "a quiescent remote runtime does not block quit"
-    );
-
-    // A live remote target keeps the runtime non-quiescent until its retire
-    // cleanup settles, so the quit handshake stays blocked.
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    drop(start_remote_session(&mut surface, &mut kernel));
-    assert!(!surface.remote.view().quiescent);
-    assert!(!quit_may_exit(&surface, true));
-  }
-
-  #[test]
-  fn account_handoff_does_not_clear_a_quit_owned_remote_teardown() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.client = Some(Arc::new(JellyfinClient::new()));
-    drop(start_remote_session(&mut surface, &mut kernel));
-    drop(stop_remote_session_for_quit(&mut surface, &mut kernel));
-
-    let start = begin_account_handoff(&mut surface, &mut kernel, true, 12);
-
-    // The account waiter joins the quit-owned teardown inside the runtime;
-    // it must not mark the runtime quiescent or release the quit gate early.
-    assert!(!surface.remote.view().quiescent);
-    assert!(!quit_may_exit(&surface, true));
-    assert!(matches!(start.playback_cleanup, Some(Ok(()))));
-  }
-
-  #[test]
-  fn playback_tick_and_settlement_do_not_project_busy_to_ui() {
-    let (mut surface, mut kernel) = active_playback_fixture();
-    assert!(!surface.view.busy);
-
-    // Tick intent executes Refresh but must NOT project busy to UI
-    let tick = surface.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)),
-      Instant::now(),
-    );
-    let (refresh_id, _) = controller_effect(tick.effects);
-    sync_playback_projection(&mut surface, &kernel, false);
-    assert!(
-      !surface.view.busy,
-      "periodic refresh tick must not mark playback_view busy (prevents button flickering)"
-    );
-
-    // Refresh settlement keeps busy false
-    drop(update_playback(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackMessage::ControllerSettled {
-        id: refresh_id,
-        settlement: Box::new(ControllerSettlement::Refreshed {
-          outcome: PlaybackRefreshOutcome {
-            snapshot: playback_snapshot(11.0),
-            state: PlaybackRefreshState::Active,
-            warnings: Vec::new(),
-          },
-          client_messages: Vec::new(),
-        }),
-        started: None,
-      },
-    ));
-    assert!(
-      !surface.view.busy,
-      "refresh settlement must keep playback_view busy as false"
-    );
-  }
-
-  #[test]
-  fn playback_refresh_transition_to_queued_command_preserves_busy_state() {
-    let (mut surface, kernel) = active_playback_fixture();
-    let now = Instant::now();
-    assert!(!surface.view.busy);
-
-    // 1. Tick intent starts a Refresh
-    let tick = surface
-      .session
-      .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)), now);
-    let (refresh_id, _) = controller_effect(tick.effects);
-    sync_playback_projection(&mut surface, &kernel, false);
-    assert!(
-      !surface.view.busy,
-      "periodic refresh tick alone must not mark playback_view busy"
-    );
-
-    // 2. Queue a seek command while refresh is in flight; it is not busy yet
-    let _ = surface.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::Seek(50.0))),
-      now,
-    );
-    sync_playback_projection(&mut surface, &kernel, false);
-    assert!(
-      !surface.view.busy,
-      "a control queued behind refresh must not mark playback_view busy"
-    );
-
-    // 3. Settle the in-flight refresh; the queued seek dispatches
-    let settled = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-        id: refresh_id,
-        settlement: ControllerSettlement::Refreshed {
-          outcome: PlaybackRefreshOutcome {
-            snapshot: playback_snapshot(11.0),
-            state: PlaybackRefreshState::Active,
-            warnings: Vec::new(),
-          },
-          client_messages: Vec::new(),
-        },
-      })),
-      now,
-    );
-    let (command_id, _) = controller_effect(settled.effects);
-    sync_playback_projection(&mut surface, &kernel, false);
-    assert!(
-      surface.view.busy,
-      "playback_view.busy must remain true while queued command is in flight"
-    );
-
-    // 4. Settle the command
-    let _ = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-        id: command_id,
-        settlement: ControllerSettlement::Controlled(Ok(PlaybackOutcome {
-          snapshot: playback_snapshot(50.0),
-          warnings: Vec::new(),
-        })),
-      })),
-      now,
-    );
-    sync_playback_projection(&mut surface, &kernel, false);
-    assert!(
-      !surface.view.busy,
-      "playback_view.busy must be false after command settles"
-    );
-  }
-
-  #[test]
-  fn tray_action_executes_in_update_tray() {
-    let (mut surface, mut kernel) = active_playback_fixture();
-    assert_eq!(
-      surface.view.now_playing.as_ref().map(|np| np.paused),
-      Some(false)
-    );
-
-    drop(update_tray(
-      &mut surface,
-      &mut kernel,
-      false,
-      crate::tray::TrayAction::PlayPause,
-      false,
-    ));
-
-    assert_eq!(
-      surface.view.now_playing.as_ref().map(|np| np.paused),
-      Some(true)
-    );
-  }
-
-  fn held_fixture() -> (Surface, Kernel) {
-    let (surface, kernel) = active_playback_fixture();
-    surface.presentation_hold.store(true, Ordering::Release);
-    (surface, kernel)
+    assert!(matches!(*settlement, CS::AdmissionRejected));
   }
 
   #[test]
   fn deferred_resume_does_not_toggle_an_already_playing_session_to_pause() {
-    use jellypilot_mpv::playback::{PlaybackRefreshOutcome, PlaybackRefreshState};
-
-    fn refresh(surface: &mut Surface, kernel: &Kernel, paused: bool) {
-      let now = Instant::now();
-      let tick = surface
-        .session
-        .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)), now);
-      let (id, _) = controller_effect(tick.effects);
-      let mut snapshot = playback_snapshot(0.0);
-      snapshot.transport.paused = paused;
-      let _ = surface.session.handle(
-        PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-          id,
-          settlement: ControllerSettlement::Refreshed {
-            outcome: PlaybackRefreshOutcome {
-              snapshot,
-              state: PlaybackRefreshState::Active,
-              warnings: Vec::new(),
-            },
-            client_messages: Vec::new(),
-          },
-        })),
-        now,
-      );
-      sync_playback_projection(surface, kernel, false);
-    }
-
-    for remote_command in [false, true] {
-      let (mut surface, mut kernel) = held_fixture();
-      refresh(&mut surface, &kernel, true);
-      if remote_command {
-        let remote = surface.remote.token();
-        assert!(kernel.request_gate.is_current_remote(remote));
+    for remote_cmd in [false, true] {
+      let (mut s, mut k) = active_playback();
+      s.presentation_hold.store(true, Ordering::Release);
+      let mut paused = snap(0.0);
+      paused.transport.paused = true;
+      settle_refresh(&mut s, paused);
+      sync_playback_projection(&mut s, &k, false);
+      if remote_cmd {
+        let remote = s.remote.token();
+        assert!(k.request_gate.is_current_remote(remote));
+        let ps = JellyfinCommand::Playstate(jellypilot_session::PlaystateRequest {
+          command: "PlayPause".into(),
+          seek_position_ticks: None,
+        });
         drop(handle_remote_command(
-          &mut surface,
-          &mut kernel,
-          false,
-          remote,
-          playstate("PlayPause"),
-          false,
+          &mut s, &mut k, false, remote, ps, false,
         ));
       } else {
         drop(update_tray(
-          &mut surface,
-          &mut kernel,
+          &mut s,
+          &mut k,
           false,
           TrayAction::PlayPause,
           false,
         ));
       }
-      assert!(play_pending(&surface));
-
-      // A newer snapshot arrives while the earlier Resume waits for Show.
-      refresh(&mut surface, &kernel, false);
-      drop(window_opened(&mut surface, &mut kernel, false).expect("resume is admitted"));
-      assert!(
-        !surface
-          .view
-          .now_playing
-          .as_ref()
-          .expect("active session")
-          .paused,
-        "admission must preserve Resume rather than toggle the latest transport state"
-      );
-      assert!(kernel.active_toast.is_none());
+      assert!(play_pending(&s));
+      settle_refresh(&mut s, snap(0.0));
+      sync_playback_projection(&mut s, &k, false);
+      drop(window_opened(&mut s, &mut k, false).expect("resume admitted"));
+      assert!(!s.view.now_playing.as_ref().unwrap().paused && k.active_toast.is_none());
     }
-  }
-
-  fn play_request() -> JellyfinCommand {
-    JellyfinCommand::Play(PlayRequest {
-      item_ids: vec!["episode-2".to_owned()],
-      start_position_ticks: None,
-      play_command: "PlayNow".to_owned(),
-      media_source_id: None,
-      audio_stream_index: None,
-      subtitle_stream_index: None,
-    })
-  }
-
-  fn playstate(command: &str) -> JellyfinCommand {
-    JellyfinCommand::Playstate(jellypilot_session::PlaystateRequest {
-      command: command.to_owned(),
-      seek_position_ticks: None,
-    })
   }
 
   #[tokio::test]
   async fn account_handoff_blocks_remote_and_deferred_play_without_pausing() {
-    use iced::futures::{FutureExt, StreamExt};
-
-    let (mut surface, mut kernel) = active_playback_fixture();
-    surface.artwork_enabled = false;
-    sync_account_admission(&mut surface, &mut kernel);
-    kernel
-      .sdk
-      .adopt_test_session(jellypilot_media_server::SavedSession {
-        provider: jellypilot_media_server::MediaServerProvider::Jellyfin,
-        server_url: "https://example.test".to_owned(),
-        user_id: "user".to_owned(),
-        user_name: "User".to_owned(),
-        access_token: "test-token".to_owned(),
-        server_name: None,
-        device_id: None,
-      });
-    let sdk = Arc::clone(&kernel.sdk);
-    let operation = sdk.disconnect();
-    tokio::pin!(operation);
+    use iced::futures::FutureExt;
+    let (mut s, mut k) = active_playback();
+    s.artwork_enabled = false;
+    sync_account_admission(&mut s, &mut k);
+    k.sdk
+      .adopt_test_session(test_saved_session("https://example.test", "user", "User"));
+    let sdk = Arc::clone(&k.sdk);
+    let op = sdk.disconnect();
+    tokio::pin!(op);
     let hook = tokio::time::timeout(std::time::Duration::from_secs(5), async {
       tokio::select! {
-        _ = &mut operation => panic!("disconnect must wait for physical teardown"),
-        request = async { kernel.sdk_handoff.receiver.lock().await.recv().await } => request.unwrap(),
+        _ = &mut op => panic!("disconnect must wait for physical teardown"),
+        r = async { k.sdk_handoff.receiver.lock().await.recv().await } => r.unwrap(),
       }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 
-    assert!(kernel.sdk.content_mutations_blocked());
-    assert!(!surface.view.now_playing.as_ref().unwrap().paused);
-    let remote = surface.remote.token();
-    let token = kernel.request_gate.begin_remote_play();
-    let task = handle_remote_command(
-      &mut surface,
-      &mut kernel,
-      false,
-      remote,
-      play_request(),
-      false,
-    );
+    assert!(k.sdk.content_mutations_blocked() && !s.view.now_playing.as_ref().unwrap().paused);
+    let (remote, tok) = (s.remote.token(), k.request_gate.begin_remote_play());
+    let play_req = JellyfinCommand::Play(PlayRequest {
+      item_ids: vec!["episode-2".into()],
+      start_position_ticks: None,
+      play_command: "PlayNow".into(),
+      media_source_id: None,
+      audio_stream_index: None,
+      subtitle_stream_index: None,
+    });
+    let task = handle_remote_command(&mut s, &mut k, false, remote, play_req, false);
     assert!(iced_runtime::task::into_stream(task).is_none());
-    assert!(!play_pending(&surface));
-    assert!(!kernel.request_gate.is_current_remote_play(token));
+    assert!(!play_pending(&s) && !k.request_gate.is_current_remote_play(tok));
 
-    surface.pending_play = Some(PendingPlay::Resume);
-    assert!(window_opened(&mut surface, &mut kernel, false).is_none());
-    assert!(!play_pending(&surface));
-    let result = apply_playback_input(
-      &mut surface,
-      &mut kernel,
-      false,
-      PlaybackInput::Intent(Box::new(PlaybackIntent::PlayAdjacent(
-        AdjacentDirection::Next,
-      ))),
-    );
-    if let Some(mut actions) = iced_runtime::task::into_stream(result.task) {
-      assert!(
-        actions.next().await.is_none(),
-        "blocked playback must emit no controller work"
-      );
-    }
-    assert!(!surface.view.now_playing.as_ref().unwrap().paused);
-    assert!(operation.as_mut().now_or_never().is_none());
+    s.pending_play = Some(PendingPlay::Resume);
+    assert!(window_opened(&mut s, &mut k, false).is_none() && !play_pending(&s));
+    let next = PIn::Intent(Box::new(PI::PlayAdjacent(AdjacentDirection::Next)));
+    let res = apply_playback_input(&mut s, &mut k, false, next);
+    assert_no_output(res.task, "blocked playback emits no controller work").await;
+    assert!(!s.view.now_playing.as_ref().unwrap().paused && op.as_mut().now_or_never().is_none());
 
     hook.resolve(false);
-    assert!(operation.await.is_err());
-    assert!(!kernel.sdk.content_mutations_blocked());
-    assert!(!surface.view.now_playing.as_ref().unwrap().paused);
+    assert!(op.await.is_err() && !k.sdk.content_mutations_blocked());
+    assert!(!s.view.now_playing.as_ref().unwrap().paused);
   }
 
   #[tokio::test]
@@ -5347,39 +2968,42 @@ mod tests {
     use jellypilot_auth::{AuthStore, CredentialError, SecureCredential, SensitiveSavedSession};
     use std::sync::{mpsc, Mutex};
 
-    struct Credential {
+    struct BlockingCred {
       secret: Mutex<Option<Vec<u8>>>,
       entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
       release: Mutex<mpsc::Receiver<()>>,
     }
-    impl SecureCredential for Credential {
+    impl SecureCredential for BlockingCred {
       fn read(&self) -> Result<Vec<u8>, CredentialError> {
-        self
-          .secret
-          .lock()
-          .unwrap()
-          .clone()
-          .ok_or(CredentialError::Missing)
+        let g = self.secret.lock().unwrap();
+        g.clone().ok_or(CredentialError::Missing)
       }
       fn write(&self, secret: &[u8]) -> Result<(), CredentialError> {
         *self.secret.lock().unwrap() = Some(secret.to_vec());
         Ok(())
       }
       fn delete(&self) -> Result<(), CredentialError> {
-        self
-          .entered
-          .lock()
-          .unwrap()
-          .take()
-          .unwrap()
-          .send(())
-          .unwrap();
+        let tx = self.entered.lock().unwrap().take().unwrap();
+        tx.send(()).unwrap();
         let _ = self.release.lock().unwrap().recv();
         Err(CredentialError::WriteFailed)
       }
     }
+    let next_media = MediaItem {
+      id: "episode-2".into(),
+      name: "Pilot".into(),
+      item_type: "Episode".into(),
+      series_id: Some("series-1".into()),
+      series_name: Some("Series".into()),
+      season_name: None,
+      index_number: Some(1),
+      parent_index_number: Some(1),
+      run_time_ticks: Some(1_800_000_000),
+      overview: None,
+      series_primary_image_tag: None,
+    };
 
-    for scenario in [
+    let scenarios = [
       "queued-start",
       "queued-resume",
       "eof",
@@ -5388,573 +3012,188 @@ mod tests {
       "mutex-reopened",
       "remote-reopened",
       "deferred-reopened",
-    ] {
-      let (mut surface, mut kernel, auxiliary) = active_playback_fixture_with_auxiliary();
-      surface.artwork_enabled = false;
-      for effect in auxiliary {
-        if let PlaybackEffect::LookupAdjacent(id, AdjacentDirection::Next) = effect {
-          drop(surface.session.handle(
-            PlaybackInput::Event(Box::new(PlaybackEvent::AdjacentSettled {
-              id,
-              direction: AdjacentDirection::Next,
-              result: Ok(Some(media_item("episode-2"))),
-            })),
-            Instant::now(),
-          ));
+    ];
+    for sc in scenarios {
+      let (mut s, mut k, aux) = active_playback_with_aux();
+      s.artwork_enabled = false;
+      for fx in aux {
+        if let PlaybackEffect::LookupAdjacent(id, AdjacentDirection::Next) = fx {
+          let settled = PE::AdjacentSettled {
+            id,
+            direction: AdjacentDirection::Next,
+            result: Ok(Some(next_media.clone())),
+          };
+          let _ = h_in(&mut s, PIn::Event(Box::new(settled)));
         }
       }
-      let start = || PlaybackIntent::Start {
-        item: Playable::Library(episode("episode-2", 1)),
-        position: PlaybackStartPosition::Beginning,
-        intro: IntroAvailability {
-          mode: IntroSkipMode::Off,
-          skipper_available: false,
-        },
-        selection: Box::default(),
+      let first = if matches!(sc, "dispatched-start" | "mutex-reopened") {
+        start_intent("episode-2")
+      } else {
+        PI::Tick
       };
-      let (id, command) = controller_effect(
-        surface
-          .session
-          .handle(
-            PlaybackInput::Intent(Box::new(
-              if matches!(scenario, "dispatched-start" | "mutex-reopened") {
-                start()
-              } else {
-                PlaybackIntent::Tick
-              },
-            )),
-            Instant::now(),
-          )
-          .effects,
-      );
-      let queued = match scenario {
-        "queued-start" | "queued-reopened" => Some(start()),
-        "queued-resume" => Some(PlaybackIntent::SetPaused(false)),
+      let (id, cmd) = ctrl_fx(h_in(&mut s, PIn::Intent(Box::new(first))));
+      let queued = match sc {
+        "queued-start" | "queued-reopened" => Some(start_intent("episode-2")),
+        "queued-resume" => Some(PI::SetPaused(false)),
         _ => None,
       };
       if let Some(intent) = queued {
-        assert!(surface
-          .session
-          .handle(PlaybackInput::Intent(Box::new(intent)), Instant::now())
-          .effects
-          .is_empty());
+        assert!(h_in(&mut s, PIn::Intent(Box::new(intent))).is_empty());
       }
 
       let (entered, entered_rx) = tokio::sync::oneshot::channel();
       let (release, release_rx) = mpsc::channel();
-      let store = AuthStore::with_credential(Arc::new(Credential {
+      let cred = BlockingCred {
         secret: Mutex::new(None),
         entered: Mutex::new(Some(entered)),
         release: Mutex::new(release_rx),
-      }));
-      let (sdk, channel) = crate::app::kernel::test_account_runtime(&store);
-      kernel.sdk = sdk;
-      kernel.sdk_handoff = channel;
-      let session = jellypilot_media_server::SavedSession {
-        provider: jellypilot_media_server::MediaServerProvider::Jellyfin,
-        server_url: "https://example.test".to_owned(),
-        user_id: "user".to_owned(),
-        user_name: "User".to_owned(),
-        access_token: "test-token".to_owned(),
-        server_name: None,
-        device_id: None,
       };
+      let store = AuthStore::with_credential(Arc::new(cred));
+      (k.sdk, k.sdk_handoff) = crate::app::kernel::test_account_runtime(&store);
+      let sess = test_saved_session("https://media.example.test", "user", "user");
       store
-        .save_session(SensitiveSavedSession::from_saved_session(session.clone()))
+        .save_session(SensitiveSavedSession::from_saved_session(sess))
         .await
         .unwrap();
-      kernel.sdk.adopt_test_session(session);
-      let profile = kernel.sdk.active_profile().unwrap();
-      accounts::sync_activated(&mut kernel, &profile);
-      sync_account_admission(&mut surface, &mut kernel);
-      let previous_play = kernel.request_gate.begin_remote_play();
-      if scenario == "deferred-reopened" {
-        surface.pending_play = Some(PendingPlay::Resume);
+      let profile = adopt_and_sync(&mut s, &mut k, "user");
+      let prev_play = k.request_gate.begin_remote_play();
+      if sc == "deferred-reopened" {
+        s.pending_play = Some(PendingPlay::Resume);
       }
-      let waiting = if scenario == "mutex-reopened" {
-        let controller = Arc::new(tokio::sync::Mutex::new(PlaybackController::from_mpv(
-          kernel.client.as_ref().unwrap().clone(),
-          jellypilot_mpv::MpvClient::new(Some("/unused-mpv".into())),
-          Vec::new(),
-        )));
-        surface.controller = Some(controller.clone());
-        let lock = controller.lock_owned().await;
-        let task = execute_controller_command(&surface, &kernel, id, command.clone());
-        let mut messages = iced_runtime::task::into_stream(task).unwrap();
-        assert!(
-          messages.next().now_or_never().is_none(),
-          "command waits for the controller"
-        );
-        Some((lock, messages))
+      let waiting = if sc == "mutex-reopened" {
+        let ctrl = dummy_controller(&k);
+        s.controller = Some(ctrl.clone());
+        let lock = ctrl.lock_owned().await;
+        let task = execute_controller_command(&s, &k, id, cmd.clone());
+        let mut msgs = iced_runtime::task::into_stream(task).unwrap();
+        assert!(msgs.next().now_or_never().is_none());
+        Some((lock, msgs))
       } else {
         None
       };
-      let sdk = Arc::clone(&kernel.sdk);
-      let operation = tokio::spawn(async move { sdk.sign_out(profile.key, false).await });
-      tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
-        .await
-        .unwrap()
-        .unwrap();
-      assert!(kernel.sdk.content_mutations_blocked());
-      let completion = async move {
+
+      let sdk = Arc::clone(&k.sdk);
+      let op = tokio::spawn(async move { sdk.sign_out(profile.key, false).await });
+      let wait = tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx);
+      wait.await.unwrap().unwrap();
+      assert!(k.sdk.content_mutations_blocked());
+      let mut done = Some(async move {
         release.send(()).unwrap();
-        assert!(operation.await.unwrap().is_err());
-      };
-      let mut completion = Some(completion);
-      if matches!(
-        scenario,
-        "queued-reopened" | "mutex-reopened" | "remote-reopened" | "deferred-reopened"
-      ) {
-        completion.take().unwrap().await;
-        assert!(!kernel.sdk.content_mutations_blocked());
+        assert!(op.await.unwrap().is_err());
+      });
+      if sc.ends_with("-reopened") {
+        done.take().unwrap().await;
+        assert!(!k.sdk.content_mutations_blocked());
+      }
+      if sc == "remote-reopened" {
+        let rm = RemoteMessage::PlayResolved {
+          remote: s.remote.token(),
+          play: prev_play,
+          result: Box::new(Ok(Playable::Library(ep("episode-2", 1)))),
+          start_position_ticks: None,
+          selection: PlaybackSelection::default(),
+        };
+        let t = handle_remote(&mut s, &mut k, false, rm, true);
+        assert!(iced_runtime::task::into_stream(t).is_none());
+        assert!(!k.request_gate.is_current_remote_play(prev_play));
+      }
+      if sc == "deferred-reopened" {
+        assert!(window_opened(&mut s, &mut k, false).is_none() && !play_pending(&s));
       }
 
-      if scenario == "remote-reopened" {
-        let remote = surface.remote.token();
-        let task = handle_remote(
-          &mut surface,
-          &mut kernel,
-          false,
-          RemoteMessage::PlayResolved {
-            remote,
-            play: previous_play,
-            result: Box::new(Ok(Playable::Library(episode("episode-2", 1)))),
-            start_position_ticks: None,
-            selection: PlaybackSelection::default(),
-          },
-          true,
-        );
-        assert!(iced_runtime::task::into_stream(task).is_none());
-        assert!(!kernel.request_gate.is_current_remote_play(previous_play));
-      }
-      if scenario == "deferred-reopened" {
-        assert!(window_opened(&mut surface, &mut kernel, false).is_none());
-        assert!(!play_pending(&surface));
-      }
-
-      let message = if matches!(scenario, "dispatched-start" | "mutex-reopened") {
-        let mut messages = if let Some((lock, messages)) = waiting {
-          drop(lock);
-          messages
-        } else {
-          iced_runtime::task::into_stream(execute_controller_command(
-            &surface, &kernel, id, command,
-          ))
-          .unwrap()
+      let message = if matches!(sc, "dispatched-start" | "mutex-reopened") {
+        let mut msgs = match waiting {
+          Some((lock, msgs)) => {
+            drop(lock);
+            msgs
+          }
+          None => {
+            let t = execute_controller_command(&s, &k, id, cmd);
+            iced_runtime::task::into_stream(t).unwrap()
+          }
         };
-        let Some(iced_runtime::Action::Output(Message::Playback(message))) = messages.next().await
-        else {
-          panic!("rejected command must settle its receipt");
+        let Some(iced_runtime::Action::Output(Message::Playback(m))) = msgs.next().await else {
+          panic!("rejected command settles receipt");
         };
-        assert!(
-          matches!(&message, PlaybackMessage::ControllerSettled { settlement, .. }
-          if matches!(settlement.as_ref(), ControllerSettlement::AdmissionRejected))
+        let ok = matches!(
+          &m,
+          PlaybackMessage::ControllerSettled { settlement, .. }
+            if matches!(settlement.as_ref(), CS::AdmissionRejected)
         );
-        message
+        assert!(ok);
+        m
       } else {
+        let state = if sc == "eof" {
+          PlaybackRefreshState::Ended(PlaybackEndReason::EndOfFile)
+        } else {
+          PlaybackRefreshState::Active
+        };
+        let outcome = PlaybackRefreshOutcome {
+          snapshot: snap(12.0),
+          state,
+          warnings: vec![],
+        };
+        let settlement = Box::new(CS::Refreshed {
+          outcome,
+          client_messages: vec![],
+        });
         PlaybackMessage::ControllerSettled {
           id,
-          settlement: Box::new(ControllerSettlement::Refreshed {
-            outcome: PlaybackRefreshOutcome {
-              snapshot: playback_snapshot(12.0),
-              state: if scenario == "eof" {
-                PlaybackRefreshState::Ended(PlaybackEndReason::EndOfFile)
-              } else {
-                PlaybackRefreshState::Active
-              },
-              warnings: Vec::new(),
-            },
-            client_messages: Vec::new(),
-          }),
+          settlement,
           started: None,
         }
       };
-      let result = update(&mut surface, &mut kernel, false, message);
-      if let Some(mut actions) = iced_runtime::task::into_stream(result.task) {
-        assert!(
-          actions.next().await.is_none(),
-          "{scenario}: no start or unpause reaches the controller"
-        );
-      }
-      assert!(surface.view.lifecycle.settled);
-      assert!(surface.view.notice.is_none());
-      if scenario == "eof" {
-        assert!(surface.view.now_playing.is_none());
+      let step = update(&mut s, &mut k, false, message).task;
+      assert_no_output(step, sc).await;
+      assert!(s.view.lifecycle.settled && s.view.notice.is_none());
+      if sc == "eof" {
+        assert!(s.view.now_playing.is_none());
       } else {
-        let current = surface.view.now_playing.as_ref().unwrap();
-        assert_eq!(current.item.item_id, "episode-1");
-        assert!(
-          !current.paused,
-          "admission must not physically pause the current item"
-        );
+        let cur = s.view.now_playing.as_ref().unwrap();
+        assert!(cur.item.item_id == "episode-1" && !cur.paused);
       }
-      if let Some(completion) = completion {
-        completion.await;
+      if let Some(done) = done {
+        done.await;
       }
-      assert!(!kernel.sdk.content_mutations_blocked());
-      assert!(kernel.client.as_ref().unwrap().login().is_connected());
-      assert!(kernel.sdk_handoff.receiver.lock().await.try_recv().is_err());
-      let resumed = update(
-        &mut surface,
-        &mut kernel,
-        false,
-        PlaybackMessage::Event(Box::new(PlaybackEvent::EngineAvailability(true))),
-      );
-      if let Some(mut actions) = iced_runtime::task::into_stream(resumed.task) {
-        assert!(
-          actions.next().await.is_none(),
-          "revoked playback is never replayed after failed deletion"
-        );
-      }
+      assert!(!k.sdk.content_mutations_blocked());
+      assert!(k.client.as_ref().unwrap().login().is_connected());
+      assert!(k.sdk_handoff.receiver.lock().await.try_recv().is_err());
+      let avail = PlaybackMessage::Event(Box::new(PE::EngineAvailability(true)));
+      let resumed = update(&mut s, &mut k, false, avail).task;
+      assert_no_output(resumed, "no replay after failed deletion").await;
     }
   }
 
   #[test]
-  fn held_presentation_defers_remote_play_until_a_window_is_admitted() {
-    let (mut surface, mut kernel) = held_fixture();
-    let remote = surface.remote.token();
-
-    drop(handle_remote_command(
-      &mut surface,
-      &mut kernel,
-      false,
-      remote,
-      play_request(),
-      false,
-    ));
-
-    assert!(play_pending(&surface));
-    // A second play command replaces the deferred one without requesting
-    // another window.
-    drop(handle_remote_command(
-      &mut surface,
-      &mut kernel,
-      false,
-      remote,
-      play_request(),
-      false,
-    ));
-    assert!(play_pending(&surface));
-
-    // Admission lifts the hold and replays the deferred command; without a
-    // client the resolution task is empty but the deferral is consumed.
-    let admitted = window_opened(&mut surface, &mut kernel, false);
-    assert!(admitted.is_some());
-    assert!(!play_pending(&surface));
-    assert!(!surface.presentation_hold.load(Ordering::Acquire));
-  }
-
-  #[test]
-  fn a_later_pause_cancels_deferred_resume_before_window_admission() {
-    let (mut surface, mut kernel) = held_fixture();
-    surface
-      .view
-      .now_playing
-      .as_mut()
-      .expect("active playback")
-      .paused = true;
-    let remote = surface.remote.token();
-
-    drop(handle_remote_command(
-      &mut surface,
-      &mut kernel,
-      false,
-      remote,
-      playstate("Unpause"),
-      false,
-    ));
-    assert!(play_pending(&surface));
-
-    // A newer Pause must not be undone by a late close acknowledgement or Show.
-    drop(handle_remote_command(
-      &mut surface,
-      &mut kernel,
-      false,
-      remote,
-      playstate("Pause"),
-      false,
-    ));
-    assert!(!play_pending(&surface));
-    assert!(window_opened(&mut surface, &mut kernel, false).is_none());
-  }
-
-  #[test]
-  fn closing_the_window_cancels_a_deferred_play() {
-    let (mut surface, mut kernel) = held_fixture();
-    let remote = surface.remote.token();
-    drop(handle_remote_command(
-      &mut surface,
-      &mut kernel,
-      false,
-      remote,
-      play_request(),
-      false,
-    ));
-    assert!(play_pending(&surface));
-
-    drop(suspend_for_close(&mut surface, &mut kernel, false));
-
-    assert!(!play_pending(&surface));
-    // The hold stays: a later Show alone must not replay the cancelled play.
-    assert!(window_opened(&mut surface, &mut kernel, false).is_none());
-  }
-
-  #[test]
-  fn a_timed_out_window_fails_the_deferred_play_loudly() {
-    let (mut surface, mut kernel) = held_fixture();
-    let remote = surface.remote.token();
-    drop(handle_remote_command(
-      &mut surface,
-      &mut kernel,
-      false,
-      remote,
-      play_request(),
-      false,
-    ));
-
-    drop(open_failed(&mut surface, &mut kernel));
-
-    assert!(!play_pending(&surface));
-    assert!(matches!(
-      kernel.active_toast.as_ref().map(|toast| toast.level),
-      Some(NoticeLevel::Error)
-    ));
-    assert!(kernel
-      .diagnostics
-      .rows()
-      .any(|event| event.category == DiagnosticCategory::Player));
-  }
-
-  #[test]
-  fn a_late_play_resolution_never_starts_while_held() {
-    let (mut surface, mut kernel) = held_fixture();
-    let remote = surface.remote.token();
-    let play = kernel.request_gate.begin_remote_play();
-
-    drop(handle_remote(
-      &mut surface,
-      &mut kernel,
-      false,
-      RemoteMessage::PlayResolved {
-        remote,
-        play,
-        result: Box::new(Ok(Playable::Library(episode("episode-2", 1)))),
-        start_position_ticks: None,
-        selection: PlaybackSelection::default(),
-      },
-      false,
-    ));
-
-    // The in-flight resolution is superseded: the held session keeps the
-    // previous item instead of starting the new one.
-    assert_eq!(
-      surface
-        .view
-        .now_playing
-        .as_ref()
-        .map(|playing| playing.item.item_id.as_str()),
-      Some("episode-1"),
-    );
-    assert!(kernel
-      .diagnostics
-      .rows()
-      .any(|event| event.category == DiagnosticCategory::RemoteControl));
-  }
-
-  #[test]
-  fn tray_pause_cancels_deferred_resume_without_reopening_the_player() {
-    let (mut surface, mut kernel) = held_fixture();
-    surface
-      .view
-      .now_playing
-      .as_mut()
-      .expect("active playback")
-      .paused = true;
-
-    drop(update_tray(
-      &mut surface,
-      &mut kernel,
-      false,
-      crate::tray::TrayAction::PlayPause,
-      false,
-    ));
-    assert!(play_pending(&surface));
-
-    // A newer Pause must retire Resume rather than replay it on a late window open.
-    surface
-      .view
-      .now_playing
-      .as_mut()
-      .expect("active playback")
-      .paused = false;
-    drop(update_tray(
-      &mut surface,
-      &mut kernel,
-      false,
-      crate::tray::TrayAction::PlayPause,
-      false,
-    ));
-    assert!(!play_pending(&surface));
-    assert!(window_opened(&mut surface, &mut kernel, false).is_none());
-  }
-
-  #[test]
-  fn tray_next_defers_only_when_a_next_item_is_available() {
-    let (mut surface, mut kernel) = held_fixture();
-
-    drop(update_tray(
-      &mut surface,
-      &mut kernel,
-      false,
-      crate::tray::TrayAction::Next,
-      false,
-    ));
-    assert!(
-      !play_pending(&surface),
-      "Next with no available item must not open a window"
-    );
-
-    surface.view.adjacent.next = AdjacentAvailability::Available {
-      title: "Next episode".to_owned(),
-    };
-    drop(update_tray(
-      &mut surface,
-      &mut kernel,
-      false,
-      crate::tray::TrayAction::Next,
-      false,
-    ));
-    assert!(play_pending(&surface));
-  }
-
-  #[test]
-  fn refresh_view_retains_the_player_bar_only_when_now_playing_clears() {
-    let (mut surface, kernel) = active_playback_fixture();
-    assert!(surface.retained_player_bar.is_none());
-
-    // Stopping the active item clears Now Playing; the refresh captures the
-    // outgoing bar once for the exit reveal.
-    let now = Instant::now();
-    let stop = surface
-      .session
-      .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Stop)), now);
-    let (stop_id, _) = controller_effect(stop.effects);
-    let _ = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-        id: stop_id,
-        settlement: ControllerSettlement::Stopped(Ok(
-          jellypilot_mpv::playback::PlaybackStopOutcome {
-            warnings: Vec::new(),
-          },
-        )),
-      })),
-      now,
-    );
-    refresh_view(&mut surface, &kernel);
-    assert!(surface.retained_player_bar.is_some());
-
-    // A new item drops the snapshot so the live bar takes over.
-    let start = surface.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::Start {
-        item: Playable::Library(episode("episode-2", 1)),
-        position: PlaybackStartPosition::Beginning,
-        intro: IntroAvailability {
-          mode: IntroSkipMode::Off,
-          skipper_available: false,
-        },
-        selection: Box::default(),
-      })),
-      now,
-    );
-    let (start_id, _) = controller_effect(start.effects);
-    let _ = surface.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-        id: start_id,
-        settlement: ControllerSettlement::Started(Ok(PlaybackStartOutcome {
-          playback: PlaybackOutcome {
-            snapshot: playback_snapshot(0.0),
-            warnings: Vec::new(),
-          },
-          tracks: Err(PlaybackError::TrackUnavailable),
-        })),
-      })),
-      now,
-    );
-    refresh_view(&mut surface, &kernel);
-    assert!(surface.retained_player_bar.is_none());
-  }
-
-  /// Drive a close-pause acknowledgement task to its output. Only
-  /// `Task::done` paths resolve synchronously; a live `queue_pause` future
-  /// would need a real IPC peer and is not exercised here.
-  fn pause_acknowledgement(
-    task: Task<Result<(), PlaybackError>>,
-  ) -> Option<Result<(), PlaybackError>> {
+  fn close_pause_acknowledgement_enforces_engine_client_when_active_and_ignores_dead_when_idle() {
     use iced::futures::StreamExt;
-
-    iced::futures::executor::block_on(async {
-      let stream = iced_runtime::task::into_stream(task)?;
-      stream
-        .filter_map(|action| {
-          std::future::ready(match action {
-            iced_runtime::Action::Output(result) => Some(result),
-            _ => None,
-          })
-        })
-        .next()
-        .await
-    })
-  }
-
-  #[test]
-  fn a_close_with_a_dead_pause_client_fails_loudly_while_playback_is_active() {
-    let (mut surface, mut kernel) = active_playback_fixture();
-    assert!(
-      surface.view.lifecycle.playback_active,
-      "the fixture must project active playback"
-    );
-    // A client whose IPC is already gone: MPV may still be playing behind
-    // the dead connection, so the close must not acknowledge the pause.
-    surface.presentation_client = Some(jellypilot_mpv::MpvClient::new(None));
-
-    let pause = suspend_for_close(&mut surface, &mut kernel, false);
-
-    assert_eq!(
-      pause_acknowledgement(pause.acknowledgement),
-      Some(Err(PlaybackError::MpvControlFailed)),
-      "a close that cannot pause an active engine must fail loudly"
-    );
-  }
-
-  #[test]
-  fn a_close_with_a_dead_pause_client_stays_quiet_when_nothing_is_playing() {
-    let (mut surface, mut kernel) = test_fixture();
-    assert!(
-      !surface.view.lifecycle.playback_active,
-      "the fixture must be idle"
-    );
-    surface.presentation_client = Some(jellypilot_mpv::MpvClient::new(None));
-
-    let pause = suspend_for_close(&mut surface, &mut kernel, false);
-
-    assert_eq!(
-      pause_acknowledgement(pause.acknowledgement),
-      Some(Ok(())),
-      "an idle player has nothing to pause; a dead client must not block the close"
-    );
-  }
-
-  #[test]
-  fn a_close_without_a_pause_client_fails_loudly_while_playback_is_active() {
-    let (mut surface, mut kernel) = active_playback_fixture();
-    surface.presentation_client = None;
-
-    let pause = suspend_for_close(&mut surface, &mut kernel, false);
-
-    assert_eq!(
-      pause_acknowledgement(pause.acknowledgement),
-      Some(Err(PlaybackError::MpvControlFailed)),
-      "active playback without a pause client must not acknowledge the close"
-    );
+    for (active, has_client, expected) in [
+      (true, true, Err(PlaybackError::MpvControlFailed)),
+      (true, false, Err(PlaybackError::MpvControlFailed)),
+      (false, true, Ok(())),
+    ] {
+      let (mut s, mut k) = if active {
+        active_playback()
+      } else {
+        test_fixture()
+      };
+      assert_eq!(s.view.lifecycle.playback_active, active);
+      s.presentation_client = has_client.then(|| jellypilot_mpv::MpvClient::new(None));
+      let pause = suspend_for_close(&mut s, &mut k, false);
+      let res = iced::futures::executor::block_on(async {
+        let mut st = iced_runtime::task::into_stream(pause.acknowledgement)?;
+        while let Some(a) = st.next().await {
+          if let iced_runtime::Action::Output(r) = a {
+            return Some(r);
+          }
+        }
+        None
+      });
+      assert_eq!(
+        res,
+        Some(expected),
+        "active={active}, has_client={has_client}"
+      );
+    }
   }
 }

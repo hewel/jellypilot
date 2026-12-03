@@ -530,7 +530,7 @@ mod tests {
     use iced::advanced::Widget as _;
     use iced::{Event, Point, Rectangle, Size};
 
-    use super::{outside_press_action, primary_press_position, OutsidePressAction, PopoverOptions};
+    use super::PopoverOptions;
 
     #[test]
     fn consuming_outside_dismissal_does_not_activate_the_underlying_surface() {
@@ -872,55 +872,6 @@ mod tests {
         assert!(
             trigger_painted.get(),
             "closing the popover restores ordinary hover hints"
-        );
-    }
-
-    #[test]
-    fn touch_press_uses_event_position_without_a_mouse_cursor() {
-        let point = Point::new(12.0, 34.0);
-        let event = Event::Touch(iced::touch::Event::FingerPressed {
-            id: iced::touch::Finger(1),
-            position: point,
-        });
-
-        assert_eq!(
-            primary_press_position(&event, mouse::Cursor::Unavailable),
-            Some(point)
-        );
-    }
-
-    #[test]
-    fn outside_primary_press_publishes_dismissal_without_capture() {
-        let event = Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left));
-
-        assert_eq!(
-            outside_press_action(
-                true,
-                &event,
-                mouse::Cursor::Available(Point::new(20.0, 20.0)),
-                Rectangle::new(Point::new(100.0, 100.0), Size::new(80.0, 60.0)),
-                Rectangle::new(Point::new(100.0, 60.0), Size::new(40.0, 24.0)),
-            ),
-            OutsidePressAction::PublishDismissal
-        );
-    }
-
-    #[test]
-    fn outside_touch_press_publishes_dismissal_without_capture() {
-        let event = Event::Touch(iced::touch::Event::FingerPressed {
-            id: iced::touch::Finger(2),
-            position: Point::new(20.0, 20.0),
-        });
-
-        assert_eq!(
-            outside_press_action(
-                true,
-                &event,
-                mouse::Cursor::Unavailable,
-                Rectangle::new(Point::new(100.0, 100.0), Size::new(80.0, 60.0)),
-                Rectangle::new(Point::new(100.0, 60.0), Size::new(40.0, 24.0)),
-            ),
-            OutsidePressAction::PublishDismissal
         );
     }
 

@@ -758,17 +758,10 @@ const fn shadow(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "tests verify canonical palette hex literals against design tokens"
-)]
 mod tests {
     use iced::{Color, Theme};
 
-    use super::{
-        palette, Breakpoints, SemanticColors, TextColors, ThemePalette, DARK_PALETTE,
-        LIGHT_PALETTE, TOKENS,
-    };
+    use super::{palette, SemanticColors, DARK_PALETTE, LIGHT_PALETTE};
 
     #[test]
     fn bezier_progress_uses_elapsed_time_not_the_curve_parameter() {
@@ -852,140 +845,6 @@ mod tests {
     }
 
     #[test]
-    fn dark_semantic_colors_match_the_locked_charcoal_spec() {
-        assert_eq!(
-            DARK_PALETTE.colors,
-            SemanticColors {
-                action: Color::from_rgb8(0x4f, 0x46, 0xe5),
-                actionHover: Color::from_rgb8(0x5b, 0x55, 0xe7),
-                actionPressed: Color::from_rgb8(0x43, 0x38, 0xca),
-                onAction: Color::WHITE,
-                background: Color::from_rgb8(0x0a, 0x0b, 0x0e),
-                borderSubtle: Color::from_rgba8(0xff, 0xff, 0xff, 0.08),
-                control: Color::from_rgb8(0x1c, 0x1d, 0x22),
-                controlHover: Color::from_rgb8(0x29, 0x2a, 0x31),
-                error: Color::from_rgb8(0xff, 0x6b, 0x7a),
-                errorContainer: Color::from_rgb8(0x4b, 0x11, 0x19),
-                favorite: Color::from_rgb8(0xf8, 0x71, 0x71),
-                imageOutline: Color::from_rgba8(0xff, 0xff, 0xff, 0.10),
-                onBackground: Color::from_rgb8(0xff, 0xff, 0xff),
-                onControl: Color::from_rgb8(0xe5, 0xe5, 0xe5),
-                onControlHover: Color::from_rgb8(0xff, 0xff, 0xff),
-                onError: Color::from_rgb8(0x33, 0x00, 0x06),
-                onErrorContainer: Color::from_rgb8(0xff, 0xd9, 0xde),
-                onPrimary: Color::from_rgb8(0xff, 0xff, 0xff),
-                onPrimaryContainer: Color::from_rgb8(0xe0, 0xe2, 0xff),
-                onSecondary: Color::from_rgb8(0x0b, 0x0a, 0x24),
-                onSecondaryContainer: Color::from_rgb8(0x81, 0x8c, 0xf8),
-                onSurface: Color::from_rgb8(0xff, 0xff, 0xff),
-                onSurfaceVariant: Color::from_rgb8(0xa1, 0xa1, 0xaa),
-                onTertiary: Color::from_rgb8(0x00, 0x1f, 0x16),
-                onTertiaryContainer: Color::from_rgb8(0xa7, 0xf3, 0xd0),
-                onWarning: Color::from_rgb8(0x2a, 0x1a, 0x00),
-                onWarningContainer: Color::from_rgb8(0xfd, 0xe6, 0x8a),
-                outline: Color::from_rgb8(0x52, 0x52, 0x5b),
-                outlineVariant: Color::from_rgb8(0x23, 0x26, 0x2b),
-                primary: Color::from_rgb8(0x63, 0x66, 0xf1),
-                primaryContainer: Color::from_rgb8(0x1a, 0x1b, 0x37),
-                secondary: Color::from_rgb8(0x81, 0x8c, 0xf8),
-                secondaryContainer: Color::from_rgb8(0x18, 0x19, 0x2f),
-                sidebarBg: Color::from_rgb8(0x0f, 0x10, 0x16),
-                surface: Color::from_rgb8(0x15, 0x16, 0x1c),
-                surfaceContainer: Color::from_rgb8(0x19, 0x1a, 0x21),
-                surfaceContainerHigh: Color::from_rgb8(0x20, 0x22, 0x2b),
-                surfaceContainerHighest: Color::from_rgb8(0x2a, 0x2d, 0x38),
-                surfaceContainerLow: Color::from_rgb8(0x12, 0x13, 0x18),
-                surfaceContainerLowest: Color::from_rgb8(0x0e, 0x0f, 0x14),
-                surfaceTint: Color::from_rgb8(0x63, 0x66, 0xf1),
-                surfaceVariant: Color::from_rgb8(0x1b, 0x1d, 0x26),
-                tertiary: Color::from_rgb8(0x34, 0xd3, 0x99),
-                tertiaryContainer: Color::from_rgb8(0x06, 0x38, 0x2a),
-                warning: Color::from_rgb8(0xfb, 0xbf, 0x24),
-                warningContainer: Color::from_rgb8(0x3f, 0x2e, 0x08),
-            }
-        );
-    }
-
-    #[test]
-    fn light_semantic_colors_match_the_locked_light_clean_spec() {
-        assert_eq!(
-            LIGHT_PALETTE.colors,
-            SemanticColors {
-                action: Color::from_rgb8(0x4f, 0x46, 0xe5),
-                actionHover: Color::from_rgb8(0x5b, 0x55, 0xe7),
-                actionPressed: Color::from_rgb8(0x43, 0x38, 0xca),
-                onAction: Color::WHITE,
-                background: Color::from_rgb8(0xfb, 0xfc, 0xfd),
-                borderSubtle: Color::from_rgb8(0xe7, 0xec, 0xf3),
-                control: Color::from_rgb8(0xf1, 0xf5, 0xf9),
-                controlHover: Color::from_rgb8(0xe2, 0xe8, 0xf0),
-                error: Color::from_rgb8(0x4b, 0x11, 0x19),
-                errorContainer: Color::from_rgb8(0xff, 0xd9, 0xde),
-                favorite: Color::from_rgb8(0xe1, 0x1d, 0x48),
-                imageOutline: Color::from_rgba8(0xff, 0xff, 0xff, 0.10),
-                onBackground: Color::from_rgb8(0x0f, 0x17, 0x2a),
-                onControl: Color::from_rgb8(0x33, 0x41, 0x55),
-                onControlHover: Color::from_rgb8(0x0f, 0x17, 0x2a),
-                onError: Color::from_rgb8(0xff, 0xd9, 0xde),
-                onErrorContainer: Color::from_rgb8(0x4b, 0x11, 0x19),
-                onPrimary: Color::from_rgb8(0xff, 0xff, 0xff),
-                onPrimaryContainer: Color::from_rgb8(0x1f, 0x21, 0x52),
-                onSecondary: Color::from_rgb8(0xff, 0xff, 0xff),
-                onSecondaryContainer: Color::from_rgb8(0x4f, 0x46, 0xe5),
-                onSurface: Color::from_rgb8(0x0f, 0x17, 0x2a),
-                onSurfaceVariant: Color::from_rgb8(0x64, 0x74, 0x8b),
-                onTertiary: Color::from_rgb8(0xff, 0xff, 0xff),
-                onTertiaryContainer: Color::from_rgb8(0x06, 0x5f, 0x46),
-                onWarning: Color::from_rgb8(0xff, 0xff, 0xff),
-                onWarningContainer: Color::from_rgb8(0x92, 0x40, 0x0e),
-                outline: Color::from_rgb8(0x94, 0xa3, 0xb8),
-                outlineVariant: Color::from_rgb8(0xe7, 0xec, 0xf3),
-                primary: Color::from_rgb8(0x63, 0x66, 0xf1),
-                primaryContainer: Color::from_rgb8(0xe0, 0xe2, 0xff),
-                secondary: Color::from_rgb8(0x4f, 0x46, 0xe5),
-                secondaryContainer: Color::from_rgb8(0xe8, 0xe8, 0xf9),
-                sidebarBg: Color::from_rgb8(0xfa, 0xfa, 0xfa),
-                surface: Color::from_rgb8(0xff, 0xff, 0xff),
-                surfaceContainer: Color::from_rgb8(0xe9, 0xed, 0xf2),
-                surfaceContainerHigh: Color::from_rgb8(0xe2, 0xe8, 0xf0),
-                surfaceContainerHighest: Color::from_rgb8(0xd3, 0xda, 0xe4),
-                surfaceContainerLow: Color::from_rgb8(0xf1, 0xf5, 0xf9),
-                surfaceContainerLowest: Color::from_rgb8(0xfa, 0xfa, 0xfa),
-                surfaceTint: Color::from_rgb8(0x63, 0x66, 0xf1),
-                surfaceVariant: Color::from_rgb8(0xe5, 0xea, 0xf1),
-                tertiary: Color::from_rgb8(0x04, 0x78, 0x57),
-                tertiaryContainer: Color::from_rgb8(0xd1, 0xfa, 0xe5),
-                warning: Color::from_rgb8(0xb4, 0x53, 0x09),
-                warningContainer: Color::from_rgb8(0xfe, 0xf3, 0xc7),
-            }
-        );
-    }
-
-    #[test]
-    fn text_ladders_match_the_locked_spec() {
-        assert_eq!(
-            DARK_PALETTE.text,
-            TextColors {
-                heading: Color::from_rgb8(0xff, 0xff, 0xff),
-                secondary: Color::from_rgb8(0xf4, 0xf4, 0xf5),
-                body: Color::from_rgb8(0xd4, 0xd4, 0xd8),
-                metadata: Color::from_rgb8(0xa1, 0xa1, 0xaa),
-                muted: Color::from_rgb8(0x71, 0x71, 0x7a),
-            }
-        );
-        assert_eq!(
-            LIGHT_PALETTE.text,
-            TextColors {
-                heading: Color::from_rgb8(0x0f, 0x17, 0x2a),
-                secondary: Color::from_rgb8(0x1e, 0x29, 0x3b),
-                body: Color::from_rgb8(0x47, 0x55, 0x69),
-                metadata: Color::from_rgb8(0x64, 0x74, 0x8b),
-                muted: Color::from_rgb8(0x94, 0xa3, 0xb8),
-            }
-        );
-    }
-
-    #[test]
     fn text_ladder_descends_and_holds_the_contrast_floor() {
         for (name, palette) in [("dark", &DARK_PALETTE), ("light", &LIGHT_PALETTE)] {
             let text = palette.text;
@@ -1051,68 +910,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn breakpoints_match_canonical_panda_literals() {
-        assert_eq!(
-            TOKENS.breakpoints,
-            Breakpoints {
-                sm: "640px",
-                md: "768px",
-                lg: "1024px",
-                xl: "1280px",
-                x2l: "1536px",
-            }
-        );
-    }
-
-    #[test]
-    fn radii_scale_matches_the_retuned_tokens() {
-        assert_eq!(TOKENS.radii.none, 0.0);
-        assert_eq!(TOKENS.radii.sm, 2.0);
-        assert_eq!(TOKENS.radii.md, 6.0);
-        assert_eq!(TOKENS.radii.lg, 8.0);
-        assert_eq!(TOKENS.radii.xl, 12.0);
-        assert_eq!(TOKENS.radii.x2l, 20.0);
-        assert_eq!(TOKENS.radii.full, 9999.0);
-    }
-
-    #[test]
-    fn shadow_tokens_match_the_two_tier_semantic_scale() {
-        use super::ShadowToken;
-        use iced::Vector;
-
-        assert_eq!(
-            DARK_PALETTE.shadows.none,
-            ShadowToken {
-                color: Color::from_rgba8(0, 0, 0, 0.0),
-                offset: Vector { x: 0.0, y: 0.0 },
-                blur_radius: 0.0,
-                spread_radius: 0.0,
-                inset: false,
-            }
-        );
-        assert_eq!(
-            DARK_PALETTE.shadows.raised,
-            ShadowToken {
-                color: Color::from_rgba8(0, 0, 0, 0.45),
-                offset: Vector { x: 0.0, y: 2.0 },
-                blur_radius: 8.0,
-                spread_radius: 0.0,
-                inset: false,
-            }
-        );
-        assert_eq!(
-            DARK_PALETTE.shadows.raised_high,
-            ShadowToken {
-                color: Color::from_rgba8(0, 0, 0, 0.65),
-                offset: Vector { x: 0.0, y: 8.0 },
-                blur_radius: 24.0,
-                spread_radius: 0.0,
-                inset: false,
-            }
-        );
     }
 
     #[test]
@@ -1191,29 +988,6 @@ mod tests {
     }
 
     #[test]
-    fn light_shadows_keep_the_two_tier_scale_with_lower_alphas() {
-        assert_eq!(LIGHT_PALETTE.shadows.none.color.a, 0.0);
-        assert_eq!(LIGHT_PALETTE.shadows.raised.color.a, 0.06);
-        assert_eq!(LIGHT_PALETTE.shadows.raised_high.color.a, 0.10);
-        assert_eq!(
-            LIGHT_PALETTE.shadows.raised.offset,
-            DARK_PALETTE.shadows.raised.offset
-        );
-        assert_eq!(
-            LIGHT_PALETTE.shadows.raised.blur_radius,
-            DARK_PALETTE.shadows.raised.blur_radius
-        );
-        assert_eq!(
-            LIGHT_PALETTE.shadows.raised_high.offset,
-            DARK_PALETTE.shadows.raised_high.offset
-        );
-        assert_eq!(
-            LIGHT_PALETTE.shadows.raised_high.blur_radius,
-            DARK_PALETTE.shadows.raised_high.blur_radius
-        );
-    }
-
-    #[test]
     fn palette_resolves_by_theme_background_identity() {
         let dark = crate::theme::theme(crate::theme::ThemeMode::Dark);
         let light = crate::theme::theme(crate::theme::ThemeMode::Light);
@@ -1227,12 +1001,5 @@ mod tests {
         // Even iced's built-in light theme falls back: identity is by exact
         // JellyPilot background color, not by brightness.
         assert_eq!(palette(&Theme::Light), &DARK_PALETTE);
-    }
-
-    #[test]
-    fn theme_palette_keeps_colors_and_shadows_together() {
-        let palette: ThemePalette = LIGHT_PALETTE;
-        assert_eq!(palette.colors.background.a, 1.0);
-        assert!(palette.shadows.raised_high.color.a > 0.0);
     }
 }

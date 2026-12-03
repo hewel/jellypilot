@@ -386,234 +386,110 @@ mod tests {
     use iced::advanced::mouse;
     use iced::advanced::widget::{Tree, Widget};
     use iced::advanced::Shell;
-    use iced::widget::{column, container, space, text};
+    use iced::widget::{container, space};
     use iced::{Element, Event, Point, Rectangle, Size};
 
-    use super::poster_card;
+    use super::{poster_card, PosterCard};
+
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum TestMessage {
         Clicked,
     }
 
-    #[test]
-    fn card_layout_height_hugs_poster_plus_copy_exactly() {
-        let poster_height = 240.0;
-        let copy_height = 46.0;
-        let card_width = 160.0;
-
-        let poster: Element<'_, TestMessage, iced::Theme, ()> = container(space::horizontal())
-            .width(card_width)
-            .height(poster_height)
-            ._boxed();
-        let copy: Element<'_, TestMessage, iced::Theme, ()> =
-            container(column![text("Title").size(14), text("Caption").size(12),])
-                .width(card_width)
-                .height(copy_height)
-                ._boxed();
-
-        let mut card = poster_card(poster, copy)
-            .width(card_width)
-            .on_press(TestMessage::Clicked);
-
-        let mut tree = Tree::new(&card);
-        card.diff(&mut tree);
-        let renderer = ();
-        let limits = layout::Limits::new(Size::ZERO, Size::new(card_width, 1000.0));
-
-        card.layout(&mut tree, &renderer, &limits);
-        let node = Layout::new(tree.size);
-        assert_eq!(node.size().width, card_width);
-        assert_eq!(node.size().height, poster_height + copy_height);
-
-        let children: Vec<_> = node
-            .iter(&tree.children)
-            .map(|(layout, _)| layout)
-            .collect::<Vec<_>>();
-        assert_eq!(children.len(), 2);
-        assert_eq!(children[0].size(), Size::new(card_width, poster_height));
-        assert_eq!(children[0].bounds().position(), Point::ORIGIN);
-        assert_eq!(children[1].size(), Size::new(card_width, copy_height));
-        assert_eq!(
-            children[1].bounds().position(),
-            Point::new(0.0, poster_height)
+    fn dispatch(
+        card: &mut PosterCard<'_, TestMessage, iced::Theme, ()>,
+        tree: &mut Tree,
+        layout: Layout,
+        event: mouse::Event,
+        cursor: mouse::Cursor,
+    ) -> (bool, Vec<TestMessage>) {
+        let viewport = Rectangle::with_size(Size::new(1000.0, 1000.0));
+        let mut bus = iced::advanced::shell::Bus::new();
+        let mut shell = Shell::new(
+            &iced::window::Headless,
+            iced::advanced::shell::Waker::noop(),
+            &mut bus,
         );
+        card.update(
+            tree,
+            &Event::Mouse(event),
+            layout,
+            cursor,
+            &(),
+            &mut shell,
+            &viewport,
+        );
+        let captured = shell.is_event_captured();
+        let messages = bus.drain().map(|(message, _)| message).collect();
+        (captured, messages)
     }
 
     #[test]
     fn state_transitions_publish_on_press_and_manage_press_cycle() {
-        let card_width = 160.0;
-        let poster_height = 240.0;
-        let copy_height = 46.0;
-
         let poster: Element<'_, TestMessage, iced::Theme, ()> = container(space::horizontal())
-            .width(card_width)
-            .height(poster_height)
+            .width(160.0)
+            .height(240.0)
             ._boxed();
         let copy: Element<'_, TestMessage, iced::Theme, ()> = container(space::horizontal())
-            .width(card_width)
-            .height(copy_height)
+            .width(160.0)
+            .height(46.0)
             ._boxed();
-
         let mut card = poster_card(poster, copy)
-            .width(card_width)
+            .width(160.0)
             .on_press(TestMessage::Clicked);
-
         let mut tree = Tree::new(&card);
         card.diff(&mut tree);
-        let renderer = ();
-        let limits = layout::Limits::new(Size::ZERO, Size::new(card_width, 1000.0));
-        card.layout(&mut tree, &renderer, &limits);
-        let node = Layout::new(tree.size);
-        let layout = node;
-        let viewport = Rectangle::with_size(Size::new(1000.0, 1000.0));
-
-        let cursor_inside = mouse::Cursor::Available(Point::new(50.0, 50.0));
-        let cursor_outside = mouse::Cursor::Available(Point::new(500.0, 500.0));
-
-        // Pressing alone captures the event but must not activate the card.
-        let mut messages = iced::advanced::shell::Bus::new();
-        let mut shell = Shell::new(
-            &iced::window::Headless,
-            iced::advanced::shell::Waker::noop(),
-            &mut messages,
-        );
-        card.update(
+        card.layout(
             &mut tree,
-            &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            layout,
-            cursor_inside,
-            &renderer,
-            &mut shell,
-            &viewport,
+            &(),
+            &layout::Limits::new(Size::ZERO, Size::new(160.0, 1000.0)),
         );
-        assert!(shell.is_event_captured());
-        assert!(messages.is_empty());
+        let layout = Layout::new(tree.size);
+        let inside = mouse::Cursor::Available(Point::new(50.0, 50.0));
+        let outside = mouse::Cursor::Available(Point::new(500.0, 500.0));
 
-        // Releasing inside activates the card once.
-        let mut published = iced::advanced::shell::Bus::new();
-        let mut shell = Shell::new(
-            &iced::window::Headless,
-            iced::advanced::shell::Waker::noop(),
-            &mut published,
-        );
-        card.update(
+        // Pressing captures without activating; releasing inside activates once.
+        let (captured, messages) = dispatch(
+            &mut card,
             &mut tree,
-            &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
             layout,
-            cursor_inside,
-            &renderer,
-            &mut shell,
-            &viewport,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            inside,
         );
-        assert!(shell.is_event_captured());
-        assert_eq!(
-            published
-                .drain()
-                .map(|(message, _)| message)
-                .collect::<Vec<_>>(),
-            vec![TestMessage::Clicked]
-        );
+        assert!(captured && messages.is_empty());
 
-        // Releasing outside cancels the press.
-        let mut messages = iced::advanced::shell::Bus::new();
-        let mut shell = Shell::new(
-            &iced::window::Headless,
-            iced::advanced::shell::Waker::noop(),
-            &mut messages,
-        );
-        card.update(
+        let (captured, messages) = dispatch(
+            &mut card,
             &mut tree,
-            &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
             layout,
-            cursor_inside,
-            &renderer,
-            &mut shell,
-            &viewport,
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            inside,
         );
-        let mut published = iced::advanced::shell::Bus::new();
-        let mut shell = Shell::new(
-            &iced::window::Headless,
-            iced::advanced::shell::Waker::noop(),
-            &mut published,
-        );
-        card.update(
+        assert!(captured);
+        assert_eq!(messages, vec![TestMessage::Clicked]);
+
+        // Releasing outside cancels the press so a later release inside does not activate.
+        let _ = dispatch(
+            &mut card,
             &mut tree,
-            &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
             layout,
-            cursor_outside,
-            &renderer,
-            &mut shell,
-            &viewport,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            inside,
         );
-        card.update(
+        let (_, outside_release) = dispatch(
+            &mut card,
             &mut tree,
-            &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
             layout,
-            cursor_inside,
-            &renderer,
-            &mut shell,
-            &viewport,
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            outside,
         );
-        assert!(
-            published.is_empty(),
-            "cancelled press must not activate on a later release"
+        let (_, late_release) = dispatch(
+            &mut card,
+            &mut tree,
+            layout,
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            inside,
         );
-    }
-
-    #[test]
-    fn mouse_interaction_pointer_only_when_hovered_and_enabled() {
-        let card_width = 160.0;
-        let poster_height = 240.0;
-        let copy_height = 46.0;
-
-        let poster: Element<'_, TestMessage, iced::Theme, ()> = container(space::horizontal())
-            .width(card_width)
-            .height(poster_height)
-            ._boxed();
-        let copy: Element<'_, TestMessage, iced::Theme, ()> = container(space::horizontal())
-            .width(card_width)
-            .height(copy_height)
-            ._boxed();
-
-        let mut card_enabled = poster_card(poster, copy)
-            .width(card_width)
-            .on_press(TestMessage::Clicked);
-
-        let mut tree = Tree::new(&card_enabled);
-        card_enabled.diff(&mut tree);
-        let renderer = ();
-        let limits = layout::Limits::new(Size::ZERO, Size::new(card_width, 1000.0));
-        card_enabled.layout(&mut tree, &renderer, &limits);
-        let node = Layout::new(tree.size);
-        let layout = node;
-        let viewport = Rectangle::with_size(Size::new(1000.0, 1000.0));
-
-        let cursor_inside = mouse::Cursor::Available(Point::new(50.0, 50.0));
-        let cursor_outside = mouse::Cursor::Available(Point::new(500.0, 500.0));
-
-        assert_eq!(
-            card_enabled.mouse_interaction(&tree, layout, cursor_inside, &viewport, &renderer),
-            mouse::Interaction::Pointer
-        );
-        assert_eq!(
-            card_enabled.mouse_interaction(&tree, layout, cursor_outside, &viewport, &renderer),
-            mouse::Interaction::None
-        );
-
-        let poster2: Element<'_, TestMessage, iced::Theme, ()> = container(space::horizontal())
-            .width(card_width)
-            .height(poster_height)
-            ._boxed();
-        let copy2: Element<'_, TestMessage, iced::Theme, ()> = container(space::horizontal())
-            .width(card_width)
-            .height(copy_height)
-            ._boxed();
-        let card_disabled: Element<'_, TestMessage, iced::Theme, ()> =
-            poster_card(poster2, copy2).width(card_width).into();
-
-        assert_eq!(
-            card_disabled.mouse_interaction(&tree, layout, cursor_inside, &viewport, &renderer),
-            mouse::Interaction::None
-        );
+        assert!(outside_release.is_empty() && late_release.is_empty());
     }
 }

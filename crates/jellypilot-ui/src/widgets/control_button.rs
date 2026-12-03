@@ -1126,16 +1126,16 @@ where
 mod tests {
     use iced::advanced::layout::{self, Layout};
     use iced::advanced::mouse;
+    use iced::advanced::renderer::{Headless, Settings as RendererSettings};
     use iced::advanced::widget::operation::focusable;
     use iced::advanced::widget::{Id, Operation, Tree, Widget};
     use iced::advanced::Shell;
     use iced::keyboard::{key, Event as KeyboardEvent, Key, Location, Modifiers};
-    use iced::widget::button;
-    use iced::{Event, Length, Point, Rectangle, Size};
+    use iced::widget::text;
+    use iced::{Element, Event, Length, Point, Rectangle, Size};
 
-    use super::{ControlButton, State};
-    use crate::icons::{Icon, IconSize};
-    use crate::tokens::TOKENS;
+    use super::ControlButton;
+    use crate::icons::Icon;
     use crate::variants::ButtonVariant;
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1143,141 +1143,48 @@ mod tests {
         Clicked,
     }
 
-    #[test]
-    fn radius_is_unset_by_default_and_builder_overrides() {
-        let pill = ControlButton::<TestMessage>::new(None, None, ButtonVariant::Pill);
-        assert_eq!(
-            pill.radius, None,
-            "default radius must come from the selected style"
+    fn dispatch(
+        button: &mut ControlButton<'_, TestMessage, ()>,
+        tree: &mut Tree,
+        layout: Layout,
+        event: &Event,
+        cursor: mouse::Cursor,
+    ) -> (bool, Vec<TestMessage>) {
+        let mut bus = iced::advanced::shell::Bus::new();
+        let mut shell = Shell::new(
+            &iced::window::Headless,
+            iced::advanced::shell::Waker::noop(),
+            &mut bus,
         );
-
-        let overridden = pill.radius(20.0);
-        assert_eq!(
-            overridden.radius,
-            Some(20.0),
-            "radius builder must set an explicit override"
+        button.update(
+            tree,
+            event,
+            layout,
+            cursor,
+            &(),
+            &mut shell,
+            &Rectangle::with_size(Size::new(100.0, 100.0)),
         );
+        (
+            shell.is_event_captured(),
+            bus.drain().map(|(message, _)| message).collect(),
+        )
     }
 
-    #[test]
-    fn unset_radius_preserves_style_radius() {
-        use iced::border::Radius;
-
-        let theme = crate::theme::theme(crate::theme::ThemeMode::Dark);
-        let button = ControlButton::<TestMessage>::new(None, None, ButtonVariant::Tonal);
-        assert_eq!(button.radius, None);
-
-        let style = (button.style)(&theme, button.variant, button::Status::Active);
-        assert_eq!(
-            style.border.radius,
-            Radius::from(TOKENS.radii.xl),
-            "Tonal controls keep the catalog xl radius when no override is set"
-        );
-    }
-
-    #[test]
-    fn status_reflects_disabled_pressed_and_hover() {
-        let bounds = Rectangle::new(Point::new(0.0, 0.0), Size::new(100.0, 40.0));
-        let inside = mouse::Cursor::Available(Point::new(10.0, 10.0));
-        let outside = mouse::Cursor::Available(Point::new(200.0, 200.0));
-
-        let disabled = ControlButton::<TestMessage>::new(None, None, ButtonVariant::Tonal);
-        let mut state = State {
-            is_pressed: false,
-            status: None,
-            is_focused: false,
-            pointer_interaction: false,
-            focus_visibility: None,
-            focus_generation: 0,
-            ..State::default()
-        };
-
-        assert_eq!(
-            super::status(&disabled, &state, bounds, inside),
-            button::Status::Disabled,
-            "on_press=None must force Disabled status"
-        );
-
-        let enabled = disabled.on_press(TestMessage::Clicked);
-        state.is_pressed = true;
-        assert_eq!(
-            super::status(&enabled, &state, bounds, outside),
-            button::Status::Pressed,
-            "is_pressed must map to Pressed status"
-        );
-
-        state.is_pressed = false;
-        assert_eq!(
-            super::status(&enabled, &state, bounds, inside),
-            button::Status::Hovered
-        );
-        assert_eq!(
-            super::status(&enabled, &state, bounds, outside),
-            button::Status::Active
-        );
-    }
-
-    #[test]
-    fn width_and_padding_determine_layout_geometry() {
-        let mut button: ControlButton<'_, TestMessage, ()> =
-            ControlButton::new(Some(Icon::Home), None, ButtonVariant::Tonal)
-                .icon_size(IconSize::Md)
-                .width(Length::Fixed(120.0))
-                .padding([6.0, 10.0]);
-        let mut tree = Tree::new(&button);
-        button.diff(&mut tree);
-        let limits = layout::Limits::new(Size::ZERO, Size::new(200.0, 200.0));
-
-        button.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-
-        assert_eq!(node.size(), Size::new(120.0, IconSize::MD + 12.0));
-        assert_eq!(
-            super::super::child_layout(node, &tree, 0)
-                .expect("laid out child")
-                .bounds()
-                .position(),
-            Point::new(10.0, 6.0)
-        );
-    }
-
-    #[test]
-    fn tall_icon_control_centers_content_in_its_hit_area() {
-        fn glyph_bounds(layout: Layout, tree: &Tree) -> Option<Rectangle> {
-            if super::super::child_layout(layout, tree, 0).is_none() {
-                let bounds = layout.bounds();
-                return (bounds.width > 0.0 && bounds.height > 0.0).then_some(bounds);
-            }
-            layout
-                .iter(&tree.children)
-                .find_map(|(layout, tree)| glyph_bounds(layout, tree))
-        }
-
-        for width in [18.0, 100.0] {
-            let mut button: ControlButton<'_, TestMessage, ()> =
-                ControlButton::new(Some(Icon::VolumeLoud), None, ButtonVariant::Text)
-                    .icon_size(IconSize::Custom(18.0))
-                    .padding(0)
-                    .min_height(40.0)
-                    .width(Length::Fixed(width))
-                    .content_centered(true);
-            let mut tree = Tree::new(&button);
-            button.diff(&mut tree);
-            let limits = layout::Limits::new(Size::ZERO, Size::new(200.0, 200.0));
-            button.layout(&mut tree, &(), &limits);
-            let node = Layout::new(tree.size);
-            let glyph = glyph_bounds(node, &tree).expect("visible icon");
-            assert_eq!(glyph.size(), Size::new(18.0, 18.0));
-            assert_eq!(glyph.center(), Point::new(width / 2.0, 20.0));
-        }
+    fn enter_key() -> Event {
+        Event::Keyboard(KeyboardEvent::KeyPressed {
+            key: Key::Named(key::Named::Enter),
+            modified_key: Key::Named(key::Named::Enter),
+            physical_key: key::Physical::Code(key::Code::Enter),
+            location: Location::Standard,
+            modifiers: Modifiers::default(),
+            text: None,
+            repeat: false,
+        })
     }
 
     #[test]
     fn minimum_height_keeps_wrapped_labels_inside_the_clickable_bounds() {
-        use iced::advanced::renderer::{Headless, Settings as RendererSettings};
-        use iced::widget::text;
-        use iced::Element;
-
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             RendererSettings::default(),
             Some("tiny-skia"),
@@ -1297,10 +1204,7 @@ mod tests {
             &limits.shrink(Size::new(20.0, 8.0)),
         );
         let text_height = expected_tree.size.height;
-        assert!(
-            text_height > 40.0,
-            "the fixture must require multiple lines"
-        );
+        assert!(text_height > 40.0, "fixture must require multiple lines");
 
         for mut button in [
             super::control_button(None, Some(label.to_owned()), ButtonVariant::Tonal)
@@ -1328,8 +1232,7 @@ mod tests {
             let node = Layout::new(tree.size);
             assert!(node.size().height >= text_height + 8.0);
             assert!(node.size().width <= limits.max.width);
-            let layout = node;
-            let content = super::super::child_layout(layout, &tree, 0)
+            let content = super::super::child_layout(node, &tree, 0)
                 .expect("button content")
                 .bounds();
             assert!(content.y + content.height <= node.size().height - 4.0);
@@ -1351,7 +1254,7 @@ mod tests {
                     button.update(
                         &mut tree,
                         &Event::Mouse(event),
-                        layout,
+                        node,
                         mouse::Cursor::Available(position),
                         &renderer,
                         &mut shell,
@@ -1365,101 +1268,21 @@ mod tests {
                 &renderer,
                 &layout::Limits::new(Size::ZERO, Size::new(120.0, 30.0)),
             );
-            let constrained = Layout::new(tree.size);
             assert!(
-                constrained.size().height <= 30.0,
+                tree.size.height <= 30.0,
                 "the parent's maximum still applies"
             );
         }
     }
 
     #[test]
-    fn selected_library_row_centers_composed_icon_and_text() {
-        use iced::advanced::renderer::{Headless, Settings as RendererSettings};
-        use iced::widget::{container, row};
-        use iced::Alignment;
+    fn press_publishes_inside_cancels_outside_and_ignores_disabled() {
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let inside = mouse::Cursor::Available(Point::new(5.0, 5.0));
+        let outside = mouse::Cursor::Available(Point::new(90.0, 90.0));
+        let limits = layout::Limits::new(Size::ZERO, Size::new(100.0, 100.0));
 
-        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
-            RendererSettings {
-                font: iced::Font::DEFAULT,
-                text_size: 14.0.into(),
-                line_height: crate::fonts::DEFAULT_LINE_HEIGHT,
-                metrics_hinting: false,
-            },
-            Some("tiny-skia"),
-        ))
-        .expect("software layout renderer");
-        let mut button = super::control_button_content(
-            |state| {
-                row![
-                    crate::icons::icon_for_control_state(
-                        Icon::for_collection_type("movies"),
-                        IconSize::Md,
-                        ButtonVariant::Secondary,
-                        state,
-                    ),
-                    container(crate::widgets::ellipsis_text::ellipsis_text("电影").size(14))
-                        .width(Length::Fill),
-                ]
-                .spacing(TOKENS.spacing.s2_5)
-                .align_y(Alignment::Center)
-                .width(Length::Fill)
-                ._boxed()
-            },
-            ButtonVariant::Secondary,
-        )
-        .min_height(32.0)
-        .padding([4, 12])
-        .width(Length::Fill)
-        .on_press(TestMessage::Clicked);
-        let mut tree = Tree::new(&button);
-        button.diff(&mut tree);
-        let limits = layout::Limits::new(Size::ZERO, Size::new(216.0, 100.0));
-
-        button.layout(&mut tree, &renderer, &limits);
-        let node = Layout::new(tree.size);
-        let (row, row_tree) = node.iter(&tree.children).next().expect("content row");
-        let mut children = row.iter(&row_tree.children);
-        let icon = children.next().expect("library icon").0.bounds();
-        let (label_container, label_tree) = children.next().expect("label container");
-        let label = label_container
-            .iter(&label_tree.children)
-            .next()
-            .expect("library label")
-            .0
-            .bounds();
-        for bounds in [icon, label] {
-            let center = bounds.y + bounds.height / 2.0;
-            assert!(
-                (center - node.size().height / 2.0).abs() < 0.01,
-                "selected row content center {center} must match its {}px hit area",
-                node.size().height,
-            );
-        }
-    }
-
-    #[test]
-    fn spacing_builder_changes_icon_label_geometry() {
-        let spacing = TOKENS.spacing.s2;
-        let mut button: ControlButton<'_, TestMessage, ()> = ControlButton::new(
-            Some(Icon::Home),
-            Some("Home".to_owned()),
-            ButtonVariant::Tonal,
-        )
-        .spacing(spacing)
-        .padding(0);
-        let mut tree = Tree::new(&button);
-        button.diff(&mut tree);
-        let limits = layout::Limits::new(Size::ZERO, Size::new(200.0, 200.0));
-
-        button.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-
-        assert_eq!(node.size(), Size::new(IconSize::MD + spacing, IconSize::MD));
-    }
-
-    #[test]
-    fn press_state_publishes_inside_and_cancels_outside() {
         let mut button: ControlButton<'_, TestMessage, ()> =
             ControlButton::new(Some(Icon::Home), None, ButtonVariant::Tonal)
                 .width(Length::Fixed(80.0))
@@ -1467,85 +1290,38 @@ mod tests {
                 .on_press(TestMessage::Clicked);
         let mut tree = Tree::new(&button);
         button.diff(&mut tree);
-        let limits = layout::Limits::new(Size::ZERO, Size::new(100.0, 100.0));
         button.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        let layout = node;
-        let viewport = Rectangle::with_size(Size::new(100.0, 100.0));
-        let inside = mouse::Cursor::Available(Point::new(5.0, 5.0));
-        let outside = mouse::Cursor::Available(Point::new(90.0, 90.0));
+        let layout = Layout::new(tree.size);
 
-        let mut messages = iced::advanced::shell::Bus::new();
-        let mut shell = Shell::new(
-            &iced::window::Headless,
-            iced::advanced::shell::Waker::noop(),
-            &mut messages,
-        );
-        button.update(
-            &mut tree,
-            &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            layout,
-            inside,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-        assert!(tree.state.downcast_ref::<State>().is_pressed);
+        // Press inside then release outside cancels; a subsequent release inside must not fire.
+        let (captured, messages) = dispatch(&mut button, &mut tree, layout, &press, inside);
+        assert!(captured && messages.is_empty());
+        let (_, cancelled) = dispatch(&mut button, &mut tree, layout, &release, outside);
+        let (_, late) = dispatch(&mut button, &mut tree, layout, &release, inside);
+        assert!(cancelled.is_empty() && late.is_empty());
 
-        let mut cancelled = iced::advanced::shell::Bus::new();
-        let mut shell = Shell::new(
-            &iced::window::Headless,
-            iced::advanced::shell::Waker::noop(),
-            &mut cancelled,
-        );
-        button.update(
-            &mut tree,
-            &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-            layout,
-            outside,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-        assert!(cancelled.is_empty());
-        assert!(!tree.state.downcast_ref::<State>().is_pressed);
+        // Press and release inside activates once.
+        let _ = dispatch(&mut button, &mut tree, layout, &press, inside);
+        let (_, activated) = dispatch(&mut button, &mut tree, layout, &release, inside);
+        assert_eq!(activated, vec![TestMessage::Clicked]);
 
-        let mut published = iced::advanced::shell::Bus::new();
-        let mut shell = Shell::new(
-            &iced::window::Headless,
-            iced::advanced::shell::Waker::noop(),
-            &mut published,
-        );
-        button.update(
-            &mut tree,
-            &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            layout,
-            inside,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-        button.update(
-            &mut tree,
-            &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-            layout,
-            inside,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-
-        assert_eq!(
-            published
-                .drain()
-                .map(|(message, _)| message)
-                .collect::<Vec<_>>(),
-            vec![TestMessage::Clicked]
-        );
+        // Disabled button (no on_press) neither captures nor publishes.
+        let mut disabled: ControlButton<'_, TestMessage, ()> =
+            ControlButton::new(Some(Icon::Home), None, ButtonVariant::Tonal)
+                .width(Length::Fixed(80.0))
+                .padding(0);
+        let mut dtree = Tree::new(&disabled);
+        disabled.diff(&mut dtree);
+        disabled.layout(&mut dtree, &(), &limits);
+        let dlayout = Layout::new(dtree.size);
+        let (c1, m1) = dispatch(&mut disabled, &mut dtree, dlayout, &press, inside);
+        let (c2, m2) = dispatch(&mut disabled, &mut dtree, dlayout, &release, inside);
+        assert!(!c1 && !c2 && m1.is_empty() && m2.is_empty());
     }
 
     #[test]
     fn stable_id_receives_focus_and_activates_with_enter() {
+        let limits = layout::Limits::new(Size::ZERO, Size::new(100.0, 100.0));
         for mut button in [
             ControlButton::new(Some(Icon::Home), None, ButtonVariant::Tonal),
             ControlButton::with_content(
@@ -1563,68 +1339,44 @@ mod tests {
         }) {
             let mut tree = Tree::new(&button);
             button.diff(&mut tree);
-            let limits = layout::Limits::new(Size::ZERO, Size::new(100.0, 100.0));
             button.layout(&mut tree, &(), &limits);
-            let node = Layout::new(tree.size);
-            let layout = node;
+            let layout = Layout::new(tree.size);
+
+            // Unfocused Enter does nothing.
+            let (_, unfocused) = dispatch(
+                &mut button,
+                &mut tree,
+                layout,
+                &enter_key(),
+                mouse::Cursor::Unavailable,
+            );
+            assert!(unfocused.is_empty());
+
+            // Focusing by stable ID enables Enter activation; clicking outside clears focus.
             let mut focus: Box<dyn Operation> =
                 Box::new(focusable::focus::<()>(Id::new("control-button-test")));
             button.operate(&mut tree, layout, &layout.bounds(), &(), focus.as_mut());
-            assert!(tree.state.downcast_ref::<State>().is_focused);
 
-            let mut messages = iced::advanced::shell::Bus::new();
-            let mut shell = Shell::new(
-                &iced::window::Headless,
-                iced::advanced::shell::Waker::noop(),
-                &mut messages,
-            );
-
-            button.update(
+            let (captured, activated) = dispatch(
+                &mut button,
                 &mut tree,
-                &Event::Keyboard(KeyboardEvent::KeyPressed {
-                    key: Key::Named(key::Named::Enter),
-                    modified_key: Key::Named(key::Named::Enter),
-                    physical_key: key::Physical::Code(key::Code::Enter),
-                    location: Location::Standard,
-                    modifiers: Modifiers::default(),
-                    text: None,
-                    repeat: false,
-                }),
                 layout,
+                &enter_key(),
                 mouse::Cursor::Unavailable,
-                &(),
-                &mut shell,
-                &Rectangle::with_size(Size::new(100.0, 100.0)),
             );
-            for event in [
-                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-                Event::Keyboard(KeyboardEvent::KeyPressed {
-                    key: Key::Named(key::Named::Enter),
-                    modified_key: Key::Named(key::Named::Enter),
-                    physical_key: key::Physical::Code(key::Code::Enter),
-                    location: Location::Standard,
-                    modifiers: Modifiers::default(),
-                    text: None,
-                    repeat: false,
-                }),
-            ] {
-                button.update(
-                    &mut tree,
-                    &event,
-                    layout,
-                    mouse::Cursor::Available(Point::new(99.0, 99.0)),
-                    &(),
-                    &mut shell,
-                    &Rectangle::with_size(Size::new(100.0, 100.0)),
-                );
-            }
-            assert_eq!(
-                messages
-                    .drain()
-                    .map(|(message, _)| message)
-                    .collect::<Vec<_>>(),
-                vec![TestMessage::Clicked]
+            assert!(captured);
+            assert_eq!(activated, vec![TestMessage::Clicked]);
+
+            let outside = mouse::Cursor::Available(Point::new(99.0, 99.0));
+            let _ = dispatch(
+                &mut button,
+                &mut tree,
+                layout,
+                &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                outside,
             );
+            let (_, after_blur) = dispatch(&mut button, &mut tree, layout, &enter_key(), outside);
+            assert!(after_blur.is_empty());
         }
     }
 }

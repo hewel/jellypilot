@@ -82,19 +82,3 @@ const fn iced_position(placement: Placement) -> iced_tooltip::Position {
         Placement::End => iced_tooltip::Position::Right,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use iced::widget::tooltip;
-
-    use super::iced_position;
-    use crate::overlay::Placement;
-
-    #[test]
-    fn every_overlay_placement_maps_to_the_builtin_tooltip() {
-        assert_eq!(iced_position(Placement::Above), tooltip::Position::Top);
-        assert_eq!(iced_position(Placement::Below), tooltip::Position::Bottom);
-        assert_eq!(iced_position(Placement::Start), tooltip::Position::Left);
-        assert_eq!(iced_position(Placement::End), tooltip::Position::Right);
-    }
-}

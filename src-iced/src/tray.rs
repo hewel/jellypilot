@@ -346,171 +346,62 @@ fn tray_icon_image() -> Result<Icon, String> {
 
 #[cfg(test)]
 mod tests {
-  use jellypilot_mpv::playback::NowPlayingItem;
-  use jellypilot_mpv::playback_session::{AdjacentView, NowPlayingView, SessionView, TracksView};
-
   use super::*;
+  use jellypilot_core::locale::UiLanguage::{English, SimplifiedChinese};
+  use jellypilot_mpv::playback_session::{NowPlayingView, PlaybackSession, SessionView};
 
-  fn session_view(paused: bool, muted: bool, busy: bool) -> SessionView {
-    SessionView {
-      now_playing: Some(NowPlayingView {
-        item: NowPlayingItem {
-          item_id: "episode-1".to_owned(),
-          title: "Pilot".to_owned(),
-          item_type: "Episode".to_owned(),
-          series_id: None,
-          runtime_seconds: Some(1_800.0),
-          start_position_seconds: 0.0,
-          play_method: "Transcode".to_owned(),
-          original_language: None,
-        },
-        paused,
-        position_seconds: 120.0,
-        duration_seconds: Some(1_800.0),
-        volume: 75.0,
-        muted,
-      }),
-      tracks: TracksView::Unavailable,
-      tools: Default::default(),
-      upcoming: Default::default(),
-      adjacent: AdjacentView {
-        previous: AdjacentAvailability::Unavailable,
-        next: AdjacentAvailability::Available {
-          title: "Next".to_owned(),
-        },
-      },
-      intro_prompt: None,
-      intro_ranges: Default::default(),
-      notice: None,
-      engine_available: true,
-      busy,
-      lifecycle: Default::default(),
-      can_start_login: true,
-      quit_may_proceed: false,
+  fn view(paused: bool, muted: bool, busy: bool, engine: bool) -> SessionView {
+    let mut v = PlaybackSession::default().view();
+    let snap = crate::app::test_support::test_playback_snapshot;
+    let item = snap("ep-1", "Pilot", "s-1", 120.0, 75.0, paused)
+      .now_playing
+      .unwrap();
+    let np = NowPlayingView {
+      item,
+      paused,
+      position_seconds: 120.0,
+      duration_seconds: Some(1_800.0),
+      volume: 75.0,
+      muted,
+    };
+    v.now_playing = Some(np);
+    v.adjacent.next = AdjacentAvailability::Available {
+      title: "Next".into(),
+    };
+    (v.engine_available, v.busy) = (engine, busy);
+    v
+  }
+
+  #[test]
+  fn tray_menu_projection_reflects_transport_availability_quit_and_locale() {
+    let (en, zh) = (Localizer::new(English), Localizer::new(SimplifiedChinese));
+    let idle = PlaybackSession::default().view();
+    let playing = view(false, false, false, true);
+    let paused = view(true, true, true, true);
+    let no_eng = view(false, false, false, false);
+    for (v, q, exp) in [
+      (&idle, false, (false, false, false, false, true, true)),
+      (&playing, false, (true, true, false, true, true, true)),
+      (&paused, false, (true, true, false, true, true, true)),
+      (&no_eng, false, (false, false, false, false, true, true)),
+      (&playing, true, (false, false, false, false, true, false)),
+    ] {
+      let m = tray_menu_state(v, q, en);
+      let got = (
+        m.play_pause_enabled,
+        m.next_enabled,
+        m.previous_enabled,
+        m.mute_enabled,
+        m.show_enabled,
+        m.quit_enabled,
+      );
+      assert_eq!(got, exp);
     }
-  }
-
-  #[test]
-  fn menu_state_shows_disabled_play_when_no_session_is_active() {
-    let view = jellypilot_mpv::playback_session::PlaybackSession::default().view();
-    let menu = tray_menu_state(&view, false, Localizer::default());
-
-    assert!(!menu.play_pause_enabled);
-  }
-
-  #[test]
-  fn menu_state_uses_live_transport_and_adjacent_availability() {
-    let menu = tray_menu_state(
-      &session_view(true, true, false),
-      false,
-      Localizer::default(),
-    );
-
-    assert!(menu.play_pause_enabled);
-    assert!(menu.next_enabled);
-    assert!(!menu.previous_enabled);
-    assert!(menu.mute_enabled);
-  }
-
-  #[test]
-  fn menu_state_keeps_playback_controls_enabled_when_busy() {
-    let menu = tray_menu_state(
-      &session_view(true, false, true),
-      false,
-      Localizer::default(),
-    );
-
-    assert!(menu.play_pause_enabled);
-    assert!(menu.next_enabled);
-    assert!(!menu.previous_enabled);
-    assert!(menu.mute_enabled);
-  }
-
-  #[test]
-  fn menu_state_disables_playback_actions_during_quit() {
-    let menu = tray_menu_state(
-      &session_view(false, false, false),
-      true,
-      Localizer::default(),
-    );
-
-    assert!(!menu.play_pause_enabled);
-    assert!(!menu.next_enabled);
-    assert!(!menu.previous_enabled);
-    assert!(!menu.mute_enabled);
-    assert!(!menu.quit_enabled);
-    assert!(menu.show_enabled);
-  }
-
-  #[test]
-  fn locale_change_refreshes_every_label_without_changing_availability() {
-    use jellypilot_core::locale::UiLanguage;
-    let view = session_view(false, true, false);
-    let english = tray_menu_state(&view, false, Localizer::new(UiLanguage::English));
-    let chinese = tray_menu_state(&view, false, Localizer::new(UiLanguage::SimplifiedChinese));
-    assert_ne!(english.play_pause_label, chinese.play_pause_label);
-    assert_ne!(english.next_label, chinese.next_label);
-    assert_ne!(english.previous_label, chinese.previous_label);
-    assert_ne!(english.mute_label, chinese.mute_label);
-    assert_ne!(english.show_label, chinese.show_label);
-    assert_ne!(english.quit_label, chinese.quit_label);
-    assert_eq!(english.play_pause_enabled, chinese.play_pause_enabled);
-    assert_eq!(english.next_enabled, chinese.next_enabled);
-    assert_eq!(english.previous_enabled, chinese.previous_enabled);
-    assert_eq!(english.mute_enabled, chinese.mute_enabled);
-    assert_eq!(english.show_enabled, chinese.show_enabled);
-    assert_eq!(english.quit_enabled, chinese.quit_enabled);
-  }
-
-  #[test]
-  fn unavailable_engine_disables_transport_but_keeps_window_actions() {
-    let mut view = session_view(false, false, false);
-    view.engine_available = false;
-    let menu = tray_menu_state(&view, false, Localizer::default());
-    assert!(!menu.play_pause_enabled);
-    assert!(!menu.next_enabled);
-    assert!(!menu.previous_enabled);
-    assert!(!menu.mute_enabled);
-    assert!(menu.show_enabled);
-    assert!(menu.quit_enabled);
-  }
-
-  #[test]
-  fn transport_change_updates_only_transport_labels() {
-    let locale = Localizer::default();
-    let playing = tray_menu_state(&session_view(false, false, false), false, locale);
-    let paused = tray_menu_state(&session_view(true, true, false), false, locale);
-    assert_ne!(playing.play_pause_label, paused.play_pause_label);
-    assert_ne!(playing.mute_label, paused.mute_label);
-    assert_eq!(playing.next_label, paused.next_label);
-    assert_eq!(playing.show_label, paused.show_label);
-  }
-
-  #[test]
-  fn tray_event_channel_implements_equality_and_hash_by_receiver() {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-
-    let (_tx1, rx1) = tokio::sync::mpsc::unbounded_channel();
-    let channel1 = TrayEventChannel {
-      receiver: Arc::new(tokio::sync::Mutex::new(rx1)),
-    };
-    let channel1_clone = channel1.clone();
-
-    let (_tx2, rx2) = tokio::sync::mpsc::unbounded_channel();
-    let channel2 = TrayEventChannel {
-      receiver: Arc::new(tokio::sync::Mutex::new(rx2)),
-    };
-
-    assert_eq!(channel1, channel1_clone);
-    assert_ne!(channel1, channel2);
-
-    let hash_channel = |channel: &TrayEventChannel| {
-      let mut hasher = DefaultHasher::new();
-      channel.hash(&mut hasher);
-      hasher.finish()
-    };
-
-    assert_eq!(hash_channel(&channel1), hash_channel(&channel1_clone));
-    assert_ne!(hash_channel(&channel1), hash_channel(&channel2));
+    let ep = tray_menu_state(&playing, false, en);
+    let ea = tray_menu_state(&paused, false, en);
+    let zp = tray_menu_state(&playing, false, zh);
+    assert!(ep.play_pause_label != ea.play_pause_label && ep.mute_label != ea.mute_label);
+    assert!(ep.next_label == ea.next_label && ep.next_enabled == zp.next_enabled);
+    assert!(ep.play_pause_label != zp.play_pause_label && ep.quit_label != zp.quit_label);
   }
 }

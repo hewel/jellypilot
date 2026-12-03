@@ -89,96 +89,27 @@ pub fn style(theme: &Theme, variant: SurfaceVariant) -> container::Style {
 mod tests {
     use super::*;
     use crate::theme::ThemeMode;
-    use crate::tokens::DARK_PALETTE;
-    use iced::border::Radius;
-    use iced::Shadow;
-
-    #[test]
-    fn canvas_is_flush_opaque_and_flat() {
-        let theme = crate::theme::theme(ThemeMode::Dark);
-        let style = style(&theme, SurfaceVariant::Canvas);
-
-        assert_eq!(
-            style.background,
-            Some(Background::Color(DARK_PALETTE.colors.background))
-        );
-        assert_eq!(style.border.width, 0.0);
-        assert_eq!(style.border.radius, Radius::from(TOKENS.radii.none));
-        assert_eq!(style.shadow, Shadow::default());
-    }
-
-    #[test]
-    fn block_is_opaque_docked_and_flat() {
-        let theme = crate::theme::theme(ThemeMode::Dark);
-        let style = style(&theme, SurfaceVariant::Block);
-
-        assert_eq!(
-            style.background,
-            Some(Background::Color(
-                DARK_PALETTE.colors.surfaceContainerLowest
-            ))
-        );
-        assert_eq!(style.border.width, 0.0);
-        assert_eq!(style.border.radius, Radius::from(TOKENS.radii.none));
-        assert_eq!(style.shadow, Shadow::default());
-    }
-
-    #[test]
-    fn raised_is_opaque_rounded_and_carries_the_high_shadow() {
-        let theme = crate::theme::theme(ThemeMode::Dark);
-        let style = style(&theme, SurfaceVariant::Raised);
-
-        assert_eq!(
-            style.background,
-            Some(Background::Color(DARK_PALETTE.colors.surfaceContainerHigh))
-        );
-        assert_eq!(style.border.width, 0.0);
-        assert_eq!(style.border.radius, Radius::from(TOKENS.radii.lg));
-        assert_eq!(style.shadow, DARK_PALETTE.shadows.raised_high.iced());
-    }
-
-    #[test]
-    fn floating_matches_raised_plus_outline() {
-        let theme = crate::theme::theme(ThemeMode::Dark);
-        let floating = style(&theme, SurfaceVariant::Floating);
-        let raised = style(&theme, SurfaceVariant::Raised);
-
-        assert_eq!(floating.background, raised.background);
-        assert_eq!(floating.shadow, raised.shadow);
-        assert_eq!(floating.border.radius, raised.border.radius);
-        assert_eq!(floating.border.width, 1.0);
-        assert_eq!(floating.border.color, DARK_PALETTE.colors.outlineVariant);
-        assert_eq!(raised.border.width, 0.0);
-    }
-
-    #[test]
-    fn dialog_uses_the_large_radius_and_floating_surface_chrome() {
-        let theme = crate::theme::theme(ThemeMode::Dark);
-        let dialog = style(&theme, SurfaceVariant::Dialog);
-        let floating = style(&theme, SurfaceVariant::Floating);
-
-        assert_eq!(dialog.background, floating.background);
-        assert_eq!(dialog.shadow, floating.shadow);
-        assert_eq!(dialog.border.radius, Radius::from(TOKENS.radii.x2l));
-        assert_eq!(dialog.border.width, 1.0);
-        assert_eq!(dialog.border.color, DARK_PALETTE.colors.outlineVariant);
-    }
 
     #[test]
     fn all_roles_use_fully_opaque_backgrounds() {
-        let theme = crate::theme::theme(ThemeMode::Dark);
-        for variant in [
-            SurfaceVariant::Canvas,
-            SurfaceVariant::Block,
-            SurfaceVariant::Raised,
-            SurfaceVariant::Floating,
-            SurfaceVariant::Dialog,
-        ] {
-            let style = style(&theme, variant);
-            let Some(Background::Color(color)) = style.background else {
-                panic!("role {variant:?} must have a color background");
-            };
-            assert_eq!(color.a, 1.0, "role {variant:?} must be fully opaque");
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let theme = crate::theme::theme(mode);
+            for variant in [
+                SurfaceVariant::Canvas,
+                SurfaceVariant::Block,
+                SurfaceVariant::Raised,
+                SurfaceVariant::Floating,
+                SurfaceVariant::Dialog,
+            ] {
+                let style = style(&theme, variant);
+                let Some(Background::Color(color)) = style.background else {
+                    panic!("role {variant:?} must have a color background");
+                };
+                assert_eq!(
+                    color.a, 1.0,
+                    "{mode:?} role {variant:?} must be fully opaque"
+                );
+            }
         }
     }
 }

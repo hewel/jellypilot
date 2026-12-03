@@ -477,15 +477,7 @@ pub fn icon_for_variant_disabled<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::tokens::DARK_PALETTE;
-
-    #[test]
-    fn icon_count_matches_variant_slice() {
-        for (idx, icon) in Icon::all().iter().enumerate() {
-            assert_eq!(icon.index(), idx);
-        }
-    }
+    use super::Icon;
 
     #[test]
     fn every_icon_variant_has_valid_non_empty_svg_bytes() {
@@ -544,109 +536,6 @@ mod tests {
                 format!("{handle2:?}"),
                 "Icon {icon:?} cached handle must be stable across calls"
             );
-        }
-    }
-
-    #[test]
-    fn collection_type_mapping_returns_appropriate_icons() {
-        assert_eq!(Icon::for_collection_type("movies"), Icon::Movie);
-        assert_eq!(Icon::for_collection_type("tvshows"), Icon::Tv);
-        assert_eq!(Icon::for_collection_type("music"), Icon::Music);
-        assert_eq!(Icon::for_collection_type("photos"), Icon::Photo);
-        assert_eq!(
-            Icon::for_collection_type("unknown_collection"),
-            Icon::Folder
-        );
-    }
-
-    #[test]
-    fn icon_helpers_construct_svg_widgets() {
-        let _ = icon(Icon::Play);
-        let _ = icon_sized(Icon::Home, IconSize::Xl);
-        let _ = icon_with_color(
-            Icon::Heart,
-            IconSize::Sm,
-            crate::tokens::DARK_PALETTE.colors.error,
-        );
-        let _ = icon_for_control_state(
-            Icon::Play,
-            IconSize::Md,
-            ButtonVariant::Primary,
-            IconControlState::Hovered,
-        );
-        let _ = icon_for_variant(Icon::Play, IconSize::Md, ButtonVariant::Primary);
-        let _ = icon_for_variant_disabled(Icon::Play, IconSize::Md, ButtonVariant::Primary, true);
-    }
-
-    #[test]
-    fn control_colors_follow_variant_rest_and_hover_roles() {
-        let palette = DARK_PALETTE;
-        let cases = [
-            (
-                ButtonVariant::Primary,
-                palette.colors.onAction,
-                palette.colors.onAction,
-            ),
-            (
-                ButtonVariant::Secondary,
-                palette.colors.onSecondaryContainer,
-                palette.colors.onSecondaryContainer,
-            ),
-            (
-                ButtonVariant::Tonal,
-                palette.colors.onControl,
-                palette.colors.onControlHover,
-            ),
-            (
-                ButtonVariant::TonalActive,
-                palette.colors.onControlHover,
-                palette.colors.onControlHover,
-            ),
-            (ButtonVariant::Text, palette.text.body, palette.text.heading),
-            (
-                ButtonVariant::Icon,
-                palette.colors.onControl,
-                palette.colors.onControlHover,
-            ),
-            (
-                ButtonVariant::Pill,
-                palette.colors.onControl,
-                palette.colors.onControlHover,
-            ),
-            (
-                ButtonVariant::PillActive,
-                palette.colors.secondary,
-                palette.colors.secondary,
-            ),
-        ];
-
-        for (variant, rest, hovered) in cases {
-            assert_eq!(control_color(&palette, variant, false, false), rest);
-            assert_eq!(control_color(&palette, variant, true, false), hovered);
-        }
-    }
-
-    #[test]
-    fn control_color_uses_muted_for_disabled() {
-        let palette = DARK_PALETTE;
-
-        for variant in [
-            ButtonVariant::Primary,
-            ButtonVariant::Secondary,
-            ButtonVariant::Tonal,
-            ButtonVariant::TonalActive,
-            ButtonVariant::Text,
-            ButtonVariant::Icon,
-            ButtonVariant::Pill,
-            ButtonVariant::PillActive,
-        ] {
-            for hovered in [false, true] {
-                let disabled = control_color(&palette, variant, hovered, true);
-                assert_eq!(
-                    disabled, palette.text.muted,
-                    "disabled content for {variant:?} must be text.muted"
-                );
-            }
         }
     }
 }

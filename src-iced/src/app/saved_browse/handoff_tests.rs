@@ -1,181 +1,118 @@
 use super::*;
+use crate::app::test_support::{activate_sdk_fixture, open_saved_fixture, BrowseFixture};
+use crate::app::update::update as run_update;
 use iced::futures::StreamExt;
-use jellypilot_media_server::{MediaServerProvider, SavedSession};
+use jellypilot_media_server::{VideoLibraryFilters, VideoLibraryShortcut};
 use std::time::Duration;
 
-fn connected_state() -> State {
-  let mut state = crate::app::update::tests::test_state();
-  state.kernel.sdk.adopt_test_session(SavedSession {
-    provider: MediaServerProvider::Jellyfin,
-    server_url: "https://saved-handoff.example.test".into(),
-    user_id: "saved-handoff-user".into(),
-    user_name: "Saved handoff user".into(),
-    access_token: "test-token".into(),
-    server_name: None,
-    device_id: None,
+const LIBRARY: &str = "00000000000000000000000000000001";
+
+fn send(s: &mut State, action: Action) -> Task<AppMessage> {
+  let msg = AppMessage::SavedBrowse(Message::Action {
+    target: target(s),
+    action,
   });
-  let profile = state
-    .kernel
-    .sdk
-    .active_profile()
-    .expect("active test profile");
-  crate::app::accounts::sync_activated(&mut state.kernel, &profile);
-  state.shell.destination = Destination::SavedBrowse;
-  state
+  run_update(s, msg)
 }
 
 async fn output(task: Task<AppMessage>) -> AppMessage {
-  let mut stream = iced_runtime::task::into_stream(task).expect("accepted saved-filter task");
-  while let Some(action) = stream.next().await {
-    if let iced_runtime::Action::Output(message) = action {
-      return message;
+  let mut st = iced_runtime::task::into_stream(task).expect("saved-filter task");
+  while let Some(a) = st.next().await {
+    if let iced_runtime::Action::Output(m) = a {
+      return m;
     }
   }
-  panic!("saved-filter task completed without a result");
+  panic!("saved-filter task completed without output");
 }
 
-async fn reject_handoff_with_queued_completion(state: &mut State, completion: AppMessage) {
-  let sdk = Arc::clone(&state.kernel.sdk);
-  let previous_profile = sdk.active_profile().expect("active profile").key;
-  let previous_session = state.kernel.request_gate.current_session();
-  let previous_token = state
-    .saved_browse
-    .token
-    .as_ref()
-    .expect("pending request")
-    .clone();
-  let disconnect = sdk.disconnect();
-  tokio::pin!(disconnect);
+async fn reject_handoff(s: &mut State, completion: AppMessage) {
+  let sdk = Arc::clone(&s.kernel.sdk);
+  let prev_p = sdk.active_profile().unwrap().key;
+  let prev_s = s.kernel.request_gate.current_session();
+  let prev_tok = s.saved_browse.token.as_ref().unwrap().clone();
+  let disc = sdk.disconnect();
+  tokio::pin!(disc);
   let hook = tokio::select! {
-    _ = &mut disconnect => panic!("handoff must wait for physical teardown"),
-    request = async { state.kernel.sdk_handoff.receiver.lock().await.recv().await } => request.expect("handoff hook"),
+    _ = &mut disc => panic!("handoff must wait for physical teardown"),
+    r = async { s.kernel.sdk_handoff.receiver.lock().await.recv().await } => r.unwrap(),
   };
   assert!(sdk.content_mutations_blocked());
-
-  // The result was already queued when the account transition blocked writes.
-  // Run the real app dispatch/reconcile path, then decline physical teardown.
-  drop(crate::app::update::update(state, completion));
-  assert!(state.saved_browse.pending.is_none());
-  assert!(previous_token.is_cancelled());
+  drop(run_update(s, completion));
+  assert!(s.saved_browse.pending.is_none() && prev_tok.is_cancelled());
   drop(hook);
-  assert!(disconnect.await.is_err());
-  assert!(!sdk.content_mutations_blocked());
-  assert_eq!(sdk.active_profile().unwrap().key, previous_profile);
-  assert_eq!(
-    state.kernel.request_gate.current_session(),
-    previous_session
-  );
+  assert!(disc.await.is_err() && !sdk.content_mutations_blocked());
+  assert_eq!(sdk.active_profile().unwrap().key, prev_p);
+  assert_eq!(s.kernel.request_gate.current_session(), prev_s);
 }
 
 #[tokio::test]
-async fn interrupted_initial_load_can_retry_after_failed_handoff() {
+async fn failed_handoff_preserves_saved_browse_load_and_rename_draft_for_retry() {
   tokio::time::timeout(Duration::from_secs(5), async {
-    let mut state = connected_state();
-    let completion = output(open(&mut state)).await;
-    assert_eq!(state.saved_browse.pending, Some(PendingAction::Load));
-    assert!(!state.saved_browse.loaded);
-
-    reject_handoff_with_queued_completion(&mut state, completion).await;
-    assert!(!state.saved_browse.loaded);
-    assert!(
-      state.saved_browse.error.is_some(),
-      "the initial load must expose Retry"
+    let (mut fx, mut s) = (
+      BrowseFixture::new(),
+      crate::app::update::tests::test_state(),
     );
-    let receipt = target(&state);
-    let retry = update(
-      &mut state,
-      Message::Action {
-        target: receipt,
-        action: Action::Reload,
-      },
-    );
-    let completion = output(retry).await;
-    drop(crate::app::update::update(&mut state, completion));
-    assert!(state.saved_browse.loaded);
-    assert!(state.saved_browse.pending.is_none());
-    assert!(state.saved_browse.error.is_none());
-  })
-  .await
-  .expect("handoff and retry finish without sleeps");
-}
+    activate_sdk_fixture(&mut s.kernel, &fx);
+    let lib = VideoLibraryShortcut {
+      id: LIBRARY.into(),
+      name: "Cinema".into(),
+      collection_type: "movies".into(),
+      artwork_image_id: None,
+      item_count: None,
+    };
+    s.full.as_mut().unwrap().home.data.shortcuts = jellypilot_core::LoadState::Ready(vec![lib]);
+    s.shell.destination = Destination::SavedBrowse;
 
-#[tokio::test]
-async fn interrupted_rename_preserves_draft_records_and_applied_query_for_retry() {
-  tokio::time::timeout(Duration::from_secs(5), async {
-    let mut fixture = crate::app::test_support::BrowseFixture::new();
-    let mut state = super::tests::state(&fixture);
-    let preferences = BrowsePreferences {
-      played_filter: VideoLibraryPlayedFilter::Played,
-      filters: jellypilot_media_server::VideoLibraryFilters {
-        genre: Some("Genre absent from current facets".into()),
-        ..Default::default()
-      },
+    let comp = output(open(&mut s)).await;
+    assert_eq!(s.saved_browse.pending, Some(PendingAction::Load));
+    reject_handoff(&mut s, comp).await;
+    assert!(!s.saved_browse.loaded && s.saved_browse.error.is_some());
+    let comp = output(send(&mut s, Action::Reload)).await;
+    drop(run_update(&mut s, comp));
+    assert!(s.saved_browse.loaded && s.saved_browse.error.is_none());
+
+    let filters = VideoLibraryFilters {
+      genre: Some("Absent".into()),
       ..Default::default()
     };
-    let record = super::tests::save(&state, "Original", preferences.clone()).await;
-    super::tests::apply(&mut state, &mut fixture, record.id).await;
-    state.saved_browse.loaded = true;
-    state.saved_browse.records = vec![record.clone()];
-    let receipt = target(&state);
-    drop(update(
-      &mut state,
-      Message::Action {
-        target: receipt,
-        action: Action::Record {
-          id: record.id,
-          action: RecordAction::Rename,
-        },
+    let prefs = BrowsePreferences {
+      played_filter: VideoLibraryPlayedFilter::Played,
+      filters,
+      ..Default::default()
+    };
+    let draft = SavedBrowseDraft {
+      name: "Original".into(),
+      library_id: LIBRARY.into(),
+      library_name: "Cinema".into(),
+      collection_type: VideoLibraryKind::Movies,
+      preferences: prefs.clone(),
+    };
+    let session = open_saved_fixture(&mut s.kernel, &mut fx, draft).await;
+    let rec = session.snapshot().unwrap().saved.unwrap().filter;
+    s.full.as_mut().unwrap().browse.session = Some(session.clone());
+    s.saved_browse.records = vec![rec.clone()];
+    drop(send(
+      &mut s,
+      Action::Record {
+        id: rec.id,
+        action: RecordAction::Rename,
       },
     ));
-    let receipt = target(&state);
-    drop(update(
-      &mut state,
-      Message::Action {
-        target: receipt,
-        action: Action::NameChanged("After rollback".into()),
-      },
-    ));
-    let receipt = target(&state);
-    let completion = output(update(
-      &mut state,
-      Message::Action {
-        target: receipt,
-        action: Action::Submit,
-      },
-    ))
-    .await;
-    reject_handoff_with_queued_completion(&mut state, completion).await;
+    drop(send(&mut s, Action::NameChanged("After rollback".into())));
+    let comp = output(send(&mut s, Action::Submit)).await;
+    reject_handoff(&mut s, comp).await;
 
-    let editor = state
-      .saved_browse
-      .editor
-      .as_ref()
-      .expect("unsaved draft retained");
-    assert_eq!(editor.name, "After rollback");
-    assert!(editor.error.is_some());
-    assert_eq!(state.saved_browse.records, vec![record.clone()]);
-    let snapshot = super::tests::session(&state).snapshot().unwrap();
-    let applied = snapshot.saved.unwrap();
-    assert_eq!(applied.filter.preferences, preferences);
-    assert!(!applied.deleted);
-    assert_eq!(snapshot.preferences, preferences);
+    let ed = s.saved_browse.editor.as_ref().expect("draft retained");
+    assert!(ed.name == "After rollback" && ed.error.is_some());
+    assert_eq!(s.saved_browse.records, vec![rec]);
+    assert_eq!(session.snapshot().unwrap().preferences, prefs);
 
-    let receipt = target(&state);
-    let completion = output(update(
-      &mut state,
-      Message::Action {
-        target: receipt,
-        action: Action::Submit,
-      },
-    ))
-    .await;
-    drop(crate::app::update::update(&mut state, completion));
-    assert!(state.saved_browse.editor.is_none());
-    assert!(state.saved_browse.pending.is_none());
-    assert_eq!(state.saved_browse.records[0].id, record.id);
-    assert_eq!(state.saved_browse.records[0].name, "After rollback");
-    assert_eq!(state.saved_browse.records[0].preferences, preferences);
+    let comp = output(send(&mut s, Action::Submit)).await;
+    drop(run_update(&mut s, comp));
+    assert!(s.saved_browse.editor.is_none());
+    let r = &s.saved_browse.records[0];
+    assert!(r.name == "After rollback" && r.preferences == prefs);
   })
   .await
-  .expect("handoff and rename retry finish without sleeps");
+  .expect("handoff and retry finish");
 }

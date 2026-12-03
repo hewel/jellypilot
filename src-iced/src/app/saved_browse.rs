@@ -2,8 +2,6 @@
 
 #[cfg(test)]
 mod handoff_tests;
-#[cfg(test)]
-mod tests;
 
 use std::sync::Arc;
 

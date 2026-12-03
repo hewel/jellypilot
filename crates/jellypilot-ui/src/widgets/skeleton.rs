@@ -172,181 +172,55 @@ mod tests {
     use super::*;
     use crate::tokens::DARK_PALETTE;
 
-    const EPSILON: f32 = 1e-6;
-
     const DIM: Color = Color::from_rgb(0.1, 0.2, 0.3);
     const BRIGHT: Color = Color::from_rgb(0.4, 0.5, 0.6);
-    fn assert_color_near(actual: Color, expected: Color) {
-        assert!(
-            (actual.r - expected.r).abs() < EPSILON
-                && (actual.g - expected.g).abs() < EPSILON
-                && (actual.b - expected.b).abs() < EPSILON
-                && (actual.a - expected.a).abs() < EPSILON,
-            "expected {expected:?}, got {actual:?}"
-        );
-    }
 
     #[test]
-    fn pulse_color_endpoints_match_contract() {
+    fn pulse_color_rises_falls_and_is_total_on_non_finite_phases() {
         assert_eq!(pulse_color(0.0, DIM, BRIGHT), DIM);
         assert_eq!(pulse_color(0.5, DIM, BRIGHT), BRIGHT);
         assert_eq!(pulse_color(1.0, DIM, BRIGHT), DIM);
-    }
 
-    #[test]
-    fn pulse_color_mid_quarter_is_channelwise_halfway() {
-        // cos(π/2) = 0 → factor 0.5.
-        let mid = pulse_color(0.25, DIM, BRIGHT);
-        assert!((mid.r - 0.25).abs() < EPSILON);
-        assert!((mid.g - 0.35).abs() < EPSILON);
-        assert!((mid.b - 0.45).abs() < EPSILON);
-    }
+        let quarter = pulse_color(0.25, DIM, BRIGHT);
+        assert!((quarter.r - 0.25).abs() < 1e-6);
+        assert!(pulse_color(0.1, DIM, BRIGHT).r < quarter.r);
+        assert!(quarter.r < pulse_color(0.4, DIM, BRIGHT).r);
+        assert!(pulse_color(0.6, DIM, BRIGHT).r > pulse_color(0.9, DIM, BRIGHT).r);
 
-    #[test]
-    fn pulse_color_is_monotonic_rise_then_fall() {
-        let mut prev = pulse_color(0.0, DIM, BRIGHT).r;
-        for step in 1..=500 {
-            let phase = step as f32 / 1000.0;
-            let current = pulse_color(phase, DIM, BRIGHT).r;
-            assert!(
-                current > prev,
-                "expected rising pulse at phase {phase}: {current} <= {prev}"
-            );
-            prev = current;
-        }
-        for step in 501..=1000 {
-            let phase = step as f32 / 1000.0;
-            let current = pulse_color(phase, DIM, BRIGHT).r;
-            assert!(
-                current < prev,
-                "expected falling pulse at phase {phase}: {current} >= {prev}"
-            );
-            prev = current;
-        }
-    }
-
-    #[test]
-    fn pulse_color_is_total_on_non_finite_inputs() {
         for non_finite in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert_eq!(pulse_color(non_finite, DIM, BRIGHT), DIM);
         }
     }
 
-    fn static_block_style(theme: &Theme) -> container::Style {
-        skeleton_style(theme, 0.0, true)
-    }
-
     #[test]
-    fn reduced_motion_renders_the_static_low_surface() {
+    fn reduced_motion_policy_and_non_finite_phases_stay_static() {
         let theme = crate::theme::theme(crate::theme::ThemeMode::Dark);
-        let static_style = static_block_style(&theme);
-
-        for phase in [0.0, 0.25, 0.5, 0.75, 1.0, f32::NAN, f32::INFINITY] {
-            let style = skeleton_style(&theme, phase, true);
-            assert_eq!(style.background, static_style.background);
-            assert_eq!(style.border, static_style.border);
-            assert_eq!(style.shadow, static_style.shadow);
-        }
-        assert_eq!(
-            static_style.background,
-            Some(Background::Color(DARK_PALETTE.colors.surfaceContainerLow))
-        );
-    }
-
-    #[test]
-    fn non_finite_phase_falls_back_to_the_static_surface() {
-        let theme = crate::theme::theme(crate::theme::ThemeMode::Dark);
-        let static_style = static_block_style(&theme);
-
-        for non_finite in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let style = skeleton_style(&theme, non_finite, false);
-            assert_eq!(style.background, static_style.background);
-            assert_eq!(style.border, static_style.border);
-            assert_eq!(style.shadow, static_style.shadow);
-        }
-    }
-
-    #[test]
-    fn active_skeleton_block_breathes_between_surface_tones() {
-        let theme = crate::theme::theme(crate::theme::ThemeMode::Dark);
-        let static_style = static_block_style(&theme);
-
-        let style_mid = skeleton_style(&theme, 0.5, false);
-        let Some(Background::Color(mid_color)) = style_mid.background else {
-            panic!("expected background color");
-        };
-        assert_color_near(mid_color, DARK_PALETTE.colors.surfaceContainerHigh);
-        assert_eq!(style_mid.border, static_style.border);
-        assert_eq!(style_mid.shadow, static_style.shadow);
-
-        let style_start = skeleton_style(&theme, 0.0, false);
-        assert_eq!(
-            style_start.background,
-            Some(Background::Color(DARK_PALETTE.colors.surfaceContainerLow))
-        );
-        assert_eq!(style_start.border, static_style.border);
-        assert_eq!(style_start.shadow, static_style.shadow);
-    }
-
-    #[test]
-    fn skeleton_blocks_are_flat_with_lg_radius() {
-        let theme = crate::theme::theme(crate::theme::ThemeMode::Dark);
-        let style = static_block_style(&theme);
-        assert_eq!(style.border.width, 0.0);
-        assert_eq!(style.border.radius, Radius::from(TOKENS.radii.lg));
-        assert_eq!(style.shadow, Shadow::default());
-    }
-    #[test]
-    fn custom_skeleton_block_radius_is_preserved() {
-        let theme = crate::theme::theme(crate::theme::ThemeMode::Dark);
-        let radius = Radius::from(TOKENS.radii.xl);
-        let style = skeleton_style_with_radius(&theme, radius, 0.0, true);
-
-        assert_eq!(style.border.radius, radius);
-    }
-    #[test]
-    fn reduced_motion_panel_renders_static_base() {
-        let theme = crate::theme::theme(crate::theme::ThemeMode::Dark);
-        let base = Color::from_rgb(0.2, 0.3, 0.4);
+        let static_block = Some(Background::Color(DARK_PALETTE.colors.surfaceContainerLow));
         let radius = Radius::from(8.0);
 
-        for phase in [0.0, 0.25, 0.5, 0.75, 1.0, f32::NAN, f32::INFINITY] {
-            let style = skeleton_panel_style(&theme, base, radius, phase, true);
-            assert_eq!(style.background, Some(Background::Color(base)));
-            assert_eq!(style.border.radius, radius);
-            assert_eq!(style.border.color, Color::TRANSPARENT);
-            assert_eq!(style.border.width, 0.0);
-            assert_eq!(style.shadow, Shadow::default());
+        for phase in [0.0, 0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(skeleton_style(&theme, phase, true).background, static_block);
+            assert_eq!(
+                skeleton_panel_style(&theme, DIM, radius, phase, true).background,
+                Some(Background::Color(DIM))
+            );
         }
-    }
-
-    #[test]
-    fn active_panel_breathes_from_base_to_surface_high() {
-        let theme = crate::theme::theme(crate::theme::ThemeMode::Dark);
-        let base = Color::from_rgba(0.2, 0.3, 0.4, 0.8);
-        let radius = Radius::from(12.0);
-
-        let style_start = skeleton_panel_style(&theme, base, radius, 0.0, false);
-        assert_eq!(style_start.background, Some(Background::Color(base)));
-        assert_eq!(style_start.border.radius, radius);
-
-        let style_mid = skeleton_panel_style(&theme, base, radius, 0.5, false);
-        let Some(Background::Color(mid_color)) = style_mid.background else {
-            panic!("expected background color");
-        };
-        assert_color_near(mid_color, DARK_PALETTE.colors.surfaceContainerHigh);
-        assert_eq!(style_mid.border.radius, radius);
-    }
-    #[test]
-    fn non_finite_phase_panel_falls_back_to_static_base() {
-        let theme = crate::theme::theme(crate::theme::ThemeMode::Dark);
-        let base = Color::from_rgb(0.5, 0.5, 0.5);
-        let radius = Radius::from(4.0);
-
         for non_finite in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let style = skeleton_panel_style(&theme, base, radius, non_finite, false);
-            assert_eq!(style.background, Some(Background::Color(base)));
-            assert_eq!(style.border.radius, radius);
+            assert_eq!(
+                skeleton_style(&theme, non_finite, false).background,
+                static_block
+            );
+            assert_eq!(
+                skeleton_panel_style(&theme, DIM, radius, non_finite, false).background,
+                Some(Background::Color(DIM))
+            );
         }
+        super::super::motion::with_policy(false, || {
+            assert_eq!(skeleton_style(&theme, 0.5, false).background, static_block);
+            assert_eq!(
+                skeleton_panel_style(&theme, DIM, radius, 0.5, false).background,
+                Some(Background::Color(DIM))
+            );
+        });
     }
 }

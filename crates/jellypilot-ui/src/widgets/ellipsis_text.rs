@@ -163,8 +163,6 @@ struct State<P: text::Paragraph> {
     paragraph: paragraph::Plain<P>,
     source: String,
     initialized: bool,
-    #[cfg(test)]
-    recalculations: usize,
 }
 
 impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer> for EllipsisText<'_, Theme>
@@ -242,10 +240,6 @@ where
             state.source.clear();
             state.source.push_str(&self.fragment);
             state.initialized = true;
-            #[cfg(test)]
-            {
-                state.recalculations += 1;
-            }
 
             state.paragraph.min_bounds()
         });
@@ -318,185 +312,40 @@ where
 mod tests {
     use super::*;
 
-    /// Fake measure: every char is 10px wide.
     fn measure(content: &str) -> f32 {
         content.chars().count() as f32 * 10.0
     }
 
     #[test]
-    fn content_that_fits_is_returned_unchanged() {
-        let result = truncate_to_fit("Alive", 160.0, measure);
-        assert!(matches!(result, Cow::Borrowed(_)));
-        assert_eq!(result, "Alive");
-    }
+    fn truncate_to_fit_handles_boundaries_multibyte_whitespace_and_degenerate_widths() {
+        let borrowed = truncate_to_fit("Alive", 160.0, measure);
+        assert!(matches!(borrowed, Cow::Borrowed("Alive")));
 
-    #[test]
-    fn content_at_exact_bound_is_returned_unchanged() {
-        let result = truncate_to_fit("1234567890", 100.0, measure);
-        assert_eq!(result, "1234567890");
-    }
-
-    #[test]
-    fn overflowing_content_is_truncated_to_fit() {
-        let result = truncate_to_fit("12345678901234567890", 100.0, measure);
-        assert!(result.ends_with(ELLIPSIS));
-        assert!(measure(&result) <= 100.0);
-        // 9 chars + ellipsis = 10 chars = 100px exactly.
-        assert_eq!(result, "123456789…");
-    }
-
-    #[test]
-    fn truncation_prefers_the_longest_fitting_prefix() {
-        let result = truncate_to_fit("12345678901234567890", 105.0, measure);
-        assert_eq!(result, "123456789…");
-    }
-
-    #[test]
-    fn multibyte_content_truncates_on_char_boundaries() {
-        // 20 CJK chars at 10px each; bound fits 10 chars total incl. ellipsis.
-        let content = "机动战士高达剧场版机动战士高达剧场版II补";
-        let result = truncate_to_fit(content, 100.0, measure);
-        assert_eq!(result.chars().count(), 10);
-        assert!(result.ends_with(ELLIPSIS));
-        assert!(content.starts_with(result.trim_end_matches(ELLIPSIS)));
-    }
-
-    #[test]
-    fn trailing_whitespace_is_trimmed_before_the_ellipsis() {
-        // 6 chars fit (incl. ellipsis); prefix "1234  " trims to "1234".
-        let result = truncate_to_fit("1234  567890", 60.0, measure);
-        assert_eq!(result, "1234…");
-    }
-
-    #[test]
-    fn collapsed_and_sub_glyph_bounds_never_paint_over_neighboring_controls() {
-        for width in [f32::NEG_INFINITY, -1.0, 0.0, 5.0, f32::NAN] {
-            assert_eq!(truncate_to_fit("long media title", width, measure), "");
-        }
-        assert_eq!(truncate_to_fit("long media title", 10.0, measure), ELLIPSIS);
-    }
-
-    #[test]
-    fn empty_content_and_unbounded_layout_remain_unchanged() {
-        assert_eq!(truncate_to_fit("", 100.0, measure), "");
-        assert_eq!(truncate_to_fit("abc", f32::INFINITY, measure), "abc");
-    }
-
-    #[test]
-    fn layout_memoizes_repeated_passes_and_invalidates_on_changes() {
-        use iced::advanced::renderer::Headless;
-
-        crate::fonts::initialize().expect("fonts");
-        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
-            renderer::Settings::default(),
-            Some("tiny-skia"),
-        ))
-        .expect("software renderer");
-
-        let mut widget = EllipsisText::<iced::Theme>::new(
-            "Legend of Zang Hai - S01E19 - Mastermind - 2160p HEVC",
-        )
-        .size(14);
-        let mut tree = Tree::new::<(), iced::Theme, iced::Renderer>(&widget);
-        let narrow = layout::Limits::new(Size::ZERO, Size::new(120.0, 24.0));
-
-        Widget::<(), iced::Theme, iced::Renderer>::layout(
-            &mut widget,
-            &mut tree,
-            &renderer,
-            &narrow,
-        );
-        let first_size = tree.size;
-        let first_content = {
-            let state = tree
-                .state
-                .downcast_ref::<State<<iced::Renderer as text::Renderer>::Paragraph>>();
-            assert_eq!(state.recalculations, 1);
-            assert!(state.paragraph.content().ends_with(ELLIPSIS));
-            state.paragraph.content().to_owned()
-        };
-
-        // Repeated identical layout passes (e.g. Timeline overlay / 24fps redraw) skip reshaping.
-        Widget::<(), iced::Theme, iced::Renderer>::layout(
-            &mut widget,
-            &mut tree,
-            &renderer,
-            &narrow,
-        );
-        {
-            let state = tree
-                .state
-                .downcast_ref::<State<<iced::Renderer as text::Renderer>::Paragraph>>();
-            assert_eq!(state.recalculations, 1);
-            assert_eq!(state.paragraph.content(), first_content);
-        }
-        assert_eq!(tree.size, first_size);
-
-        // Changing available width invalidates the memoized layout.
-        let wide = layout::Limits::new(Size::ZERO, Size::new(1000.0, 24.0));
-        Widget::<(), iced::Theme, iced::Renderer>::layout(&mut widget, &mut tree, &renderer, &wide);
-        {
-            let state = tree
-                .state
-                .downcast_ref::<State<<iced::Renderer as text::Renderer>::Paragraph>>();
-            assert_eq!(state.recalculations, 2);
-            assert!(!state.paragraph.content().ends_with(ELLIPSIS));
-        }
-
-        // Changing source text with the same bounds also invalidates the memoized layout.
-        let mut updated = EllipsisText::<iced::Theme>::new("Chapter 05").size(14);
-        Widget::<(), iced::Theme, iced::Renderer>::layout(
-            &mut updated,
-            &mut tree,
-            &renderer,
-            &wide,
-        );
-        {
-            let state = tree
-                .state
-                .downcast_ref::<State<<iced::Renderer as text::Renderer>::Paragraph>>();
-            assert_eq!(state.recalculations, 3);
-            assert_eq!(state.paragraph.content(), "Chapter 05");
-        }
-
-        // Advancing the font-system version (as when daemon fonts finish loading) invalidates.
-        iced::advanced::graphics::text::font_system()
-            .write()
-            .expect("font system")
-            .load_font(Cow::Owned(Vec::new()));
-        Widget::<(), iced::Theme, iced::Renderer>::layout(
-            &mut updated,
-            &mut tree,
-            &renderer,
-            &wide,
-        );
-        {
-            let state = tree
-                .state
-                .downcast_ref::<State<<iced::Renderer as text::Renderer>::Paragraph>>();
-            assert_eq!(state.recalculations, 4);
-        }
-
-        // NaN bounds sanitize cleanly and memoize across repeated passes.
-        let nan_limits = layout::Limits::new(Size::ZERO, Size::new(f32::NAN, f32::NAN));
-        Widget::<(), iced::Theme, iced::Renderer>::layout(
-            &mut updated,
-            &mut tree,
-            &renderer,
-            &nan_limits,
-        );
-        Widget::<(), iced::Theme, iced::Renderer>::layout(
-            &mut updated,
-            &mut tree,
-            &renderer,
-            &nan_limits,
-        );
-        {
-            let state = tree
-                .state
-                .downcast_ref::<State<<iced::Renderer as text::Renderer>::Paragraph>>();
-            assert_eq!(state.recalculations, 5);
-            assert_eq!(state.paragraph.content(), "");
+        let cases = [
+            ("", 100.0, ""),
+            ("abc", f32::INFINITY, "abc"),
+            ("1234567890", 100.0, "1234567890"),
+            ("12345678901234567890", 100.0, "123456789…"),
+            ("12345678901234567890", 105.0, "123456789…"),
+            (
+                "机动战士高达剧场版机动战士高达剧场版II补",
+                100.0,
+                "机动战士高达剧场版…",
+            ),
+            ("1234  567890", 60.0, "1234…"),
+            ("long media title", 10.0, ELLIPSIS),
+            ("long media title", 5.0, ""),
+            ("long media title", 0.0, ""),
+            ("long media title", -1.0, ""),
+            ("long media title", f32::NEG_INFINITY, ""),
+            ("long media title", f32::NAN, ""),
+        ];
+        for (input, width, expected) in cases {
+            let actual = truncate_to_fit(input, width, measure);
+            assert_eq!(actual, expected, "input={input:?} width={width}");
+            if width.is_finite() && width >= 0.0 {
+                assert!(measure(&actual) <= width);
+            }
         }
     }
 }

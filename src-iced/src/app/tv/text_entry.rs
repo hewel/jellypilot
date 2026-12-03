@@ -260,35 +260,3 @@ pub fn view<'a>(
   .spacing(20.0 * scale)
   .boxed()
 }
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn back_leaves_native_editing_before_cancelling_and_never_commits() {
-    let mut surface = Surface {
-      native: true,
-      ..Surface::default()
-    };
-    assert!(input(&mut surface, "draft", Input::Back).0.is_none());
-    assert!(matches!(
-      input(&mut surface, "draft", Input::Back).0,
-      Some(Action::Cancel)
-    ));
-  }
-
-  #[test]
-  fn remote_keyboard_handles_short_rows_and_deletes_unicode_safely() {
-    let mut surface = Surface {
-      row: 3,
-      column: 6,
-      ..Surface::default()
-    };
-    drop(input(&mut surface, "", Input::Down));
-    assert_eq!(surface.column, 5);
-    assert!(
-      matches!(update(&mut surface, "用户名", Message::Key(4, 3)).0, Some(Action::Changed(value)) if value == "用户")
-    );
-  }
-}

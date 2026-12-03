@@ -1592,9 +1592,11 @@ mod tests {
 
     use iced::advanced::layout::{self, Layout};
     use iced::advanced::mouse;
+    use iced::advanced::shell::{Bus, Invalidation, Waker};
     use iced::advanced::widget::{Tree, Widget};
     use iced::advanced::Shell;
     use iced::widget::Space;
+    use iced::window::RedrawRequest;
     use iced::{Element, Event, Point, Rectangle, Size, Theme};
 
     use super::{with_policy, Axis, Collapse, Resize, Reveal, Transition};
@@ -1603,18 +1605,6 @@ mod tests {
     const LIMITS: Size = Size::new(400.0, 400.0);
 
     type TestElement<'a> = Element<'a, (), Theme, ()>;
-
-    fn redraw(at: Instant) -> Event {
-        Event::Window(iced::window::Event::RedrawRequested(at))
-    }
-
-    fn make_shell<'a>(bus: &'a mut iced::advanced::shell::Bus<()>) -> Shell<'a, ()> {
-        Shell::new(
-            &iced::window::Headless,
-            iced::advanced::shell::Waker::noop(),
-            bus,
-        )
-    }
 
     fn limits() -> layout::Limits {
         layout::Limits::new(Size::ZERO, LIMITS)
@@ -1631,24 +1621,53 @@ mod tests {
             ._boxed()
     }
 
+    fn child_y(widget: &mut impl Widget<(), Theme, ()>, tree: &mut Tree) -> f32 {
+        widget.layout(tree, &(), &limits());
+        super::super::child_layout(Layout::new(tree.size), tree, 0)
+            .expect("laid out child")
+            .bounds()
+            .y
+    }
+
+    fn tick(
+        widget: &mut impl Widget<(), Theme, ()>,
+        tree: &mut Tree,
+        at: Instant,
+    ) -> (RedrawRequest, Invalidation) {
+        let layout = Layout::new(tree.size);
+        let mut bus = Bus::new();
+        let mut shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+        widget.update(
+            tree,
+            &Event::Window(iced::window::Event::RedrawRequested(at)),
+            layout,
+            mouse::Cursor::Unavailable,
+            &(),
+            &mut shell,
+            &Rectangle::with_size(LIMITS),
+        );
+        (shell.redraw_request(), shell.invalidation())
+    }
+
     fn click(
         widget: &mut impl Widget<(), Theme, ()>,
         tree: &mut Tree,
         layout: Layout,
         point: Point,
     ) -> Vec<()> {
-        let mut bus = iced::advanced::shell::Bus::new();
+        let mut bus = Bus::new();
         for event in [
             mouse::Event::ButtonPressed(mouse::Button::Left),
             mouse::Event::ButtonReleased(mouse::Button::Left),
         ] {
+            let mut shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
             widget.update(
                 tree,
                 &Event::Mouse(event),
                 layout,
                 mouse::Cursor::Available(point),
                 &(),
-                &mut make_shell(&mut bus),
+                &mut shell,
                 &Rectangle::with_size(LIMITS),
             );
         }
@@ -1672,6 +1691,7 @@ mod tests {
             duration: TOKENS.durations.ms200,
         }
     }
+
     fn reveal_widget<'a>(content: TestElement<'a>, visible: bool) -> Reveal<'a, (), ()> {
         Reveal {
             content,
@@ -1692,168 +1712,57 @@ mod tests {
     }
 
     #[test]
-    fn transition_suppresses_initial_mount_and_same_key() {
-        let mut widget = transition_widget(space(100.0, 100.0), 7);
-        let mut tree = Tree::new(&widget);
-        widget.diff(&mut tree);
-        assert_eq!(
-            {
-                widget.layout(&mut tree, &(), &limits());
-                super::super::child_layout(Layout::new(tree.size), &tree, 0)
-                    .expect("laid out child")
-            }
-            .bounds()
-            .y,
-            0.0
-        );
-
-        // Same key: a data-only rebuild keeps the tree settled.
-        let mut widget = transition_widget(space(100.0, 100.0), 7);
-        widget.diff(&mut tree);
-        assert_eq!(
-            {
-                widget.layout(&mut tree, &(), &limits());
-                super::super::child_layout(Layout::new(tree.size), &tree, 0)
-                    .expect("laid out child")
-            }
-            .bounds()
-            .y,
-            0.0
-        );
-    }
-
-    #[test]
-    fn transition_animates_key_change_and_settles() {
+    fn transition_suppresses_mount_retargets_interrupts_and_settles() {
         let mut widget = transition_widget(space(100.0, 100.0), 1);
         let mut tree = Tree::new(&widget);
         widget.diff(&mut tree);
-        let limits = limits();
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        let layout = node;
-        let viewport = Rectangle::with_size(LIMITS);
+        assert_eq!(child_y(&mut widget, &mut tree), 0.0);
 
+        // Same key rebuild stays settled.
+        let mut widget = transition_widget(space(100.0, 100.0), 1);
+        widget.diff(&mut tree);
+        assert_eq!(child_y(&mut widget, &mut tree), 0.0);
+
+        // Key change animates, requests frames, and retargets mid-flight from displayed offset.
         let mut widget = transition_widget(space(100.0, 100.0), 2);
         widget.diff(&mut tree);
-        let initial = {
-            widget.layout(&mut tree, &(), &limits);
-            super::super::child_layout(Layout::new(tree.size), &tree, 0).expect("laid out child")
-        }
-        .bounds()
-        .y;
+        let initial = child_y(&mut widget, &mut tree);
         assert!(initial > 0.0);
 
         let start = Instant::now();
-        let mut bus = iced::advanced::shell::Bus::new();
-        let mut shell = make_shell(&mut bus);
-        widget.update(
-            &mut tree,
-            &redraw(start + Duration::from_millis(75)),
-            layout,
-            mouse::Cursor::Unavailable,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-        let offset = {
-            widget.layout(&mut tree, &(), &limits);
-            super::super::child_layout(Layout::new(tree.size), &tree, 0).expect("laid out child")
-        }
-        .bounds()
-        .y;
-        assert!(
-            offset > 0.0 && offset < initial,
-            "mid-flight offset, got {offset}"
-        );
-        assert_eq!(
-            shell.redraw_request(),
-            iced::window::RedrawRequest::NextFrame,
-            "in-flight transition must keep requesting frames"
-        );
+        let (redraw, _) = tick(&mut widget, &mut tree, start + Duration::from_millis(120));
+        let mid = child_y(&mut widget, &mut tree);
+        assert_eq!(redraw, RedrawRequest::NextFrame);
+        assert!(mid > 0.0 && mid < initial);
 
-        let mut bus = iced::advanced::shell::Bus::new();
-        let mut shell = make_shell(&mut bus);
-        widget.update(
-            &mut tree,
-            &redraw(start + Duration::from_secs(5)),
-            layout,
-            mouse::Cursor::Unavailable,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-        assert_eq!(
-            {
-                widget.layout(&mut tree, &(), &limits);
-                super::super::child_layout(Layout::new(tree.size), &tree, 0)
-                    .expect("laid out child")
-            }
-            .bounds()
-            .y,
-            0.0
-        );
-        assert_eq!(
-            shell.redraw_request(),
-            iced::window::RedrawRequest::Wait,
-            "settled transition must not demand frames"
-        );
-    }
-
-    #[test]
-    fn transition_interrupt_retargets_from_displayed_progress() {
-        let mut widget = transition_widget(space(100.0, 100.0), 1);
-        let mut tree = Tree::new(&widget);
-        widget.diff(&mut tree);
-        let mut widget = transition_widget(space(100.0, 100.0), 2);
-        widget.diff(&mut tree);
-        let limits = limits();
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        let layout = node;
-        let viewport = Rectangle::with_size(LIMITS);
-
-        let start = Instant::now();
-        let mut bus = iced::advanced::shell::Bus::new();
-        let mut shell = make_shell(&mut bus);
-        widget.update(
-            &mut tree,
-            &redraw(start + Duration::from_millis(150)),
-            layout,
-            mouse::Cursor::Unavailable,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-        let mid = {
-            widget.layout(&mut tree, &(), &limits);
-            super::super::child_layout(Layout::new(tree.size), &tree, 0).expect("laid out child")
-        }
-        .bounds()
-        .y;
-        assert!(mid > 0.0 && mid < super::TRANSITION_OFFSET);
-
-        // A second key change mid-flight continues from the displayed offset.
         let mut widget = transition_widget(space(100.0, 100.0), 3);
         widget.diff(&mut tree);
-        assert_eq!(
-            {
-                widget.layout(&mut tree, &(), &limits);
-                super::super::child_layout(Layout::new(tree.size), &tree, 0)
-                    .expect("laid out child")
-            }
-            .bounds()
-            .y,
-            mid
-        );
+        assert_eq!(child_y(&mut widget, &mut tree), mid);
+
+        let (settled, _) = tick(&mut widget, &mut tree, start + Duration::from_secs(5));
+        assert_eq!(settled, RedrawRequest::Wait);
+        assert_eq!(child_y(&mut widget, &mut tree), 0.0);
     }
 
     #[test]
-    fn collapse_hides_events_and_collapses_when_settled() {
-        let mut widget = collapse_widget(button(), true);
+    fn collapse_interpolates_height_and_stays_inert_while_exiting() {
+        let mut widget = collapse_widget(button(), false);
         let mut tree = Tree::new(&widget);
         widget.diff(&mut tree);
-        let limits = limits();
-        widget.layout(&mut tree, &(), &limits);
+        widget.layout(&mut tree, &(), &limits());
+        assert_eq!(tree.size.height, 0.0);
+
+        // Entrance interpolates through layout until settled and interactive.
+        let mut widget = collapse_widget(button(), true);
+        widget.diff(&mut tree);
+        let start = Instant::now();
+        let (_, inv) = tick(&mut widget, &mut tree, start + Duration::from_millis(100));
+        assert!(inv >= Invalidation::Layout(iced::advanced::shell::Diff::Skip));
+        widget.layout(&mut tree, &(), &limits());
+        assert!(tree.size.height > 0.0 && tree.size.height < 40.0);
+
+        let _ = tick(&mut widget, &mut tree, start + Duration::from_secs(5));
+        widget.layout(&mut tree, &(), &limits());
         let node = Layout::new(tree.size);
         assert_eq!(node.size().height, 40.0);
         assert_eq!(
@@ -1861,176 +1770,71 @@ mod tests {
             vec![()]
         );
 
-        // Flip to hidden: the exit animates while content is already inert.
+        // Flip to hidden: immediately inert during exit, then collapses to zero.
         let mut widget = collapse_widget(button(), false);
         widget.diff(&mut tree);
         assert!(click(&mut widget, &mut tree, node, Point::new(10.0, 10.0)).is_empty());
-
-        let layout = node;
-        let viewport = Rectangle::with_size(LIMITS);
-        let inside = mouse::Cursor::Available(Point::new(10.0, 10.0));
         assert_eq!(
-            widget.mouse_interaction(&tree, layout, inside, &viewport, &()),
-            mouse::Interaction::None,
-            "logically hidden content must not answer hit tests"
+            widget.mouse_interaction(
+                &tree,
+                node,
+                mouse::Cursor::Available(Point::new(10.0, 10.0)),
+                &Rectangle::with_size(LIMITS),
+                &(),
+            ),
+            mouse::Interaction::None
         );
-
-        let start = Instant::now();
-        let mut bus = iced::advanced::shell::Bus::new();
-        let mut shell = make_shell(&mut bus);
-        widget.update(
-            &mut tree,
-            &redraw(start + Duration::from_secs(5)),
-            layout,
-            inside,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-
-        // Settled hidden: the widget takes no space.
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        assert_eq!(node.size().height, 0.0, "settled hidden must be empty");
+        let _ = tick(&mut widget, &mut tree, start + Duration::from_secs(10));
+        widget.layout(&mut tree, &(), &limits());
+        assert_eq!(tree.size.height, 0.0);
     }
 
     #[test]
-    fn collapse_entrance_shrinks_bounds_progressively() {
-        let mut widget = collapse_widget(space(100.0, 40.0), false);
-        let mut tree = Tree::new(&widget);
-        widget.diff(&mut tree);
-        let limits = limits();
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        assert_eq!(node.size().height, 0.0, "mounted hidden stays empty");
-
-        let mut widget = collapse_widget(space(100.0, 40.0), true);
-        widget.diff(&mut tree);
-        let layout = node;
-        let viewport = Rectangle::with_size(LIMITS);
-
-        let start = Instant::now();
-        let mut bus = iced::advanced::shell::Bus::new();
-        let mut shell = make_shell(&mut bus);
-        widget.update(
-            &mut tree,
-            &redraw(start + Duration::from_millis(100)),
-            layout,
-            mouse::Cursor::Unavailable,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-        assert!(
-            shell.invalidation()
-                >= iced::advanced::shell::Invalidation::Layout(iced::advanced::shell::Diff::Skip),
-            "collapse animates through real layout"
-        );
-
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        let height = node.size().height;
-        assert!(
-            height > 0.0 && height < 40.0,
-            "mid-collapse height {height} must interpolate"
-        );
-    }
-    #[test]
-    fn reveal_keeps_full_layout_while_animating_and_hides_events() {
+    fn reveal_keeps_full_layout_while_exiting_and_cancels_cleanly() {
         let mut widget = reveal_widget(button(), true);
         let mut tree = Tree::new(&widget);
         widget.diff(&mut tree);
-        let limits = limits();
-        widget.layout(&mut tree, &(), &limits);
+        widget.layout(&mut tree, &(), &limits());
         let node = Layout::new(tree.size);
-        assert_eq!(node.size().height, 40.0);
         assert_eq!(
             click(&mut widget, &mut tree, node, Point::new(10.0, 10.0)),
             vec![()]
         );
 
-        // Flip to hidden: the exit animates while content is already inert.
         let mut widget = reveal_widget(button(), false);
         widget.diff(&mut tree);
         assert!(click(&mut widget, &mut tree, node, Point::new(10.0, 10.0)).is_empty());
-
-        let layout = node;
-        let viewport = Rectangle::with_size(LIMITS);
-        let inside = mouse::Cursor::Available(Point::new(10.0, 10.0));
         assert_eq!(
-            widget.mouse_interaction(&tree, layout, inside, &viewport, &()),
-            mouse::Interaction::None,
-            "logically hidden content must not answer hit tests"
+            widget.mouse_interaction(
+                &tree,
+                node,
+                mouse::Cursor::Available(Point::new(10.0, 10.0)),
+                &Rectangle::with_size(LIMITS),
+                &(),
+            ),
+            mouse::Interaction::None
         );
 
-        // Mid-exit the widget still occupies its full space — the motion is a
-        // small translation, not a height wipe.
         let start = Instant::now();
-        let mut bus = iced::advanced::shell::Bus::new();
-        let mut shell = make_shell(&mut bus);
-        widget.update(
-            &mut tree,
-            &redraw(start + Duration::from_millis(50)),
-            layout,
-            inside,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        let offset = super::super::child_layout(node, &tree, 0)
-            .expect("laid out child")
-            .bounds()
-            .y;
+        let _ = tick(&mut widget, &mut tree, start + Duration::from_millis(50));
+        let offset = child_y(&mut widget, &mut tree);
         assert!(offset > 0.0 && offset < super::TRANSITION_OFFSET);
-        assert_eq!(
-            node.size().height,
-            40.0,
-            "exiting reveal keeps full layout while animating"
-        );
+        assert_eq!(tree.size.height, 40.0);
 
-        // Settled hidden: the widget takes no space and stops demanding frames.
-        let mut bus = iced::advanced::shell::Bus::new();
-        let mut shell = make_shell(&mut bus);
-        widget.update(
-            &mut tree,
-            &redraw(start + Duration::from_secs(5)),
-            layout,
-            inside,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-        assert_eq!(
-            shell.redraw_request(),
-            iced::window::RedrawRequest::Wait,
-            "settled hidden must not demand frames"
-        );
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        assert_eq!(node.size(), Size::ZERO, "settled hidden must be empty");
+        let (settled, _) = tick(&mut widget, &mut tree, start + Duration::from_secs(5));
+        assert_eq!(settled, RedrawRequest::Wait);
+        widget.layout(&mut tree, &(), &limits());
+        assert_eq!(tree.size, Size::ZERO);
 
         // Cancelling before the first entrance frame has no distance to animate.
         let mut widget = reveal_widget(button(), true);
         widget.diff(&mut tree);
         let mut widget = reveal_widget(button(), false);
         widget.diff(&mut tree);
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        assert_eq!(node.size(), Size::ZERO);
-        let mut bus = iced::advanced::shell::Bus::new();
-        let mut shell = make_shell(&mut bus);
-        widget.update(
-            &mut tree,
-            &redraw(Instant::now()),
-            node,
-            mouse::Cursor::Unavailable,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-        assert_eq!(shell.redraw_request(), iced::window::RedrawRequest::Wait);
+        widget.layout(&mut tree, &(), &limits());
+        assert_eq!(tree.size, Size::ZERO);
+        let (redraw, _) = tick(&mut widget, &mut tree, Instant::now());
+        assert_eq!(redraw, RedrawRequest::Wait);
     }
 
     #[test]
@@ -2038,80 +1842,37 @@ mod tests {
         let mut widget = resize_widget(space(100.0, 50.0), 1);
         let mut tree = Tree::new(&widget);
         widget.diff(&mut tree);
-        let limits = limits();
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        assert_eq!(node.size(), Size::new(100.0, 50.0), "first mount is direct");
+        widget.layout(&mut tree, &(), &limits());
+        assert_eq!(tree.size, Size::new(100.0, 50.0));
 
-        // Same key, different content size: continuous sizing stays direct.
+        // Same key, different content size: direct resize.
         let mut widget = resize_widget(space(200.0, 50.0), 1);
         widget.diff(&mut tree);
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        assert_eq!(node.size(), Size::new(200.0, 50.0));
+        widget.layout(&mut tree, &(), &limits());
+        assert_eq!(tree.size, Size::new(200.0, 50.0));
 
-        // Key change animates through layout, starting at the displayed size.
+        // Key change starts at displayed size and interpolates without jumping on target change.
         let mut widget = resize_widget(space(300.0, 50.0), 2);
         widget.diff(&mut tree);
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        assert_eq!(
-            node.size(),
-            Size::new(200.0, 50.0),
-            "animation starts at the displayed size"
-        );
+        widget.layout(&mut tree, &(), &limits());
+        assert_eq!(tree.size, Size::new(200.0, 50.0));
 
-        let layout = node;
-        let viewport = Rectangle::with_size(LIMITS);
         let start = Instant::now();
-        let mut bus = iced::advanced::shell::Bus::new();
-        let mut shell = make_shell(&mut bus);
-        widget.update(
-            &mut tree,
-            &redraw(start + Duration::from_millis(150)),
-            layout,
-            mouse::Cursor::Unavailable,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-        assert!(
-            shell.invalidation()
-                >= iced::advanced::shell::Invalidation::Layout(iced::advanced::shell::Diff::Skip)
-        );
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        let width = node.size().width;
-        assert!(
-            width > 200.0 && width < 300.0,
-            "mid-resize width {width} must interpolate"
-        );
+        let (_, inv) = tick(&mut widget, &mut tree, start + Duration::from_millis(150));
+        assert!(inv >= Invalidation::Layout(iced::advanced::shell::Diff::Skip));
+        widget.layout(&mut tree, &(), &limits());
+        let width = tree.size.width;
+        assert!(width > 200.0 && width < 300.0);
 
-        // A new external target must not jump the currently displayed width.
         let mut widget = resize_widget(space(350.0, 50.0), 2);
         widget.diff(&mut tree);
-        widget.layout(&mut tree, &(), &limits);
-        let node = Layout::new(tree.size);
-        assert!((node.size().width - width).abs() < 0.001);
-        let mut bus = iced::advanced::shell::Bus::new();
-        let mut shell = make_shell(&mut bus);
-        widget.update(
-            &mut tree,
-            &redraw(start + Duration::from_secs(5)),
-            node,
-            mouse::Cursor::Unavailable,
-            &(),
-            &mut shell,
-            &viewport,
-        );
-        assert_eq!(
-            {
-                widget.layout(&mut tree, &(), &limits);
-                tree.size
-            },
-            Size::new(350.0, 50.0)
-        );
-        assert_eq!(shell.redraw_request(), iced::window::RedrawRequest::Wait);
+        widget.layout(&mut tree, &(), &limits());
+        assert!((tree.size.width - width).abs() < 0.001);
+
+        let (settled, _) = tick(&mut widget, &mut tree, start + Duration::from_secs(5));
+        assert_eq!(settled, RedrawRequest::Wait);
+        widget.layout(&mut tree, &(), &limits());
+        assert_eq!(tree.size, Size::new(350.0, 50.0));
     }
 
     #[test]
@@ -2121,41 +1882,14 @@ mod tests {
         widget.diff(&mut tree);
         let mut widget = transition_widget(space(100.0, 100.0), 2);
         widget.diff(&mut tree);
-        assert!(
-            {
-                widget.layout(&mut tree, &(), &limits());
-                super::super::child_layout(Layout::new(tree.size), &tree, 0)
-                    .expect("laid out child")
-            }
-            .bounds()
-            .y > 0.0
-        );
+        assert!(child_y(&mut widget, &mut tree) > 0.0);
 
-        // Diff under a disabled scope snaps to the final state.
         let mut widget = transition_widget(space(100.0, 100.0), 2);
         with_policy(false, || widget.diff(&mut tree));
-        assert_eq!(
-            {
-                widget.layout(&mut tree, &(), &limits());
-                super::super::child_layout(Layout::new(tree.size), &tree, 0)
-                    .expect("laid out child")
-            }
-            .bounds()
-            .y,
-            0.0
-        );
+        assert_eq!(child_y(&mut widget, &mut tree), 0.0);
 
-        // Leaving the disabled scope restores animation for later intent.
         let mut widget = transition_widget(space(100.0, 100.0), 3);
         widget.diff(&mut tree);
-        assert!(
-            {
-                widget.layout(&mut tree, &(), &limits());
-                super::super::child_layout(Layout::new(tree.size), &tree, 0)
-                    .expect("laid out child")
-            }
-            .bounds()
-            .y > 0.0
-        );
+        assert!(child_y(&mut widget, &mut tree) > 0.0);
     }
 }

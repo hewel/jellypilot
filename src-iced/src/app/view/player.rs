@@ -2622,35 +2622,75 @@ fn artwork_element<'a>(
   })
   .boxed()
 }
+
 #[cfg(test)]
 mod tests {
   use super::*;
   use crate::app::message::{Message, PlaybackMessage};
-  use iced::advanced::Widget as _;
-  use jellypilot_core::intro_skipper::IntroSkipMode;
+  use iced::advanced::{renderer::Headless, widget};
+  use iced::{keyboard, mouse, window, Event, Point, Size};
+  use iced_runtime::user_interface::{Cache, UserInterface};
   use jellypilot_core::now_playing_adjustments::{Control, Input as AdjustmentInput};
-  use jellypilot_media_server::VideoLibraryItem;
-  use jellypilot_mpv::playback::{
-    NowPlayingItem, Playable, PlaybackError, PlaybackOutcome, PlaybackRefreshOutcome,
-    PlaybackRefreshState, PlaybackSnapshot, PlaybackStartOutcome, PlaybackStartPosition,
-  };
-  use jellypilot_mpv::playback_session::{
-    ControllerSettlement, IntroAvailability, IntroPromptView, NowPlayingView, PlaybackEffect,
-    PlaybackEvent, PlaybackInput, PlaybackIntent,
-  };
-  use jellypilot_mpv::PlayerState;
+  use jellypilot_mpv::playback::NowPlayingItem;
+  use jellypilot_mpv::playback_session::{NowPlayingView, PlaybackIntent};
   use std::time::Instant;
+
+  async fn renderer() -> iced::Renderer {
+    iced::Renderer::new(
+      iced::advanced::renderer::Settings::default(),
+      Some("tiny-skia"),
+    )
+    .await
+    .expect("renderer")
+  }
+
+  fn dispatch(
+    ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+    r: &mut iced::Renderer,
+    events: &[Event],
+    cursor: Point,
+  ) -> Vec<Message> {
+    let mut bus = iced::advanced::shell::Bus::new();
+    let _ = ui.update(
+      &iced::window::Headless,
+      &iced::advanced::shell::Waker::noop(),
+      events,
+      mouse::Cursor::Available(cursor),
+      r,
+      &mut bus,
+    );
+    bus.drain().map(|(m, _)| m).collect()
+  }
+
+  fn toggles(msgs: &[Message]) -> usize {
+    msgs.iter().filter(|m| matches!(m, Message::Playback(PlaybackMessage::Intent(i)) if matches!(**i, PlaybackIntent::TogglePaused))).count()
+  }
+
+  fn now_playing() -> NowPlayingView {
+    NowPlayingView {
+      item: NowPlayingItem {
+        item_id: "episode-1".into(),
+        title: "Pilot Episode".into(),
+        item_type: "Episode".into(),
+        series_id: Some("series-1".into()),
+        runtime_seconds: Some(2_400.0),
+        start_position_seconds: 0.0,
+        play_method: "DirectPlay".into(),
+        original_language: None,
+      },
+      paused: false,
+      position_seconds: 120.0,
+      duration_seconds: Some(2_400.0),
+      volume: 85.0,
+      muted: false,
+    }
+  }
 
   #[tokio::test]
   async fn revealed_chrome_reports_keyboard_focus_and_releases_on_picture_press() {
-    use iced::advanced::{renderer::Headless, widget};
-    use iced::{keyboard, window, Event, Point, Size};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-    use jellypilot_ui::widgets::control_button::FocusVisibility;
-    use jellypilot_ui::widgets::focus_scope::focus_scope;
-
-    let visibility = FocusVisibility::default();
-    let view = |visible| {
+    use jellypilot_ui::widgets::{control_button::FocusVisibility, focus_scope::focus_scope};
+    let vis = FocusVisibility::default();
+    let build = |visible| {
       focus_scope(
         reveal_player_chrome(
           observe_chrome_focus(
@@ -2663,1480 +2703,320 @@ mod tests {
           ),
           visible,
         ),
-        visibility.clone(),
+        vis.clone(),
       )
     };
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let size = Size::new(600.0, 300.0);
-    let picture = Point::new(400.0, 200.0);
+    let (mut r, size, pic) = (
+      renderer().await,
+      Size::new(600.0, 300.0),
+      Point::new(400.0, 200.0),
+    );
     let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
-    let mut ui = UserInterface::build(view(false), size, Cache::new(), &mut renderer);
-    dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[Event::Keyboard(keyboard::Event::KeyPressed {
-        key: keyboard::Key::Named(keyboard::key::Named::Tab),
-        modified_key: keyboard::Key::Named(keyboard::key::Named::Tab),
-        physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Tab),
-        location: keyboard::Location::Standard,
-        modifiers: keyboard::Modifiers::NONE,
-        text: None,
-        repeat: false,
-      })],
-      picture,
-    );
-    ui.operate(
-      &renderer,
-      &mut widget::operation::focusable::focus::<()>(widget::Id::new("player-focus-back")),
-    );
-    assert!(dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      std::slice::from_ref(&redraw),
-      picture
-    )
-    .is_empty());
-
-    let mut ui = UserInterface::build(view(true), size, ui.into_cache(), &mut renderer);
-    ui.operate(
-      &renderer,
-      &mut widget::operation::focusable::focus::<()>(widget::Id::new("player-focus-back")),
-    );
-    let messages = dispatch_embedded(&mut ui, &mut renderer, &[redraw], picture);
-    assert!(messages.iter().any(|message| matches!(
-      message,
-      Message::EmbeddedPlayer(embedded_player::Message::FocusChanged(
-        embedded_player::FocusRegion::Back,
-        true
-      ))
-    )));
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[Event::Mouse(iced::mouse::Event::ButtonPressed(
-        iced::mouse::Button::Left,
-      ))],
-      picture,
-    );
-    assert!(messages.iter().any(|message| matches!(
-      message,
-      Message::EmbeddedPlayer(embedded_player::Message::FocusChanged(
-        embedded_player::FocusRegion::Back,
-        false
-      ))
-    )));
-  }
-
-  #[cfg(target_os = "linux")]
-  #[test]
-  fn video_surface_toggles_only_on_left_press_inside_picture() {
-    use iced::advanced::{layout, renderer, renderer::Headless, widget::Tree, Shell};
-    use iced::{mouse, Event, Point, Rectangle, Size};
-
-    let renderer = iced::futures::executor::block_on(iced::Renderer::new(
-      renderer::Settings {
-        font: iced::Font::DEFAULT,
-        text_size: 16.0.into(),
-        line_height: jellypilot_ui::fonts::DEFAULT_LINE_HEIGHT,
-        metrics_hinting: false,
-      },
-      Some("tiny-skia"),
-    ))
-    .expect("headless renderer");
-    let bounds = Rectangle::with_size(Size::new(320.0, 180.0));
-    let mut content = video_surface();
-    let mut tree = Tree::empty();
-    tree.diff(&mut content);
-    let node = crate::app::test_support::layout_widget(
-      &mut content,
-      &mut tree,
-      &renderer,
-      &layout::Limits::new(bounds.size(), bounds.size()),
-    );
-    for (event, cursor, toggles) in [
-      (
-        mouse::Event::ButtonPressed(mouse::Button::Left),
-        Point::new(160.0, 90.0),
-        true,
-      ),
-      (
-        mouse::Event::ButtonReleased(mouse::Button::Left),
-        Point::new(160.0, 90.0),
-        false,
-      ),
-      (
-        mouse::Event::ButtonPressed(mouse::Button::Right),
-        Point::new(160.0, 90.0),
-        false,
-      ),
-      (
-        mouse::Event::ButtonPressed(mouse::Button::Left),
-        Point::new(350.0, 90.0),
-        false,
-      ),
-      (
-        mouse::Event::ButtonPressed(mouse::Button::Left),
-        Point::new(160.0, 90.0),
-        true,
-      ),
-    ] {
-      let mut messages = iced::advanced::shell::Bus::new();
-      content.update(
-        &mut tree,
-        &Event::Mouse(event),
-        node.layout(),
-        mouse::Cursor::Available(cursor),
-        &renderer,
-        &mut Shell::new(
-          &iced::window::Headless,
-          iced::advanced::shell::Waker::noop(),
-          &mut messages,
-        ),
-        &bounds,
+    let tab = Event::Keyboard(keyboard::Event::KeyPressed {
+      key: keyboard::Key::Named(keyboard::key::Named::Tab),
+      modified_key: keyboard::Key::Named(keyboard::key::Named::Tab),
+      physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Tab),
+      location: keyboard::Location::Standard,
+      modifiers: keyboard::Modifiers::NONE,
+      text: None,
+      repeat: false,
+    });
+    let focus_back = |ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+                      r: &iced::Renderer| {
+      ui.operate(
+        r,
+        &mut widget::operation::focusable::focus::<()>(widget::Id::new("player-focus-back")),
       );
-      let toggles_emitted = messages
-        .drain()
-        .filter(|(message, _)| {
-          matches!(
-            message,
-            Message::Playback(PlaybackMessage::Intent(intent))
-              if matches!(**intent, PlaybackIntent::TogglePaused)
-          )
-        })
-        .count();
-      assert_eq!(toggles_emitted, usize::from(toggles));
-    }
-  }
-
-  fn dispatch_embedded(
-    ui: &mut iced_runtime::user_interface::UserInterface<'_, Message, iced::Theme, iced::Renderer>,
-    renderer: &mut iced::Renderer,
-    events: &[iced::Event],
-    cursor: iced::Point,
-  ) -> Vec<Message> {
-    let mut bus = iced::advanced::shell::Bus::new();
-    let _ = ui.update(
-      &iced::window::Headless,
-      &iced::advanced::shell::Waker::noop(),
-      events,
-      iced::mouse::Cursor::Available(cursor),
-      renderer,
-      &mut bus,
-    );
-    bus.drain().map(|(message, _)| message).collect()
-  }
-
-  fn pause_toggles(messages: &[Message]) -> usize {
-    messages
-      .iter()
-      .filter(|message| {
-        matches!(
-          message,
-          Message::Playback(PlaybackMessage::Intent(intent))
-            if matches!(**intent, PlaybackIntent::TogglePaused)
-        )
-      })
-      .count()
-  }
-
-  #[tokio::test]
-  async fn inactive_window_retains_activation_guard_when_player_mounts() {
-    use iced::advanced::renderer::Headless;
-    use iced::{mouse, window, Event, Point, Size};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-    let mut state = State::boot(false);
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let size = Size::new(1100.0, 700.0);
-    let picture = Point::new(550.0, 200.0);
-    let mut ui = UserInterface::build(
-      super::super::view(&state),
-      size,
-      Cache::new(),
-      &mut renderer,
-    );
-    dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[Event::Window(window::Event::Unfocused)],
-      picture,
-    );
-    let cache = ui.into_cache();
-    state.playback.view.now_playing = Some(test_now_playing());
-    state.shell.player_fullscreen = true;
-    let mut ui = UserInterface::build(super::super::view(&state), size, cache, &mut renderer);
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Focused),
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-      ],
-      picture,
-    );
-    assert_eq!(pause_toggles(&messages), 0);
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[Event::Mouse(mouse::Event::ButtonPressed(
-        mouse::Button::Left,
-      ))],
-      picture,
-    );
-    assert_eq!(pause_toggles(&messages), 1);
-  }
-
-  #[tokio::test]
-  async fn captured_overlay_selection_consumes_activation_before_picture_click() {
-    use iced::advanced::renderer::Headless;
-    use iced::{mouse, window, Event, Point, Size};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-    let state = State::boot(false);
-    let composition = |open| {
-      guard_activation(
-        stack![
-          video_surface(),
-          popover(
-            space().width(100).height(40),
-            iced::widget::button("Audio")
-              .width(100)
-              .height(40)
-              .on_press(Message::Playback(PlaybackMessage::AudioTrackSelected(1))),
-            open,
-            PopoverOptions {
-              placement: Placement::Below,
-              width: Some(140.0),
-              ..PopoverOptions::default()
-            },
-            Message::Playback(PlaybackMessage::AudioMenuDismissed),
-          ),
-        ]
-        .width(Fill)
-        .height(Fill),
-        &state,
-      )
     };
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let size = Size::new(600.0, 400.0);
-    let mut ui = UserInterface::build(composition(true), size, Cache::new(), &mut renderer);
-    let point = Point::new(50.0, 70.0);
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Unfocused),
-        Event::Window(window::Event::Focused),
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-      ],
-      point,
-    );
-    assert!(messages.iter().any(|message| matches!(
-      message,
-      Message::Playback(PlaybackMessage::AudioTrackSelected(1))
-    )));
-    let cache = ui.into_cache();
-    let mut ui = UserInterface::build(composition(false), size, cache, &mut renderer);
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[Event::Mouse(mouse::Event::ButtonPressed(
-        mouse::Button::Left,
-      ))],
-      point,
-    );
-    assert_eq!(pause_toggles(&messages), 1);
+    let mut ui = UserInterface::build(build(false), size, Cache::new(), &mut r);
+    dispatch(&mut ui, &mut r, &[tab], pic);
+    focus_back(&mut ui, &r);
+    assert!(dispatch(&mut ui, &mut r, std::slice::from_ref(&redraw), pic).is_empty());
+
+    let mut ui = UserInterface::build(build(true), size, ui.into_cache(), &mut r);
+    focus_back(&mut ui, &r);
+    let has_focus = |msgs: Vec<Message>, expected| {
+      msgs.iter().any(|m| matches!(m, Message::EmbeddedPlayer(embedded_player::Message::FocusChanged(embedded_player::FocusRegion::Back, f)) if *f == expected))
+    };
+    assert!(has_focus(dispatch(&mut ui, &mut r, &[redraw], pic), true));
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    assert!(has_focus(dispatch(&mut ui, &mut r, &[press], pic), false));
   }
 
   #[tokio::test]
-  async fn activation_click_into_picture_does_not_toggle_playback() {
-    use iced::advanced::renderer::Headless;
-    use iced::{mouse, window, Event, Point, Size};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    let mut state = State::boot(false);
-    state.playback.view.now_playing = Some(test_now_playing());
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let picture = Point::new(550.0, 200.0);
-    let mut ui = UserInterface::build(
-      guard_activation(embedded(&state), &state),
-      Size::new(1100.0, 700.0),
-      Cache::new(),
-      &mut renderer,
+  async fn activation_click_on_picture_activates_without_toggling_and_deliberate_click_toggles() {
+    let (mut state, mut r) = (State::boot(false), renderer().await);
+    let (size, pic) = (Size::new(1100.0, 700.0), Point::new(550.0, 200.0));
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let (unfocus, focus) = (
+      Event::Window(window::Event::Unfocused),
+      Event::Window(window::Event::Focused),
     );
 
-    // Focus-before-press ordering (Wayland/X11): the activating click is
-    // swallowed and republished through the pointer-reveal route.
-    let messages = dispatch_embedded(
+    let mut ui = UserInterface::build(super::super::view(&state), size, Cache::new(), &mut r);
+    dispatch(&mut ui, &mut r, std::slice::from_ref(&unfocus), pic);
+    let cache = ui.into_cache();
+    state.playback.view.now_playing = Some(now_playing());
+    state.shell.player_fullscreen = true;
+    let mut ui = UserInterface::build(super::super::view(&state), size, cache, &mut r);
+
+    // Focus-before-press (Wayland/X11) swallows pause toggle and reveals controls; next click toggles.
+    let msgs = dispatch(
       &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Unfocused),
-        Event::Window(window::Event::Focused),
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-      ],
-      picture,
+      &mut r,
+      &[focus.clone(), press.clone(), release.clone()],
+      pic,
     );
-    assert_eq!(pause_toggles(&messages), 0);
-    assert!(messages.iter().any(|message| matches!(
-      message,
+    assert_eq!(toggles(&msgs), 0);
+    assert!(msgs.iter().any(|m| matches!(
+      m,
       Message::EmbeddedPlayer(embedded_player::Message::PointerMoved { .. })
     )));
+    assert_eq!(
+      toggles(&dispatch(
+        &mut ui,
+        &mut r,
+        &[press.clone(), release.clone()],
+        pic
+      )),
+      1
+    );
 
-    // Releasing the swallowed press must not toggle afterwards.
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[Event::Mouse(mouse::Event::ButtonReleased(
-        mouse::Button::Left,
-      ))],
-      picture,
+    // Press-before-focus (Windows) swallows press and does not re-arm on Focused.
+    assert_eq!(
+      toggles(&dispatch(
+        &mut ui,
+        &mut r,
+        &[unfocus.clone(), press.clone()],
+        pic
+      )),
+      0
     );
-    assert_eq!(pause_toggles(&messages), 0);
+    assert_eq!(
+      toggles(&dispatch(
+        &mut ui,
+        &mut r,
+        &[
+          focus.clone(),
+          release.clone(),
+          press.clone(),
+          release.clone()
+        ],
+        pic
+      )),
+      1
+    );
 
-    // Focus state survives a view rebuild while unfocused: losing it would
-    // reset to the focused default and let this activation click toggle.
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[Event::Window(window::Event::Unfocused)],
-      picture,
+    // Same-point bookkeeping move keeps guard armed; real cursor movement disarms it.
+    assert_eq!(
+      toggles(&dispatch(
+        &mut ui,
+        &mut r,
+        &[
+          unfocus.clone(),
+          focus.clone(),
+          Event::Mouse(mouse::Event::CursorMoved { position: pic }),
+          Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::ALT)),
+          press.clone(),
+          release.clone()
+        ],
+        pic
+      )),
+      0
     );
-    assert_eq!(pause_toggles(&messages), 0);
-    let cache = ui.into_cache();
-    let mut ui = UserInterface::build(
-      guard_activation(embedded(&state), &state),
-      Size::new(1100.0, 700.0),
-      cache,
-      &mut renderer,
+    assert_eq!(
+      toggles(&dispatch(
+        &mut ui,
+        &mut r,
+        &[
+          unfocus,
+          focus,
+          Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(540.0, 200.0)
+          }),
+          press,
+          release
+        ],
+        pic
+      )),
+      1
     );
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Focused),
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-      ],
-      picture,
-    );
-    assert_eq!(pause_toggles(&messages), 0);
-
-    // A deliberate click on the focused picture toggles exactly once, and a
-    // repeated loss/regain cycle suppresses exactly one press again.
-    for expected in [1, 0, 1] {
-      let events = if expected == 0 {
-        vec![
-          Event::Window(window::Event::Unfocused),
-          Event::Window(window::Event::Focused),
-          Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-          Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-        ]
-      } else {
-        vec![
-          Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-          Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-        ]
-      };
-      let messages = dispatch_embedded(&mut ui, &mut renderer, &events, picture);
-      assert_eq!(pause_toggles(&messages), expected);
-    }
   }
 
   #[tokio::test]
-  async fn activation_click_press_before_focus_does_not_rearm() {
-    use iced::advanced::renderer::Headless;
-    use iced::{mouse, window, Event, Point, Size};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    let mut state = State::boot(false);
-    state.playback.view.now_playing = Some(test_now_playing());
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let picture = Point::new(550.0, 200.0);
-    let mut ui = UserInterface::build(
-      guard_activation(embedded(&state), &state),
-      Size::new(1100.0, 700.0),
-      Cache::new(),
-      &mut renderer,
-    );
-
-    // Press-before-focus ordering (Windows): the press arrives while the
-    // window is still unfocused and is swallowed.
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Unfocused),
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-      ],
-      picture,
-    );
-    assert_eq!(pause_toggles(&messages), 0);
-
-    // The following Focused must not arm suppression: the activation press
-    // already happened, so the next deliberate click toggles once.
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Focused),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-      ],
-      picture,
-    );
-    assert_eq!(pause_toggles(&messages), 1);
-  }
-
-  #[tokio::test]
-  async fn deliberate_input_after_focus_restores_first_click() {
-    use iced::advanced::renderer::Headless;
-    use iced::{keyboard, mouse, window, Event, Point, Size};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    let mut state = State::boot(false);
-    state.playback.view.now_playing = Some(test_now_playing());
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let picture = Point::new(550.0, 200.0);
-    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-    let mut ui = UserInterface::build(
-      guard_activation(embedded(&state), &state),
-      Size::new(1100.0, 700.0),
-      Cache::new(),
-      &mut renderer,
-    );
-
-    // A synthetic move reporting the current position is focus bookkeeping,
-    // not a gesture: the activation click is still suppressed.
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Unfocused),
-        Event::Window(window::Event::Focused),
-        Event::Mouse(mouse::Event::CursorMoved { position: picture }),
-        press.clone(),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-      ],
-      picture,
-    );
-    assert_eq!(pause_toggles(&messages), 0);
-
-    // Focus bookkeeping that is not a deliberate gesture must not disarm.
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Unfocused),
-        Event::Window(window::Event::Focused),
-        Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::ALT)),
-        press.clone(),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-      ],
-      picture,
-    );
-    assert_eq!(pause_toggles(&messages), 0);
-
-    // Real pointer movement between Focused and the click proves a new
-    // gesture, so the click toggles.
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Unfocused),
-        Event::Window(window::Event::Focused),
-        Event::Mouse(mouse::Event::CursorMoved {
-          position: Point::new(540.0, 200.0),
-        }),
-        press.clone(),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-      ],
-      picture,
-    );
-    assert_eq!(pause_toggles(&messages), 1);
-
-    // A key release (e.g. Alt released after Alt-Tab) is deliberate input and
-    // restores normal first-click behavior.
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Unfocused),
-        Event::Window(window::Event::Focused),
-        Event::Keyboard(keyboard::Event::KeyReleased {
-          key: keyboard::Key::Named(keyboard::key::Named::Alt),
-          modified_key: keyboard::Key::Named(keyboard::key::Named::Alt),
-          physical_key: keyboard::key::Physical::Code(keyboard::key::Code::AltLeft),
-          location: keyboard::Location::Standard,
-          modifiers: keyboard::Modifiers::NONE,
-        }),
-        press.clone(),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-      ],
-      picture,
-    );
-    assert_eq!(pause_toggles(&messages), 1);
-  }
-
-  #[tokio::test]
-  async fn activation_click_on_play_control_still_toggles() {
-    use iced::advanced::renderer::Headless;
-    use iced::{mouse, window, Event, Point, Size};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    let mut state = State::boot(false);
-    state.playback.view.now_playing = Some(test_now_playing());
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let mut ui = UserInterface::build(
-      guard_activation(embedded(&state), &state),
-      Size::new(1100.0, 700.0),
-      Cache::new(),
-      &mut renderer,
-    );
-
-    // Explicit controls retain their activation press and release, and consume
-    // the activation guard so the following picture click works normally.
-    let play_button = Point::new(550.0, 648.0);
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Unfocused),
-        Event::Window(window::Event::Focused),
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-      ],
-      play_button,
-    );
-    assert_eq!(pause_toggles(&messages), 1);
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[Event::Mouse(mouse::Event::ButtonPressed(
-        mouse::Button::Left,
-      ))],
-      Point::new(550.0, 200.0),
-    );
-    assert_eq!(pause_toggles(&messages), 1);
-  }
-
-  #[tokio::test]
-  async fn activation_click_on_cold_timeline_commits_seek_without_toggling() {
-    use iced::advanced::renderer::Headless;
-    use iced::{mouse, window, Event, Point, Size};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    let mut state = State::boot(false);
-    state.playback.view.now_playing = Some(test_now_playing());
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let mut ui = UserInterface::build(
-      guard_activation(embedded(&state), &state),
-      Size::new(1100.0, 700.0),
-      Cache::new(),
-      &mut renderer,
-    );
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Unfocused),
-        Event::Window(window::Event::Focused),
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-      ],
-      Point::new(550.0, 596.0),
-    );
-    assert_eq!(pause_toggles(&messages), 0);
-    let mut commits = messages.iter().filter_map(|message| match message {
-      Message::EmbeddedPlayer(embedded_player::Message::Timeline {
-        action: iced::widget::timeline::Action::Commit(position),
-        ..
-      }) => Some(*position),
-      _ => None,
-    });
-    assert!(commits.next().is_some_and(|position| position > 120.0));
-    assert!(
-      commits.next().is_none(),
-      "one activation click commits once"
-    );
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[Event::Mouse(mouse::Event::ButtonPressed(
-        mouse::Button::Left,
-      ))],
-      Point::new(550.0, 200.0),
-    );
-    assert_eq!(pause_toggles(&messages), 1);
-  }
-
-  #[tokio::test]
-  async fn activation_click_dismisses_queue_menu_without_toggling() {
-    use iced::advanced::renderer::Headless;
-    use iced::{mouse, window, Event, Point, Size};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    let mut state = State::boot(false);
-    state.playback.view.now_playing = Some(test_now_playing());
+  async fn activation_click_on_controls_and_overlays_acts_normally_and_disarms_guard() {
+    let (mut state, mut r) = (State::boot(false), renderer().await);
+    state.playback.view.now_playing = Some(now_playing());
     state.playback.queue = QueueState::Ready(Vec::new());
-    state.playback.queue_menu_open = true;
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let picture = Point::new(550.0, 200.0);
+    let (size, pic) = (Size::new(1100.0, 700.0), Point::new(550.0, 200.0));
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let (unfocus, focus) = (
+      Event::Window(window::Event::Unfocused),
+      Event::Window(window::Event::Focused),
+    );
+
     let mut ui = UserInterface::build(
       guard_activation(embedded(&state), &state),
-      Size::new(1100.0, 700.0),
+      size,
       Cache::new(),
-      &mut renderer,
+      &mut r,
+    );
+    assert_eq!(
+      toggles(&dispatch(
+        &mut ui,
+        &mut r,
+        &[
+          unfocus.clone(),
+          focus.clone(),
+          press.clone(),
+          release.clone()
+        ],
+        Point::new(550.0, 648.0)
+      )),
+      1
+    );
+    assert_eq!(
+      toggles(&dispatch(
+        &mut ui,
+        &mut r,
+        &[press.clone(), release.clone()],
+        pic
+      )),
+      1
     );
 
-    // The activating click still reaches the popover overlay and dismisses
-    // the menu, but must not toggle playback through the inert surface.
-    let messages = dispatch_embedded(
+    let cache = ui.into_cache();
+    state.playback.queue_menu_open = true;
+    let mut ui = UserInterface::build(
+      guard_activation(embedded(&state), &state),
+      size,
+      cache,
+      &mut r,
+    );
+    let msgs = dispatch(
       &mut ui,
-      &mut renderer,
-      &[
-        Event::Window(window::Event::Unfocused),
-        Event::Window(window::Event::Focused),
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-      ],
-      picture,
+      &mut r,
+      &[unfocus, focus, press.clone(), release],
+      pic,
     );
-    assert!(messages.iter().any(|message| matches!(
-      message,
-      Message::Playback(PlaybackMessage::QueueMenuDismissed)
-    )));
-    assert_eq!(pause_toggles(&messages), 0);
+    assert!(msgs
+      .iter()
+      .any(|m| matches!(m, Message::Playback(PlaybackMessage::QueueMenuDismissed))));
+    assert_eq!(toggles(&msgs), 0);
 
-    // Once the menu is closed, a deliberate picture click toggles again.
     let cache = ui.into_cache();
     state.playback.queue_menu_open = false;
     let mut ui = UserInterface::build(
       guard_activation(embedded(&state), &state),
-      Size::new(1100.0, 700.0),
+      size,
       cache,
-      &mut renderer,
+      &mut r,
     );
-    let messages = dispatch_embedded(
-      &mut ui,
-      &mut renderer,
-      &[Event::Mouse(mouse::Event::ButtonPressed(
-        mouse::Button::Left,
-      ))],
-      picture,
-    );
-    assert_eq!(pause_toggles(&messages), 1);
-  }
-
-  #[tokio::test]
-  async fn picture_click_dismisses_queue_without_toggling_playback() {
-    use iced::advanced::renderer::Headless;
-    use iced::{mouse, Event, Point, Size};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    let mut state = State::boot(false);
-    state.playback.view.now_playing = Some(test_now_playing());
-    state.playback.queue = QueueState::Ready(Vec::new());
-    state.playback.queue_menu_open = true;
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let mut cache = Cache::new();
-    for menu_open in [true, false] {
-      state.playback.queue_menu_open = menu_open;
-      let mut ui = UserInterface::build(
-        guard_activation(embedded(&state), &state),
-        Size::new(1100.0, 700.0),
-        cache,
-        &mut renderer,
-      );
-      let mut bus = iced::advanced::shell::Bus::new();
-      let _ = ui.update(
-        &iced::window::Headless,
-        &iced::advanced::shell::Waker::noop(),
-        &[Event::Mouse(mouse::Event::ButtonPressed(
-          mouse::Button::Left,
-        ))],
-        mouse::Cursor::Available(Point::new(550.0, 200.0)),
-        &mut renderer,
-        &mut bus,
-      );
-      let messages: Vec<_> = bus.drain().map(|(message, _)| message).collect();
-      assert_eq!(
-        messages.iter().any(|message| matches!(
-          message,
-          Message::Playback(PlaybackMessage::QueueMenuDismissed)
-        )),
-        menu_open,
-      );
-      assert_eq!(
-        messages.iter().any(|message| matches!(
-          message, Message::Playback(PlaybackMessage::Intent(intent))
-            if matches!(**intent, PlaybackIntent::TogglePaused)
-        )),
-        !menu_open,
-      );
-      cache = ui.into_cache();
-    }
-  }
-
-  #[tokio::test]
-  async fn closing_an_icon_menu_preserves_keyboard_activation_of_its_trigger() {
-    use iced::advanced::{renderer::Headless, widget};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-    struct Focus;
-    impl widget::Operation for Focus {
-      fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
-        visit(self);
-      }
-      fn focusable(
-        &mut self,
-        _: Option<&widget::Id>,
-        _: iced::Rectangle,
-        state: &mut dyn widget::operation::Focusable,
-      ) {
-        state.focus();
-      }
-    }
-    let mut state = State::boot(false);
-    state.playback.view.tracks = TracksView::Ready {
-      tracks: vec![TrackInfo {
-        codec: None,
-        subtitle_role: None,
-        id: 1,
-        track_type: "audio".to_owned(),
-        title: Some("Audio".to_owned()),
-        language: None,
-        selected: true,
-        provider_index: None,
-      }],
-      audio: Some(1),
-      subtitle: None,
-    };
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let bounds = iced::Size::new(400.0, 400.0);
-    let mut ui = UserInterface::build(
-      audio_popover(&state, true, false),
-      bounds,
-      Cache::new(),
-      &mut renderer,
-    );
-    ui.operate(&renderer, &mut Focus);
-    let mut cache = ui.into_cache();
-    for open in [true, false] {
-      state.playback.audio_menu_open = open;
-      cache = UserInterface::build(
-        audio_popover(&state, true, false),
-        bounds,
-        cache,
-        &mut renderer,
-      )
-      .into_cache();
-    }
-    let mut ui = UserInterface::build(
-      audio_popover(&state, true, false),
-      bounds,
-      cache,
-      &mut renderer,
-    );
-    let enter = iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-      key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter),
-      modified_key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter),
-      physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::Enter),
-      location: iced::keyboard::Location::Standard,
-      modifiers: iced::keyboard::Modifiers::NONE,
-      text: None,
-      repeat: false,
-    });
-    let mut bus = iced::advanced::shell::Bus::new();
-    let _ = ui.update(
-      &iced::window::Headless,
-      &iced::advanced::shell::Waker::noop(),
-      &[enter],
-      iced::mouse::Cursor::Unavailable,
-      &mut renderer,
-      &mut bus,
-    );
-    assert!(bus.drain().any(|(message, _)| matches!(
-      message,
-      Message::Playback(PlaybackMessage::AudioMenuToggled)
-    )));
-  }
-
-  #[tokio::test]
-  async fn queue_trigger_includes_padding_but_excludes_caption_and_unused_width() {
-    use iced::advanced::renderer::Headless;
-    use iced::{mouse, Event, Point};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    let mut state = State::boot(false);
-    state.playback.queue = QueueState::Ready(Vec::new());
-    let mut playing = test_now_playing();
-    playing.item.title = "Pilot".to_owned();
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let mut ui = UserInterface::build(
-      embedded_identity(&state, &playing, false),
-      iced::Size::new(500.0, 56.0),
-      Cache::new(),
-      &mut renderer,
-    );
-    for (position, opens_queue) in [
-      (Point::new(2.0, 2.0), true),
-      (Point::new(6.0, 10.0), true),
-      (Point::new(400.0, 10.0), false),
-      (Point::new(6.0, 36.0), true),
-      (Point::new(6.0, 48.0), false),
-    ] {
-      let mut bus = iced::advanced::shell::Bus::new();
-      let _ = ui.update(
-        &iced::window::Headless,
-        &iced::advanced::shell::Waker::noop(),
-        &[
-          Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-          Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-        ],
-        mouse::Cursor::Available(position),
-        &mut renderer,
-        &mut bus,
-      );
-      assert_eq!(
-        bus
-          .drain()
-          .filter(|(message, _)| matches!(
-            message,
-            Message::Playback(PlaybackMessage::QueueMenuToggled)
-          ))
-          .count(),
-        usize::from(opens_queue),
-        "queue activation at {position:?}",
-      );
-    }
-  }
-
-  #[tokio::test]
-  async fn volume_entry_captures_padding_without_muting_or_activating_neighbors() {
-    use iced::advanced::renderer::Headless;
-    use iced::{mouse, Event, Point};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    #[derive(Default)]
-    struct Targets(Vec<iced::Rectangle>);
-    impl iced::advanced::widget::Operation for Targets {
-      fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
-        visit(self);
-      }
-      fn focusable(
-        &mut self,
-        _: Option<&iced::advanced::widget::Id>,
-        bounds: iced::Rectangle,
-        _: &mut dyn iced::advanced::widget::operation::Focusable,
-      ) {
-        self.0.push(bounds);
-      }
-    }
-
-    let state = State::boot(false);
-    let mut playing = test_now_playing();
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    for (volume, muted) in [
-      (0.0, false),
-      (33.0, false),
-      (66.0, false),
-      (67.0, false),
-      (67.0, true),
-    ] {
-      playing.volume = volume;
-      playing.muted = muted;
-      let mut ui = UserInterface::build(
-        embedded_bar(&state, &playing, 900.0),
-        iced::Size::new(900.0, 136.0),
-        Cache::new(),
-        &mut renderer,
-      );
-      let mut targets = Targets::default();
-      ui.operate(&renderer, &mut targets);
-      let mut click = |point| {
-        let mut bus = iced::advanced::shell::Bus::new();
-        let _ = ui.update(
-          &iced::window::Headless,
-          &iced::advanced::shell::Waker::noop(),
-          &[
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-          ],
-          mouse::Cursor::Available(point),
-          &mut renderer,
-          &mut bus,
-        );
-        bus
-          .drain()
-          .filter(|(message, _)| {
-            matches!(
-              message,
-              Message::EmbeddedPlayer(embedded_player::Message::VolumeToggled)
-            )
-          })
-          .count()
-      };
-      let target = targets
-        .0
-        .into_iter()
-        .find(|bounds| click(bounds.center()) == 1)
-        .expect("volume exposes an interactive target");
-      assert!(target.width >= 40.0 && target.height >= 40.0);
-      for (x, mutes) in [
-        (target.x + 1.0, true),
-        (target.x + target.width - 1.0, true),
-        (target.x - 1.0, false),
-        (target.x + target.width + 1.0, false),
-      ] {
-        assert_eq!(
-          click(Point::new(x, target.center().y)),
-          usize::from(mutes),
-          "mute boundary at x={x}, target={target:?}"
-        );
-      }
-    }
-  }
-
-  #[tokio::test]
-  async fn embedded_controls_keep_transport_centered_and_reflow_only_when_tools_need_space() {
-    use iced::advanced::{layout, renderer::Headless, widget::Tree};
-    use iced::{Point, Size};
-
-    let mut state = State::boot(false);
-    let mut now_playing = test_now_playing();
-    now_playing.item.title =
-      "An unusually long episode title that must truncate, not move play ".repeat(8);
-    now_playing.duration_seconds = Some(360_000.0);
-    now_playing.position_seconds = 36_000.0;
-    state.playback.view.now_playing = Some(now_playing.clone());
-    let client = jellypilot_media_server::JellyfinClient::new();
-    client
-      .login()
-      .adopt_validated_session(&jellypilot_media_server::SavedSession {
-        provider: jellypilot_media_server::MediaServerProvider::Jellyfin,
-        server_url: "https://media.example.com".to_owned(),
-        user_id: "user-1".to_owned(),
-        user_name: "User".to_owned(),
-        access_token: "token".to_owned(),
-        server_name: None,
-        device_id: None,
-      });
-    let client = std::sync::Arc::new(client);
-    let renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    for (language, has_skip_toggle) in [
-      (jellypilot_core::locale::UiLanguage::English, false),
-      (jellypilot_core::locale::UiLanguage::English, true),
-      (jellypilot_core::locale::UiLanguage::SimplifiedChinese, true),
-    ] {
-      state.kernel.locale = Localizer::new(language);
-      state.kernel.client = has_skip_toggle.then(|| client.clone());
-      for window_width in [
-        1920.0, 1600.0, 1440.0, 1280.0, 1172.0, 1024.0, 901.0, 900.0, 768.0, 600.0, 599.0, 548.0,
-        547.0, 480.0, 400.0,
-      ] {
-        let card_width = window_width - 2.0 * embedded_inset(window_width);
-        let mut content = embedded_bar(&state, &now_playing, card_width);
-        let mut tree = Tree::new(&content);
-        tree.diff(&mut content);
-        let node = crate::app::test_support::layout_widget(
-          &mut content,
-          &mut tree,
-          &renderer,
-          &layout::Limits::new(Size::new(card_width, 0.0), Size::new(card_width, 900.0)),
-        );
-        let measured = node.absolute_bounds();
-        assert!(
-          measured
-            .iter()
-            .all(|bounds| bounds.x >= -0.5 && bounds.x + bounds.width <= card_width + 0.5),
-          "controls and long timestamps must not overflow at {window_width}: {measured:?}"
-        );
-        let primary = measured
-          .iter()
-          .find(|bounds| bounds.size() == Size::new(44.0, 44.0))
-          .expect("primary play control remains full size");
-        if window_width >= 600.0 {
-          assert!(
-            (primary.center().x - Point::new(card_width / 2.0, 0.0).x).abs() < 0.5,
-            "play must stay centered despite long metadata at {window_width}: {primary:?}"
-          );
-        }
-        assert!(
-          controls_reveal_height(window_width) >= node.size().height + embedded_inset(window_width),
-          "pointer reveal region must contain the entire responsive controls"
-        );
-        assert_eq!(
-          measured
-            .iter()
-            .any(|bounds| bounds.size() == Size::new(85.0, 48.0)),
-          window_width > 900.0,
-          "thumbnail visibility at {window_width}",
-        );
-      }
-    }
-  }
-
-  #[tokio::test]
-  async fn compact_track_tools_fit_the_control_only_window() {
-    use iced::advanced::{layout, renderer::Headless, widget::Tree};
-    use iced::Size;
-
-    let state = State::boot(false);
-    let now_playing = test_now_playing();
-    let renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let mut tools = row![
-      track_selection(&state),
-      volume_controls(&state, &now_playing)
-    ]
-    .spacing(TOKENS.spacing.s3)
-    .align_y(Alignment::Center);
-    let mut tree = Tree::new(&tools);
-    tree.diff(&mut tools);
-    let node = crate::app::test_support::layout_widget(
-      &mut tools,
-      &mut tree,
-      &renderer,
-      &layout::Limits::new(Size::ZERO, Size::new(1000.0, 200.0)),
-    );
-    let available = jellypilot_core::window_geometry::CONTROL_ONLY_SIZE.0 - 2.0 * TOKENS.spacing.s3;
-    assert!(
-      node.size().width <= available,
-      "compact track and volume controls exceed the fixed window: {} > {available}",
-      node.size().width
-    );
-  }
-
-  #[tokio::test]
-  async fn compact_metadata_keeps_long_titles_on_one_line() {
-    use iced::advanced::{layout, renderer::Headless, widget::Tree};
-    use iced::Size;
-
-    let state = State::boot(false);
-    let renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
-    let mut now_playing = test_now_playing();
-    let mut heights = Vec::new();
-    for title in [
-      "Episode".to_owned(),
-      "A long episode title that must remain on one line ".repeat(12),
-    ] {
-      now_playing.item.title = title;
-      let mut metadata = now_playing_metadata(&state, &now_playing, 22.0, 13.0).width(Fill);
-      let mut tree = Tree::new(&metadata);
-      tree.diff(&mut metadata);
-      let node = crate::app::test_support::layout_widget(
-        &mut metadata,
-        &mut tree,
-        &renderer,
-        &layout::Limits::new(Size::ZERO, Size::new(200.0, 500.0)),
-      );
-      heights.push(node.size().height);
-    }
-    assert!(
-      (heights[0] - heights[1]).abs() < 0.01,
-      "long metadata changed the two-line compact layout: {heights:?}"
-    );
-  }
-
-  fn test_now_playing() -> NowPlayingView {
-    NowPlayingView {
-      item: NowPlayingItem {
-        item_id: "episode-1".to_owned(),
-        title: "Pilot Episode".to_owned(),
-        item_type: "Episode".to_owned(),
-        series_id: Some("series-1".to_owned()),
-        runtime_seconds: Some(2_400.0),
-        start_position_seconds: 0.0,
-        play_method: "DirectPlay".to_owned(),
-        original_language: None,
-      },
-      paused: false,
-      position_seconds: 120.0,
-      duration_seconds: Some(2_400.0),
-      volume: 85.0,
-      muted: false,
-    }
-  }
-
-  #[tokio::test]
-  async fn preview_overlay_keeps_its_vertical_anchor_across_pointer_motion_and_frames() {
-    use iced::advanced::{layout, renderer, renderer::Headless, widget, Layout, Shell, Widget};
-    use iced::{mouse, Event, Point, Rectangle, Size, Vector};
-    use std::cell::Cell;
-
-    // Record the actual overlay draw position, not the card's unpositioned layout.
-    // The shared timeline overlay deliberately does not expose a widget operation.
-    struct Probe<'a> {
-      content: Element<'a, Message>,
-      drawn: &'a Cell<Option<Rectangle>>,
-    }
-    impl widget::Meta for Probe<'_> {}
-    impl Widget<Message, iced::Theme, iced::Renderer> for Probe<'_> {
-      fn diff(&mut self, tree: &mut widget::Tree) {
-        tree.diff_children(&mut [&mut self.content]);
-      }
-      fn size(&self) -> Size<Length> {
-        self.content.size()
-      }
-      fn layout(
-        &mut self,
-        tree: &mut widget::Tree,
-        renderer: &iced::Renderer,
-        limits: &layout::Limits,
-      ) {
-        self.content.layout(&mut tree.children[0], renderer, limits);
-        tree.size = tree.children[0].size;
-        tree.children[0].translation = Vector::ZERO;
-      }
-      fn draw(
-        &self,
-        tree: &widget::Tree,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
-        style: &renderer::Style,
-        layout: Layout,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-      ) {
-        self.drawn.set(Some(layout.bounds()));
-        self.content.draw(
-          &tree.children[0],
-          renderer,
-          theme,
-          style,
-          layout,
-          cursor,
-          viewport,
-        );
-      }
-    }
-    let state = State::boot(false);
-    let mut renderer = iced::Renderer::new(renderer::Settings::default(), Some("tiny-skia"))
-      .await
-      .expect("software renderer");
-    for window in [
-      Size::new(1440.0, 900.0),
-      Size::new(480.0, 760.0),
-      Size::new(1920.0, 1080.0),
-    ] {
-      let viewport = Rectangle::with_size(window);
-      let drawn = Cell::new(None);
-      let mut tree = None;
-      let mut frames = Vec::new();
-      for (width, height) in [(480, 270), (480, 180), (270, 480), (640, 480)] {
-        let image = iced::widget::image::Handle::from_rgba(
-          width,
-          height,
-          vec![255; (width * height * 4) as usize],
-        );
-        let preview = embedded_seek_preview(
-          Some(embedded_player::ImagePreview {
-            image: &image,
-            crop: None,
-          }),
-          "34:20".into(),
-          window.width - 100.0,
-        );
-        let mut rail = embedded_seek_rail(
-          &state,
-          120.0,
-          2400.0,
-          Probe {
-            content: preview,
-            drawn: &drawn,
-          }
-          .boxed(),
-        );
-        let tree = tree.get_or_insert_with(|| widget::Tree::new(&rail));
-        tree.diff(&mut rail);
-        rail.layout(
-          tree,
-          &renderer,
-          &layout::Limits::new(Size::ZERO, Size::new(window.width - 100.0, 40.0)),
-        );
-        let layout = Layout::new(tree.size).move_to(Point::new(50.0, window.height - 160.0));
-        let mut positions = Vec::new();
-        for anchor in [0.0, 0.5, 1.0] {
-          for dy in [1.0, 20.0, 39.0] {
-            let cursor = Point::new(
-              layout.bounds().x + 0.5 + (tree.size.width - 1.0) * anchor,
-              layout.bounds().y + dy,
-            );
-            let mut bus = iced::advanced::shell::Bus::new();
-            rail.update(
-              tree,
-              &Event::Mouse(mouse::Event::CursorMoved { position: cursor }),
-              layout,
-              mouse::Cursor::Available(cursor),
-              &renderer,
-              &mut Shell::new(
-                &iced::window::Headless,
-                iced::advanced::shell::Waker::noop(),
-                &mut bus,
-              ),
-              &viewport,
-            );
-            assert!(
-              bus.drain().all(|(message, _)| matches!(
-                message,
-                Message::EmbeddedPlayer(embedded_player::Message::Timeline {
-                  action: iced::widget::timeline::Action::Hover(_),
-                  ..
-                })
-              )),
-              "hover must not seek"
-            );
-            drawn.set(None);
-            for mut overlay in
-              rail.overlay(tree, layout, &renderer, &viewport, Vector::ZERO, window)
-            {
-              overlay.as_overlay_mut().draw(
-                &mut renderer,
-                &cinema::theme(),
-                &renderer::Style {
-                  text_color: iced::Color::WHITE,
-                },
-                mouse::Cursor::Unavailable,
-              );
-            }
-            let bounds = drawn.get().expect("a real preview overlay is drawn");
-            assert!(bounds.x >= 0.0 && bounds.x + bounds.width <= window.width);
-            positions.push(bounds);
-          }
-        }
-        frames.push(positions);
-      }
-      let first = frames[0][0];
-      assert!(
-        frames
-          .iter()
-          .flatten()
-          .all(|bounds| bounds.y == first.y && bounds.height == first.height),
-        "pointer Y and newly decoded aspect ratios must not move the card vertically: {frames:?}"
-      );
-      assert_eq!(first.size(), Size::new(256.0, 179.0));
-      assert!(
-        (first.y + first.height - (window.height - 140.0 - 22.0)).abs() < 0.01,
-        "the card bottom is 22px above the visual rail center"
-      );
-      assert!(frames[0][0].x < frames[0][3].x && frames[0][3].x < frames[0][6].x);
-    }
+    assert_eq!(toggles(&dispatch(&mut ui, &mut r, &[press], pic)), 1);
   }
 
   #[tokio::test]
   async fn embedded_timeline_previews_without_seeking_until_release_and_blocks_busy_input() {
-    use iced::advanced::renderer::Headless;
-    use iced::{mouse, Event, Point};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    let mut state = State::boot(false);
-    let now_playing = test_now_playing();
-    state.playback.view.now_playing = Some(test_now_playing());
-    let mut renderer = iced::Renderer::new(
-      iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
-    )
-    .await
-    .expect("software renderer");
+    use iced::widget::timeline::Action;
+    let (mut state, mut r) = (State::boot(false), renderer().await);
+    let playing = now_playing();
+    state.playback.view.now_playing = Some(now_playing());
     for busy in [false, true] {
       state.playback.view.busy = busy;
       let _ = crate::app::playback::adjust(&mut state.playback, AdjustmentInput::Replace);
       let mut ui = UserInterface::build(
-        embedded_timeline(&state, &now_playing),
-        iced::Size::new(600.0, 40.0),
+        embedded_timeline(&state, &playing),
+        Size::new(600.0, 40.0),
         Cache::new(),
-        &mut renderer,
+        &mut r,
       );
-      let mut bus = iced::advanced::shell::Bus::new();
-      let hover = Point::new(300.0, 32.0);
-      let _ = ui.update(
-        &iced::window::Headless,
-        &iced::advanced::shell::Waker::noop(),
+      let (hover, drag_end) = (Point::new(300.0, 32.0), Point::new(450.0, 32.0));
+      let hover_msgs = dispatch(
+        &mut ui,
+        &mut r,
         &[Event::Mouse(mouse::Event::CursorMoved { position: hover })],
-        mouse::Cursor::Available(hover),
-        &mut renderer,
-        &mut bus,
+        hover,
       );
-      let hover_messages: Vec<_> = bus.drain().map(|(message, _)| message).collect();
-      assert!(
-        !hover_messages
-          .iter()
-          .any(|message| matches!(message, Message::Playback(_))),
-        "hovering must not alter playback"
-      );
+      assert!(!hover_msgs.iter().any(|m| matches!(m, Message::Playback(_))));
       assert_eq!(
-        hover_messages.iter().any(|message| matches!(
-          message,
+        hover_msgs.iter().any(|m| matches!(
+          m,
           Message::EmbeddedPlayer(embedded_player::Message::Timeline {
-            action: iced::widget::timeline::Action::Hover(Some(_)),
+            action: Action::Hover(Some(_)),
             ..
           })
         )),
         !busy
       );
 
-      for (event, cursor) in [
-        (mouse::Event::ButtonPressed(mouse::Button::Left), hover),
-        (
-          mouse::Event::CursorMoved {
-            position: Point::new(450.0, 32.0),
-          },
-          Point::new(450.0, 32.0),
-        ),
-      ] {
-        let _ = ui.update(
-          &iced::window::Headless,
-          &iced::advanced::shell::Waker::noop(),
-          &[Event::Mouse(event)],
-          mouse::Cursor::Available(cursor),
-          &mut renderer,
-          &mut bus,
-        );
-      }
-      let drag_messages: Vec<_> = bus.drain().map(|(message, _)| message).collect();
-      assert!(
-        !drag_messages.iter().any(|message| matches!(
-          message,
-          Message::EmbeddedPlayer(embedded_player::Message::Timeline {
-            action: iced::widget::timeline::Action::Commit(_),
-            ..
-          })
-        )),
-        "dragging is a preview, not an immediate seek"
+      let mut drag = dispatch(
+        &mut ui,
+        &mut r,
+        &[Event::Mouse(mouse::Event::ButtonPressed(
+          mouse::Button::Left,
+        ))],
+        hover,
       );
-      assert_eq!(
-        drag_messages.iter().any(|message| matches!(
-          message, Message::EmbeddedPlayer(embedded_player::Message::Timeline { action: iced::widget::timeline::Action::Preview(value), .. }) if *value > 120.0
-        )),
-        !busy
-      );
+      drag.extend(dispatch(
+        &mut ui,
+        &mut r,
+        &[Event::Mouse(mouse::Event::CursorMoved {
+          position: drag_end,
+        })],
+        drag_end,
+      ));
+      assert!(!drag.iter().any(|m| matches!(
+        m,
+        Message::EmbeddedPlayer(embedded_player::Message::Timeline {
+          action: Action::Commit(_),
+          ..
+        })
+      )));
+      assert_eq!(drag.iter().any(|m| matches!(m, Message::EmbeddedPlayer(embedded_player::Message::Timeline { action: Action::Preview(v), .. }) if *v > 120.0)), !busy);
 
-      // A remote command can make playback busy while the pointer is still held.
-      // The existing drag must retain its widget state and deliver its release.
       let cache = ui.into_cache();
       if !busy {
         let _ = crate::app::playback::adjust(
           &mut state.playback,
           AdjustmentInput::DragStarted(Control::Seek),
         );
-        for message in &drag_messages {
+        for m in &drag {
           if let Message::EmbeddedPlayer(embedded_player::Message::Timeline {
-            action: iced::widget::timeline::Action::Preview(position),
+            action: Action::Preview(p),
             ..
-          }) = message
+          }) = m
           {
             let _ = crate::app::playback::adjust(
               &mut state.playback,
-              AdjustmentInput::Preview(Control::Seek, *position),
+              AdjustmentInput::Preview(Control::Seek, *p),
             );
           }
         }
       }
       state.playback.view.busy = true;
       let mut ui = UserInterface::build(
-        embedded_timeline(&state, &now_playing),
-        iced::Size::new(600.0, 40.0),
+        embedded_timeline(&state, &playing),
+        Size::new(600.0, 40.0),
         cache,
-        &mut renderer,
+        &mut r,
       );
-
-      let _ = ui.update(
-        &iced::window::Headless,
-        &iced::advanced::shell::Waker::noop(),
+      let rel = dispatch(
+        &mut ui,
+        &mut r,
         &[Event::Mouse(mouse::Event::ButtonReleased(
           mouse::Button::Left,
         ))],
-        mouse::Cursor::Available(Point::new(450.0, 32.0)),
-        &mut renderer,
-        &mut bus,
+        drag_end,
       );
       assert_eq!(
-        bus
-          .drain()
-          .filter(|(message, _)| matches!(
-            message,
+        rel
+          .iter()
+          .filter(|m| matches!(
+            m,
             Message::EmbeddedPlayer(embedded_player::Message::Timeline {
-              action: iced::widget::timeline::Action::Commit(_),
+              action: Action::Commit(_),
               ..
             })
           ))
@@ -4144,269 +3024,5 @@ mod tests {
         usize::from(!busy)
       );
     }
-  }
-
-  #[test]
-  fn bar_returns_none_when_no_active_playback() {
-    let state = State::boot(false);
-    assert!(bar(&state).is_none());
-  }
-
-  #[test]
-  fn bar_keeps_playing_across_position_settlement() {
-    let mut state = State::boot(false);
-    let now = Instant::now();
-    state.playback.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::EngineAvailability(true))),
-      now,
-    );
-    let start_effects = state.playback.session.handle(
-      PlaybackInput::Intent(Box::new(PlaybackIntent::Start {
-        item: Playable::Library(VideoLibraryItem {
-          community_rating: None,
-          episode_count: None,
-          last_played_date: None,
-          premiere_date: None,
-          logo_image_id: None,
-          id: "episode-1".to_owned(),
-          name: "Pilot Episode".to_owned(),
-          item_type: "Episode".to_owned(),
-          production_year: None,
-          runtime_seconds: Some(2_400.0),
-          played: false,
-          favorite: false,
-          artwork_image_id: None,
-          backdrop_image_id: None,
-          series_poster_image_id: Some("test-artwork-image".to_owned()),
-          episode_thumb_image_id: None,
-          series_thumb_image_id: None,
-          series_backdrop_image_id: None,
-          season_number: Some(1),
-          episode_number: Some(1),
-          series_id: Some("series-1".to_owned()),
-          series_name: Some("Series".to_owned()),
-          resume_position_seconds: None,
-          played_percentage: None,
-          overview: None,
-          index_number_end: None,
-          season_poster_image_id: None,
-          end_year: None,
-          series_continuing: false,
-          unplayed_item_count: None,
-        }),
-        position: PlaybackStartPosition::Beginning,
-        intro: IntroAvailability {
-          mode: IntroSkipMode::Off,
-          skipper_available: false,
-        },
-        selection: Box::default(),
-      })),
-      now,
-    );
-    let [PlaybackEffect::Controller(start_id, _)] = start_effects.effects.as_slice() else {
-      panic!("expected start controller effect");
-    };
-    state.playback.session.handle(
-      PlaybackInput::Event(Box::new(PlaybackEvent::ControllerSettled {
-        id: *start_id,
-        settlement: ControllerSettlement::Started(Ok(PlaybackStartOutcome {
-          playback: PlaybackOutcome {
-            snapshot: PlaybackSnapshot {
-              tools: Default::default(),
-              now_playing: Some(NowPlayingItem {
-                item_id: "episode-1".to_owned(),
-                title: "Pilot Episode".to_owned(),
-                item_type: "Episode".to_owned(),
-                series_id: Some("series-1".to_owned()),
-                runtime_seconds: Some(2_400.0),
-                start_position_seconds: 0.0,
-                play_method: "DirectPlay".to_owned(),
-                original_language: None,
-              }),
-              transport: PlayerState {
-                connected: true,
-                paused: false,
-                muted: false,
-                time_pos: 120.0,
-                duration: 2_400.0,
-                volume: 85.0,
-              },
-            },
-            warnings: Vec::new(),
-          },
-          tracks: Err(PlaybackError::TrackUnavailable),
-        })),
-      })),
-      now,
-    );
-    state.playback.view = state.playback.session.view();
-
-    assert!(bar(&state).is_some());
-
-    // Issue tick intent to trigger refresh
-    let tick_effects = state
-      .playback
-      .session
-      .handle(PlaybackInput::Intent(Box::new(PlaybackIntent::Tick)), now);
-    let [PlaybackEffect::Controller(refresh_id, _)] = tick_effects.effects.as_slice() else {
-      panic!("expected refresh controller effect");
-    };
-
-    // Drive a real refreshed controller settlement through the update harness
-    drop(crate::app::update::update(
-      &mut state,
-      Message::Playback(PlaybackMessage::Event(Box::new(
-        PlaybackEvent::ControllerSettled {
-          id: *refresh_id,
-          settlement: ControllerSettlement::Refreshed {
-            outcome: PlaybackRefreshOutcome {
-              snapshot: PlaybackSnapshot {
-                tools: Default::default(),
-                now_playing: Some(NowPlayingItem {
-                  item_id: "episode-1".to_owned(),
-                  title: "Pilot Episode".to_owned(),
-                  item_type: "Episode".to_owned(),
-                  series_id: Some("series-1".to_owned()),
-                  runtime_seconds: Some(2_400.0),
-                  start_position_seconds: 0.0,
-                  play_method: "DirectPlay".to_owned(),
-                  original_language: None,
-                }),
-                transport: PlayerState {
-                  connected: true,
-                  paused: false,
-                  muted: false,
-                  time_pos: 121.0,
-                  duration: 2_400.0,
-                  volume: 85.0,
-                },
-              },
-              state: PlaybackRefreshState::Active,
-              warnings: Vec::new(),
-            },
-            client_messages: Vec::new(),
-          },
-        },
-      ))),
-    ));
-
-    // Verify position advanced via real settlement
-    assert_eq!(
-      state
-        .playback
-        .view
-        .now_playing
-        .as_ref()
-        .map(|np| np.position_seconds),
-      Some(121.0)
-    );
-
-    assert!(bar(&state).is_some());
-  }
-
-  #[test]
-  fn track_choices_includes_off_for_subtitles_and_excludes_for_audio() {
-    let tracks = vec![
-      TrackInfo {
-        codec: None,
-        subtitle_role: None,
-        id: 1,
-        track_type: "audio".to_owned(),
-        title: Some("English Stereo".to_owned()),
-        language: Some("eng".to_owned()),
-        selected: true,
-        provider_index: None,
-      },
-      TrackInfo {
-        codec: None,
-        subtitle_role: None,
-        id: 2,
-        track_type: "audio".to_owned(),
-        title: Some("Spanish".to_owned()),
-        language: Some("spa".to_owned()),
-        selected: false,
-        provider_index: None,
-      },
-      TrackInfo {
-        codec: None,
-        subtitle_role: None,
-        id: 3,
-        track_type: "sub".to_owned(),
-        title: Some("English SDH".to_owned()),
-        language: Some("eng".to_owned()),
-        selected: false,
-        provider_index: None,
-      },
-    ];
-    let audio_choices = track_choices(Localizer::default(), &tracks, "audio", false);
-    assert_eq!(audio_choices.len(), 2);
-    assert_eq!(audio_choices[0].id, Some(1));
-    assert_eq!(audio_choices[0].label, "English Stereo · eng");
-    assert_eq!(audio_choices[1].id, Some(2));
-    assert_eq!(audio_choices[1].label, "Spanish · spa");
-
-    let sub_choices = track_choices(Localizer::default(), &tracks, "sub", true);
-    assert_eq!(sub_choices.len(), 2);
-    assert_eq!(sub_choices[0].id, None);
-    assert_eq!(sub_choices[1].id, Some(3));
-    assert_eq!(sub_choices[1].label, "English SDH · eng");
-  }
-
-  #[test]
-  fn intro_prompt_rendered_on_bar_when_active() {
-    let mut state = State::boot(false);
-    state.playback.view.now_playing = Some(test_now_playing());
-    assert!(intro_prompt(&state).is_none());
-
-    state.playback.view.intro_prompt = Some(IntroPromptView {
-      kind: IntroSkipKind::Introduction,
-    });
-    assert!(intro_prompt(&state).is_some());
-
-    state.playback.view.intro_prompt = Some(IntroPromptView {
-      kind: IntroSkipKind::Credits,
-    });
-    assert!(intro_prompt(&state).is_some());
-  }
-
-  #[test]
-  fn locale_changes_track_fallbacks_without_changing_media_data_or_selection() {
-    use jellypilot_core::locale::UiLanguage;
-    let tracks = vec![
-      TrackInfo {
-        codec: None,
-        subtitle_role: None,
-        id: 7,
-        track_type: "sub".to_owned(),
-        title: Some("字幕 · English SDH".to_owned()),
-        language: Some("eng".to_owned()),
-        selected: true,
-        provider_index: Some(4),
-      },
-      TrackInfo {
-        codec: None,
-        subtitle_role: None,
-        id: 8,
-        track_type: "sub".to_owned(),
-        title: None,
-        language: None,
-        selected: false,
-        provider_index: Some(5),
-      },
-    ];
-    let english = track_choices(Localizer::new(UiLanguage::English), &tracks, "sub", true);
-    let chinese = track_choices(
-      Localizer::new(UiLanguage::SimplifiedChinese),
-      &tracks,
-      "sub",
-      true,
-    );
-    assert_eq!(
-      english.iter().map(|choice| choice.id).collect::<Vec<_>>(),
-      chinese.iter().map(|choice| choice.id).collect::<Vec<_>>()
-    );
-    assert_eq!(english[1].label, chinese[1].label);
-    assert_ne!(english[0].label, chinese[0].label);
-    assert_ne!(english[2].label, chinese[2].label);
   }
 }

@@ -14,25 +14,20 @@ use iced::futures::StreamExt;
 use iced::Task;
 use iced_runtime::Action;
 use jellypilot_core::browse_model::LibraryBrowseView;
-use jellypilot_media_server::{JellyfinClient, MediaServerProvider, SavedSession};
+use jellypilot_media_server::{
+  JellyfinClient, MediaServerProvider, SavedSession, VideoLibraryItem,
+};
+use jellypilot_mpv::playback::{NowPlayingItem, PlaybackSnapshot};
 use jellypilot_sdk::browse::{BrowsePresentation, BrowseSession, BrowseSnapshot};
 use jellypilot_sdk::saved_browse::SavedBrowseDraft;
 
-use super::browse::{self, Surface};
 use super::kernel::Kernel;
 use super::message::{BrowseMessage, Message};
 use super::state::State;
 
 pub(crate) fn activate_sdk_fixture(kernel: &mut Kernel, fixture: &BrowseFixture) {
-  kernel.sdk.adopt_test_session(SavedSession {
-    provider: MediaServerProvider::Jellyfin,
-    server_url: fixture.server_url().into(),
-    access_token: "fixture-token".into(),
-    user_id: "fixture-user".into(),
-    user_name: "Fixture".into(),
-    server_name: None,
-    device_id: None,
-  });
+  let sess = test_saved_session(fixture.server_url(), "fixture-user", "Fixture");
+  kernel.sdk.adopt_test_session(sess);
   let profile = kernel.sdk.active_profile().expect("active fixture profile");
   super::accounts::sync_activated(kernel, &profile);
 }
@@ -42,24 +37,21 @@ pub(crate) async fn open_saved_fixture(
   fixture: &mut BrowseFixture,
   draft: SavedBrowseDraft,
 ) -> Arc<BrowseSession> {
-  let library = serde_json::json!({
-    "Id": draft.library_id,
-    "Name": draft.library_name,
-    "CollectionType": match draft.collection_type {
-      jellypilot_media_server::VideoLibraryKind::Movies => "movies",
-      jellypilot_media_server::VideoLibraryKind::TvShows => "tvshows",
-    },
-  });
+  let ctype = match draft.collection_type {
+    jellypilot_media_server::VideoLibraryKind::Movies => "movies",
+    jellypilot_media_server::VideoLibraryKind::TvShows => "tvshows",
+  };
+  let lib = serde_json::json!({"Id": draft.library_id, "Name": draft.library_name, "CollectionType": ctype});
+  let tok = kernel.sdk.new_operation_token().unwrap();
   let filter = kernel
     .sdk
-    .saved_browse_save(kernel.sdk.new_operation_token().unwrap(), draft)
+    .saved_browse_save(tok, draft)
     .await
     .expect("save fixture definition");
-  let opened = kernel.sdk.open_saved_browser(
-    kernel.sdk.new_operation_token().unwrap(),
-    filter.id,
-    BrowsePresentation::Desktop,
-  );
+  let tok = kernel.sdk.new_operation_token().unwrap();
+  let opened = kernel
+    .sdk
+    .open_saved_browser(tok, filter.id, BrowsePresentation::Desktop);
   tokio::pin!(opened);
   let deadline = tokio::time::sleep(std::time::Duration::from_secs(10));
   tokio::pin!(deadline);
@@ -68,12 +60,13 @@ pub(crate) async fn open_saved_fixture(
       () = &mut deadline => panic!("saved query did not resolve"),
       result = &mut opened => return result.expect("fresh saved query"),
       request = fixture.requests.recv() => {
-        let request = request.expect("browse fixture remains available");
-        if request.target().starts_with("/UserViews?") {
-          request.reply(FixtureReply::Json(serde_json::json!({"Items":[library]}).to_string()));
+        let req = request.expect("browse fixture remains available");
+        let reply = if req.target().starts_with("/UserViews?") {
+          FixtureReply::Json(serde_json::json!({"Items": [lib]}).to_string())
         } else {
-          request.reply(FixtureReply::Page { total: 1, artwork: false });
-        }
+          FixtureReply::Page { total: 1, artwork: false }
+        };
+        req.reply(reply);
       }
     }
   }
@@ -83,6 +76,7 @@ pub(crate) async fn open_saved_fixture(
 /// Dropping without replying closes the connection, which resolves the
 /// client's request as a failure.
 pub(crate) struct FixtureRequest {
+  method: String,
   target: String,
   start_index: u32,
   limit: u32,
@@ -90,6 +84,9 @@ pub(crate) struct FixtureRequest {
 }
 
 impl FixtureRequest {
+  pub(crate) fn method(&self) -> &str {
+    &self.method
+  }
   /// The raw request target (`/Items?...`), for assertions on paging queries.
   pub(crate) fn target(&self) -> &str {
     &self.target
@@ -168,15 +165,11 @@ impl BrowseFixture {
   /// A media-server client authenticated against this fixture.
   pub(crate) fn client(&self) -> Arc<JellyfinClient> {
     let client = Arc::new(JellyfinClient::new());
-    client.login().adopt_validated_session(&SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: self.server_url.clone(),
-      access_token: "fixture-token".to_owned(),
-      user_id: "fixture-user".to_owned(),
-      user_name: "fixture-user".to_owned(),
-      server_name: None,
-      device_id: None,
-    });
+    client.login().adopt_validated_session(&test_saved_session(
+      &self.server_url,
+      "fixture-user",
+      "fixture-user",
+    ));
     client
   }
 
@@ -188,8 +181,7 @@ impl BrowseFixture {
       .expect("browse fixture remains available")
   }
 
-  /// Drives the task to completion, replying to each fixture request with
-  /// `respond`, and returns the emitted output messages.
+  /// Drives the task to completion and returns emitted output messages.
   pub(crate) async fn run_task(
     &mut self,
     task: Task<Message>,
@@ -212,21 +204,15 @@ impl BrowseFixture {
     loop {
       tokio::select! {
         () = &mut deadline => panic!("browse task stream did not settle"),
-        action = stream.next() => {
-          match action {
-            Some(Action::Output(message)) => outputs.push(message),
-            Some(_) => {}
-            None => break,
-          }
-        }
-        request = self.requests.recv() => {
-          match request {
-            Some(request) => {
-              let reply = respond(&request);
-              request.reply(reply);
-            }
-            None => panic!("browse fixture server stopped before task completion"),
-          }
+        action = stream.next() => match action {
+          Some(Action::Output(m)) => outputs.push(m),
+          Some(_) => {}
+          None => break,
+        },
+        req = self.requests.recv() => {
+          let req = req.expect("browse fixture server stopped");
+          let reply = respond(&req);
+          req.reply(reply);
         }
       }
     }
@@ -243,22 +229,20 @@ impl BrowseFixture {
     let deadline = tokio::time::sleep(std::time::Duration::from_secs(10));
     tokio::pin!(deadline);
     let mut snapshot = session.snapshot().expect("active query snapshot");
-    loop {
-      if ready(&snapshot) {
-        return snapshot;
-      }
+    while !ready(&snapshot) {
       tokio::select! {
-        () = &mut deadline => panic!("SDK query did not reach the expected snapshot: {snapshot:?}"),
+        () = &mut deadline => panic!("SDK query did not reach expected snapshot: {snapshot:?}"),
         next = session.next_snapshot(snapshot.revision) => {
           snapshot = next.expect("active query notification");
         }
-        request = self.requests.recv() => {
-          let request = request.expect("browse fixture remains available");
-          let reply = respond(&request);
-          request.reply(reply);
+        req = self.requests.recv() => {
+          let req = req.expect("browse fixture remains available");
+          let reply = respond(&req);
+          req.reply(reply);
         }
       }
     }
+    snapshot
   }
 
   pub(crate) async fn settle_session(
@@ -266,25 +250,20 @@ impl BrowseFixture {
     session: &Arc<BrowseSession>,
     respond: impl FnMut(&FixtureRequest) -> FixtureReply,
   ) -> BrowseSnapshot {
-    self
-      .wait_for_snapshot(
-        session,
-        |snapshot| {
-          !snapshot.refreshing
-            && match &snapshot.view {
-              LibraryBrowseView::Loading => false,
-              LibraryBrowseView::Failed { retry_busy, .. } => !retry_busy,
-              LibraryBrowseView::Ready {
-                is_fetching_more,
-                retry_busy,
-                ..
-              } => !is_fetching_more && !retry_busy,
-              _ => true,
-            }
-        },
-        respond,
-      )
-      .await
+    let settled = |s: &BrowseSnapshot| {
+      !s.refreshing
+        && match &s.view {
+          LibraryBrowseView::Loading => false,
+          LibraryBrowseView::Failed { retry_busy, .. } => !retry_busy,
+          LibraryBrowseView::Ready {
+            is_fetching_more,
+            retry_busy,
+            ..
+          } => !is_fetching_more && !retry_busy,
+          _ => true,
+        }
+    };
+    self.wait_for_snapshot(session, settled, respond).await
   }
 }
 
@@ -300,8 +279,7 @@ impl Drop for BrowseFixture {
 }
 
 fn serve(mut stream: TcpStream, requests: tokio::sync::mpsc::UnboundedSender<FixtureRequest>) {
-  let mut headers = Vec::new();
-  let mut byte = [0u8; 1];
+  let (mut headers, mut byte) = (Vec::new(), [0u8; 1]);
   loop {
     match stream.read(&mut byte) {
       Ok(0) | Err(_) => return,
@@ -319,40 +297,56 @@ fn serve(mut stream: TcpStream, requests: tokio::sync::mpsc::UnboundedSender<Fix
   let Ok(headers) = std::str::from_utf8(&headers) else {
     return;
   };
-  let Some(target) = headers
+  let mut line = headers
     .lines()
     .next()
-    .and_then(|line| line.split_whitespace().nth(1))
-  else {
+    .into_iter()
+    .flat_map(str::split_whitespace);
+  let (Some(method), Some(target)) = (line.next(), line.next()) else {
     return;
   };
+  let len: usize = headers
+    .lines()
+    .skip(1)
+    .find_map(|l| {
+      let (k, v) = l.split_once(':')?;
+      k.trim()
+        .eq_ignore_ascii_case("content-length")
+        .then(|| v.trim().parse().ok())
+        .flatten()
+    })
+    .unwrap_or(0)
+    .min(65_536);
+  if len > 0 && stream.read_exact(&mut vec![0u8; len]).is_err() {
+    return;
+  }
   let (reply, response) = std::sync::mpsc::channel();
-  let request = FixtureRequest {
+  let req = FixtureRequest {
+    method: method.to_owned(),
     target: target.to_owned(),
     start_index: query_param(target, "startindex").unwrap_or(0),
     limit: query_param(target, "limit").unwrap_or(24),
     reply,
   };
-  if requests.send(request).is_err() {
+  if requests.send(req).is_err() {
     return;
   }
   let Ok((status, body)) = response.recv() else {
     return;
   };
-  let response = format!(
-    "HTTP/1.1 {status} {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-    body.len(),
-    status_text = if status == 200 { "OK" } else { "Error" },
+  let text = if status == 200 { "OK" } else { "Error" };
+  let resp = format!(
+    "HTTP/1.1 {status} {text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+    body.len()
   );
-  let _ = stream.write_all(response.as_bytes());
+  let _ = stream.write_all(resp.as_bytes());
 }
 
 fn query_param(target: &str, name: &str) -> Option<u32> {
-  let query = target.split_once('?')?.1;
-  query.split('&').find_map(|pair| {
-    let (key, value) = pair.split_once('=')?;
-    (key.eq_ignore_ascii_case(name))
-      .then(|| value.parse().ok())
+  target.split_once('?')?.1.split('&').find_map(|p| {
+    let (k, v) = p.split_once('=')?;
+    k.eq_ignore_ascii_case(name)
+      .then(|| v.parse().ok())
       .flatten()
   })
 }
@@ -360,15 +354,15 @@ fn query_param(target: &str, name: &str) -> Option<u32> {
 fn page_body(start_index: u32, limit: u32, total: u32, artwork: bool) -> String {
   let end = start_index.saturating_add(limit).min(total);
   let items = (start_index..end)
-    .map(|index| {
-      let image_tags = if artwork {
-        format!(r#","ImageTags":{{"Primary":"tag-{index}"}}"#)
+    .map(|i| {
+      let tags = if artwork {
+        format!(r#","ImageTags":{{"Primary":"tag-{i}"}}"#)
       } else {
         String::new()
       };
       format!(
-        r#"{{"Id":"{}","Name":"Item {index}","Type":"Movie"{image_tags}}}"#,
-        fixture_item_id(index)
+        r#"{{"Id":"{}","Name":"Item {i}","Type":"Movie"{tags}}}"#,
+        fixture_item_id(i)
       )
     })
     .collect::<Vec<_>>()
@@ -376,50 +370,6 @@ fn page_body(start_index: u32, limit: u32, total: u32, artwork: bool) -> String 
   format!(r#"{{"Items":[{items}],"TotalRecordCount":{total},"StartIndex":{start_index}}}"#)
 }
 
-/// Drives native tasks and the current SDK query through observable snapshots.
-pub(crate) async fn drain_task(
-  surface: &mut Surface,
-  kernel: &mut Kernel,
-  fixture: &mut BrowseFixture,
-  window_size: iced::Size,
-  task: Task<Message>,
-  respond: &mut dyn FnMut(&FixtureRequest) -> FixtureReply,
-) {
-  let mut tasks = vec![task];
-  loop {
-    while let Some(task) = tasks.pop() {
-      for message in fixture.run_task(task, &mut *respond).await {
-        if let Message::Browse(message) = message {
-          tasks.push(browse::update(surface, kernel, false, window_size, message));
-        }
-      }
-    }
-    let Some(session) = surface.session.clone() else {
-      break;
-    };
-    let snapshot = fixture.settle_session(&session, &mut *respond).await;
-    if surface
-      .projection
-      .as_ref()
-      .is_some_and(|current| current.revision == snapshot.revision)
-    {
-      break;
-    }
-    tasks.push(browse::update(
-      surface,
-      kernel,
-      false,
-      window_size,
-      BrowseMessage::SnapshotChanged {
-        session_id: session.id(),
-        snapshot: Box::new(snapshot),
-      },
-    ));
-  }
-}
-
-/// State-level variant of [`drain_task`] that dispatches every emitted
-/// message through `update::update`.
 pub(crate) async fn drain_state_task(
   state: &mut State,
   fixture: &mut BrowseFixture,
@@ -433,29 +383,23 @@ pub(crate) async fn drain_state_task(
         tasks.push(super::update::update(state, message));
       }
     }
-    let Some(session) = state
-      .full
-      .as_ref()
-      .and_then(|full| full.browse.session.clone())
-    else {
+    let Some(session) = state.full.as_ref().and_then(|f| f.browse.session.clone()) else {
       break;
     };
     let snapshot = fixture.settle_session(&session, &mut *respond).await;
-    if state
+    let same = state
       .full
       .as_ref()
-      .and_then(|full| full.browse.projection.as_ref())
-      .is_some_and(|current| current.revision == snapshot.revision)
-    {
+      .and_then(|f| f.browse.projection.as_ref())
+      .is_some_and(|cur| cur.revision == snapshot.revision);
+    if same {
       break;
     }
-    tasks.push(super::update::update(
-      state,
-      Message::Browse(BrowseMessage::SnapshotChanged {
-        session_id: session.id(),
-        snapshot: Box::new(snapshot),
-      }),
-    ));
+    let msg = BrowseMessage::SnapshotChanged {
+      session_id: session.id(),
+      snapshot: Box::new(snapshot),
+    };
+    tasks.push(super::update::update(state, Message::Browse(msg)));
   }
 }
 
@@ -537,4 +481,98 @@ pub(crate) fn redraw_ui(
     &mut bus,
   );
   bus.drain().map(|(message, _)| message).collect()
+}
+
+pub(crate) fn test_saved_session(server_url: &str, user_id: &str, user_name: &str) -> SavedSession {
+  SavedSession {
+    provider: MediaServerProvider::Jellyfin,
+    server_url: server_url.to_owned(),
+    access_token: format!("{user_name}-token"),
+    user_id: user_id.to_owned(),
+    user_name: user_name.to_owned(),
+    server_name: Some("Fixture Server".to_owned()),
+    device_id: Some(format!("{user_name}-device")),
+  }
+}
+
+pub(crate) fn test_video_item(id: &str, name: &str, kind: &str) -> VideoLibraryItem {
+  VideoLibraryItem {
+    id: id.to_owned(),
+    name: name.to_owned(),
+    item_type: kind.to_owned(),
+    production_year: Some(2025),
+    premiere_date: None,
+    runtime_seconds: Some(1_800.0),
+    community_rating: None,
+    episode_count: None,
+    last_played_date: None,
+    played: false,
+    favorite: false,
+    artwork_image_id: None,
+    backdrop_image_id: None,
+    logo_image_id: None,
+    series_poster_image_id: None,
+    episode_thumb_image_id: None,
+    series_thumb_image_id: None,
+    series_backdrop_image_id: None,
+    season_poster_image_id: None,
+    season_number: None,
+    episode_number: None,
+    index_number_end: None,
+    series_id: None,
+    series_name: None,
+    end_year: None,
+    series_continuing: false,
+    unplayed_item_count: None,
+    resume_position_seconds: None,
+    played_percentage: None,
+    overview: None,
+  }
+}
+
+pub(crate) fn test_episode(
+  id: &str,
+  name: &str,
+  series_id: &str,
+  season: i32,
+  number: i32,
+) -> VideoLibraryItem {
+  VideoLibraryItem {
+    series_id: Some(series_id.to_owned()),
+    series_name: Some("Orbit".to_owned()),
+    season_number: Some(season),
+    episode_number: Some(number),
+    ..test_video_item(id, name, "Episode")
+  }
+}
+
+pub(crate) fn test_playback_snapshot(
+  item_id: &str,
+  title: &str,
+  series_id: &str,
+  position: f64,
+  volume: f64,
+  paused: bool,
+) -> PlaybackSnapshot {
+  PlaybackSnapshot {
+    tools: Default::default(),
+    now_playing: Some(NowPlayingItem {
+      item_id: item_id.to_owned(),
+      title: title.to_owned(),
+      item_type: "Episode".to_owned(),
+      series_id: Some(series_id.to_owned()),
+      runtime_seconds: Some(1_800.0),
+      start_position_seconds: 0.0,
+      play_method: "DirectPlay".to_owned(),
+      original_language: None,
+    }),
+    transport: jellypilot_mpv::PlayerState {
+      connected: true,
+      paused,
+      muted: false,
+      time_pos: position,
+      duration: 1_800.0,
+      volume,
+    },
+  }
 }

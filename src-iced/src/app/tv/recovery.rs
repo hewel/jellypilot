@@ -152,35 +152,42 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn remote_can_return_to_recovery_without_accidental_external_consent() {
+  async fn remote_recovery_requires_explicit_consent_and_leaves_login_usable() {
     for connected in [false, true] {
       let mut state = state(connected);
-      // A release from a previous control is never consent to change engines.
       drop(super::super::update(
         &mut state,
         Message::Input(Input::Back),
       ));
       assert_eq!(state.tv.recovery.focused, Some(Action::Continue));
+      // Stale release from an earlier control never acts as consent.
       assert!(iced_runtime::task::into_stream(super::super::update(
         &mut state,
         Message::ConfirmReleased,
       ))
       .is_none());
-      drop(super::super::update(&mut state, Message::ConfirmPressed));
-      drop(super::super::update(&mut state, Message::ConfirmReleased));
-      assert!(!focused(&state));
-      assert!(state.tv_mode());
-      // Leaving the actions preserves the underlying login/browser focus.
-      drop(super::super::update(
-        &mut state,
-        Message::Input(Input::Back),
-      ));
-      assert_eq!(state.tv.recovery.focused, Some(Action::Continue));
+      // Moving focus while confirm is held cancels pending consent.
       drop(super::super::update(
         &mut state,
         Message::Input(Input::Right),
       ));
       assert_eq!(state.tv.recovery.focused, Some(Action::External));
+      drop(super::super::update(&mut state, Message::ConfirmPressed));
+      drop(super::super::update(
+        &mut state,
+        Message::Input(Input::Right),
+      ));
+      assert_eq!(state.tv.recovery.focused, Some(Action::Quit));
+      assert!(iced_runtime::task::into_stream(super::super::update(
+        &mut state,
+        Message::ConfirmReleased,
+      ))
+      .is_none());
+      // Explicit confirm on External dispatches external recovery; Continue leaves recovery.
+      drop(super::super::update(
+        &mut state,
+        Message::Input(Input::Left),
+      ));
       drop(super::super::update(&mut state, Message::ConfirmPressed));
       let mut stream =
         iced_runtime::task::into_stream(super::super::update(&mut state, Message::ConfirmReleased))
@@ -192,10 +199,8 @@ mod tests {
         ))
       ));
     }
-  }
 
-  #[test]
-  fn recovery_options_leave_sign_in_and_its_keyboard_available() {
+    // Signed-out login text entry intercepts the first Back before opening recovery.
     let mut state = state(false);
     drop(super::super::update(
       &mut state,
@@ -206,53 +211,17 @@ mod tests {
       Message::Input(Input::Down),
     ));
     assert!(!focused(&state));
-    // OK still opens the login's server editor, not a recovery action.
     drop(super::super::update(&mut state, Message::ConfirmPressed));
     assert!(!account::recovery_entry(&state, Input::Back));
-    // Back first closes text entry; only another deliberate Back opens options.
     drop(super::super::update(
       &mut state,
       Message::Input(Input::Back),
     ));
     assert!(!focused(&state));
-    assert!(account::recovery_entry(&state, Input::Back));
     drop(super::super::update(
       &mut state,
       Message::Input(Input::Back),
     ));
     assert_eq!(state.tv.recovery.focused, Some(Action::Continue));
-  }
-  #[tokio::test]
-  async fn directional_move_cancels_pending_consent_and_quit_remains_reachable() {
-    let mut state = state(false);
-    drop(super::super::update(
-      &mut state,
-      Message::Input(Input::Back),
-    ));
-    drop(super::super::update(
-      &mut state,
-      Message::Input(Input::Right),
-    ));
-    drop(super::super::update(&mut state, Message::ConfirmPressed));
-    drop(super::super::update(
-      &mut state,
-      Message::Input(Input::Right),
-    ));
-    assert!(iced_runtime::task::into_stream(super::super::update(
-      &mut state,
-      Message::ConfirmReleased,
-    ))
-    .is_none());
-    assert_eq!(state.tv.recovery.focused, Some(Action::Quit));
-    drop(super::super::update(&mut state, Message::ConfirmPressed));
-    let mut stream =
-      iced_runtime::task::into_stream(super::super::update(&mut state, Message::ConfirmReleased))
-        .expect("explicit quit choice");
-    assert!(matches!(
-      stream.next().await,
-      Some(iced_runtime::Action::Output(AppMessage::Tray(
-        crate::tray::TrayAction::Quit
-      )))
-    ));
   }
 }

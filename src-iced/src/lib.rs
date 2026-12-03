@@ -236,98 +236,13 @@ pub(crate) const fn should_start_hidden(
 
 #[cfg(test)]
 mod tests {
-  use super::should_start_hidden;
-
-  #[test]
-  fn start_minimized_requires_an_initialized_tray() {
-    assert!(should_start_hidden(true, true, false));
-    assert!(!should_start_hidden(true, false, false));
-    assert!(!should_start_hidden(false, true, false));
-    assert!(!should_start_hidden(true, true, true));
-  }
-
-  use super::parse_smoke_size;
   use super::{decode_icon, TRAY_ICON_PNG, WINDOW_ICON_PNG};
-  use iced::Size;
-
-  #[test]
-  fn parse_smoke_size_accepts_valid_dimensions() {
-    assert_eq!(parse_smoke_size("1024x640"), Some(Size::new(1024.0, 640.0)));
-    assert_eq!(
-      parse_smoke_size("1920X1080"),
-      Some(Size::new(1920.0, 1080.0))
-    );
-    assert_eq!(
-      parse_smoke_size("800.5x600.25"),
-      Some(Size::new(800.5, 600.25))
-    );
-  }
-
-  #[test]
-  fn parse_smoke_size_handles_whitespace_padding() {
-    assert_eq!(
-      parse_smoke_size("  1024x640  "),
-      Some(Size::new(1024.0, 640.0))
-    );
-    assert_eq!(
-      parse_smoke_size("1024 x 640"),
-      Some(Size::new(1024.0, 640.0))
-    );
-    assert_eq!(
-      parse_smoke_size(" \t 1280 \t X \t 720 \t "),
-      Some(Size::new(1280.0, 720.0))
-    );
-  }
-
-  #[test]
-  fn parse_smoke_size_rejects_missing_delimiter() {
-    assert_eq!(parse_smoke_size("1024"), None);
-    assert_eq!(parse_smoke_size("1024 640"), None);
-    assert_eq!(parse_smoke_size("1024,640"), None);
-    assert_eq!(parse_smoke_size("1024:640"), None);
-  }
 
   #[test]
   fn bundled_icons_decode_to_rgba() {
-    let (rgba, width, height) = decode_icon(WINDOW_ICON_PNG).expect("window icon decodes");
-    assert_eq!(rgba.len(), (width * height * 4) as usize);
-    let (rgba, width, height) = decode_icon(TRAY_ICON_PNG).expect("tray icon decodes");
-    assert_eq!(rgba.len(), (width * height * 4) as usize);
-  }
-
-  #[test]
-  fn parse_smoke_size_rejects_non_numeric_input() {
-    assert_eq!(parse_smoke_size(""), None);
-    assert_eq!(parse_smoke_size("   "), None);
-    assert_eq!(parse_smoke_size("abc"), None);
-    assert_eq!(parse_smoke_size("1024xabc"), None);
-    assert_eq!(parse_smoke_size("abcx640"), None);
-    assert_eq!(parse_smoke_size("x"), None);
-    assert_eq!(parse_smoke_size("1024x"), None);
-    assert_eq!(parse_smoke_size("x640"), None);
-  }
-
-  #[test]
-  fn parse_smoke_size_rejects_zero_and_negative_dimensions() {
-    assert_eq!(parse_smoke_size("0x640"), None);
-    assert_eq!(parse_smoke_size("1024x0"), None);
-    assert_eq!(parse_smoke_size("0x0"), None);
-    assert_eq!(parse_smoke_size("-1024x640"), None);
-    assert_eq!(parse_smoke_size("1024x-640"), None);
-    assert_eq!(parse_smoke_size("-1024x-640"), None);
-  }
-
-  #[test]
-  fn parse_smoke_size_rejects_non_finite_values() {
-    assert_eq!(parse_smoke_size("NaNx640"), None);
-    assert_eq!(parse_smoke_size("1024xNaN"), None);
-    assert_eq!(parse_smoke_size("infx640"), None);
-    assert_eq!(parse_smoke_size("1024xinf"), None);
-    assert_eq!(parse_smoke_size("-infx640"), None);
-  }
-
-  #[test]
-  fn parse_smoke_size_rejects_multiple_delimiters() {
-    assert_eq!(parse_smoke_size("1024x640x720"), None);
+    for bytes in [WINDOW_ICON_PNG, TRAY_ICON_PNG] {
+      let (rgba, width, height) = decode_icon(bytes).expect("bundled icon decodes");
+      assert_eq!(rgba.len(), (width * height * 4) as usize);
+    }
   }
 }

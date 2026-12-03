@@ -178,288 +178,128 @@ mod tests {
     };
     const LAYER: Size = Size::new(80.0, 60.0);
 
-    fn position(anchor: Rectangle, preferred: Placement, alignment: Alignment) -> LayerPosition {
-        position_layer(
-            anchor,
-            LAYER,
-            VIEWPORT,
-            PositioningOptions {
-                preferred,
-                alignment,
-                gap: 8.0,
-                clamp_to_viewport: true,
-                flip_when_overflow: true,
-            },
-        )
+    fn rect((x, y, w, h): (f32, f32, f32, f32)) -> Rectangle {
+        Rectangle::new(Point::new(x, y), Size::new(w, h))
+    }
+
+    fn opts(preferred: Placement, alignment: Alignment) -> PositioningOptions {
+        PositioningOptions {
+            preferred,
+            alignment,
+            gap: 8.0,
+            clamp_to_viewport: true,
+            flip_when_overflow: true,
+        }
     }
 
     #[test]
-    fn preferred_side_is_kept_when_it_fits() {
-        assert_eq!(
-            position(
-                Rectangle::new(Point::new(100.0, 80.0), Size::new(40.0, 30.0)),
-                Placement::Below,
-                Alignment::Start,
-            ),
-            LayerPosition {
-                point: Point::new(100.0, 118.0),
-                placement: Placement::Below,
-            }
-        );
-    }
+    fn flipping_prefers_fitting_or_less_overflowing_side() {
+        use Placement::{Above, Below, End, Start};
+        for (a, pref, (px, py), want) in [
+            ((100.0, 80.0, 40.0, 30.0), Below, (100.0, 118.0), Below),
+            ((100.0, 132.0, 40.0, 20.0), Below, (100.0, 160.0), Below),
+            ((100.0, 190.0, 40.0, 20.0), Below, (100.0, 122.0), Above),
+            ((100.0, 30.0, 40.0, 20.0), Above, (100.0, 58.0), Below),
+            ((20.0, 80.0, 30.0, 30.0), Start, (58.0, 80.0), End),
+            ((280.0, 80.0, 20.0, 30.0), End, (192.0, 80.0), Start),
+        ] {
+            let got = position_layer(rect(a), LAYER, VIEWPORT, opts(pref, Alignment::Start));
+            assert_eq!(
+                got,
+                LayerPosition {
+                    point: Point::new(px, py),
+                    placement: want
+                }
+            );
+        }
 
-    #[test]
-    fn below_flips_above_at_bottom_edge() {
-        assert_eq!(
-            position(
-                Rectangle::new(Point::new(100.0, 190.0), Size::new(40.0, 20.0)),
-                Placement::Below,
-                Alignment::Start,
-            ),
-            LayerPosition {
-                point: Point::new(100.0, 122.0),
-                placement: Placement::Above,
-            }
-        );
-    }
-
-    #[test]
-    fn above_flips_below_at_top_edge() {
-        assert_eq!(
-            position(
-                Rectangle::new(Point::new(100.0, 30.0), Size::new(40.0, 20.0)),
-                Placement::Above,
-                Alignment::Start,
-            ),
-            LayerPosition {
-                point: Point::new(100.0, 58.0),
-                placement: Placement::Below,
-            }
-        );
-    }
-
-    #[test]
-    fn start_flips_end_at_left_edge() {
-        assert_eq!(
-            position(
-                Rectangle::new(Point::new(20.0, 80.0), Size::new(30.0, 30.0)),
-                Placement::Start,
-                Alignment::Start,
-            ),
-            LayerPosition {
-                point: Point::new(58.0, 80.0),
-                placement: Placement::End,
-            }
-        );
-    }
-
-    #[test]
-    fn end_flips_start_at_right_edge() {
-        assert_eq!(
-            position(
-                Rectangle::new(Point::new(280.0, 80.0), Size::new(20.0, 30.0)),
-                Placement::End,
-                Alignment::Start,
-            ),
-            LayerPosition {
-                point: Point::new(192.0, 80.0),
-                placement: Placement::Start,
-            }
-        );
-    }
-
-    #[test]
-    fn cross_axis_start_is_clamped_to_viewport_start() {
-        assert_eq!(
-            position(
-                Rectangle::new(Point::new(-20.0, 80.0), Size::new(30.0, 20.0)),
-                Placement::Below,
-                Alignment::Start,
-            )
-            .point,
-            Point::new(10.0, 108.0)
-        );
-    }
-
-    #[test]
-    fn cross_axis_end_is_clamped_to_viewport_end() {
-        assert_eq!(
-            position(
-                Rectangle::new(Point::new(290.0, 80.0), Size::new(40.0, 20.0)),
-                Placement::Below,
-                Alignment::End,
-            )
-            .point,
-            Point::new(230.0, 108.0)
-        );
-    }
-
-    #[test]
-    fn center_alignment_is_applied_before_clamping() {
-        assert_eq!(
-            position(
-                Rectangle::new(Point::new(120.0, 80.0), Size::new(20.0, 20.0)),
-                Placement::Below,
-                Alignment::Center,
-            )
-            .point,
-            Point::new(90.0, 108.0)
-        );
-    }
-
-    #[test]
-    fn oversized_layer_clamps_to_viewport_origin() {
-        let result = position_layer(
-            Rectangle::new(Point::new(100.0, 100.0), Size::new(20.0, 20.0)),
-            Size::new(400.0, 300.0),
-            VIEWPORT,
-            PositioningOptions {
-                preferred: Placement::Below,
-                alignment: Alignment::Center,
-                gap: 8.0,
-                clamp_to_viewport: true,
-                flip_when_overflow: true,
-            },
-        );
-
-        assert_eq!(result.point, VIEWPORT.position());
-    }
-
-    #[test]
-    fn flip_is_skipped_when_both_sides_overflow_equally() {
-        let result = position_layer(
-            Rectangle::new(Point::new(100.0, 110.0), Size::new(20.0, 20.0)),
+        // Neither side fits: equal overflow keeps preferred, less overflow flips.
+        let equal = position_layer(
+            rect((100.0, 110.0, 20.0, 20.0)),
             Size::new(80.0, 220.0),
             VIEWPORT,
             PositioningOptions {
-                preferred: Placement::Below,
-                alignment: Alignment::Start,
                 gap: 0.0,
-                clamp_to_viewport: true,
-                flip_when_overflow: true,
+                ..opts(Below, Alignment::Start)
             },
         );
+        assert_eq!(equal.placement, Below);
 
-        assert_eq!(result.placement, Placement::Below);
-    }
-
-    #[test]
-    fn less_overflowing_side_wins_when_neither_side_fits() {
-        let result = position_layer(
-            Rectangle::new(Point::new(100.0, 160.0), Size::new(20.0, 20.0)),
+        let asymmetric = position_layer(
+            rect((100.0, 160.0, 20.0, 20.0)),
             Size::new(80.0, 150.0),
             VIEWPORT,
-            PositioningOptions {
-                preferred: Placement::Below,
-                alignment: Alignment::Start,
-                gap: 8.0,
-                clamp_to_viewport: true,
-                flip_when_overflow: true,
-            },
+            opts(Below, Alignment::Start),
         );
-
-        assert_eq!(result.placement, Placement::Above);
+        assert_eq!(asymmetric.placement, Above);
     }
 
     #[test]
-    fn disabling_flip_keeps_preferred_side_then_clamps() {
-        let result = position_layer(
-            Rectangle::new(Point::new(100.0, 190.0), Size::new(20.0, 20.0)),
-            LAYER,
-            VIEWPORT,
-            PositioningOptions {
-                preferred: Placement::Below,
-                alignment: Alignment::Start,
-                gap: 8.0,
-                clamp_to_viewport: true,
-                flip_when_overflow: false,
-            },
-        );
-
-        assert_eq!(
-            result,
-            LayerPosition {
-                point: Point::new(100.0, 160.0),
-                placement: Placement::Below,
-            }
-        );
-    }
-
-    #[test]
-    fn disabling_clamp_preserves_the_unclamped_flipped_point() {
-        let result = position_layer(
-            Rectangle::new(Point::new(-30.0, 190.0), Size::new(20.0, 20.0)),
-            LAYER,
-            VIEWPORT,
-            PositioningOptions {
-                preferred: Placement::Below,
-                alignment: Alignment::Start,
-                gap: 8.0,
-                clamp_to_viewport: false,
-                flip_when_overflow: true,
-            },
-        );
-
-        assert_eq!(
-            result,
-            LayerPosition {
-                point: Point::new(-30.0, 122.0),
-                placement: Placement::Above,
-            }
-        );
-    }
-
-    #[test]
-    fn exact_fit_on_preferred_side_does_not_flip() {
-        assert_eq!(
-            position(
-                Rectangle::new(Point::new(100.0, 132.0), Size::new(40.0, 20.0)),
-                Placement::Below,
-                Alignment::Start,
+    fn alignment_clamping_and_option_flags_are_respected() {
+        use Alignment::{Center, End, Start};
+        use Placement::{Above, Below};
+        let base = opts(Below, Start);
+        let no_flip = PositioningOptions {
+            flip_when_overflow: false,
+            ..base
+        };
+        let no_clamp = PositioningOptions {
+            clamp_to_viewport: false,
+            ..base
+        };
+        for (a, layer, options, (px, py), want) in [
+            ((-20.0, 80.0, 30.0, 20.0), LAYER, base, (10.0, 108.0), Below),
+            (
+                (290.0, 80.0, 40.0, 20.0),
+                LAYER,
+                opts(Below, End),
+                (230.0, 108.0),
+                Below,
             ),
-            LayerPosition {
-                point: Point::new(100.0, 160.0),
-                placement: Placement::Below,
-            }
-        );
-    }
-
-    #[test]
-    fn zero_size_anchor_positions_from_its_point() {
-        assert_eq!(
-            position(
-                Rectangle::new(Point::new(100.0, 80.0), Size::ZERO),
-                Placement::Below,
-                Alignment::Start,
+            (
+                (120.0, 80.0, 20.0, 20.0),
+                LAYER,
+                opts(Below, Center),
+                (90.0, 108.0),
+                Below,
             ),
-            LayerPosition {
-                point: Point::new(100.0, 88.0),
-                placement: Placement::Below,
-            }
-        );
-    }
-
-    #[test]
-    fn zero_size_panel_preserves_preferred_placement() {
-        let result = position_layer(
-            Rectangle::new(Point::new(100.0, 80.0), Size::new(40.0, 30.0)),
-            Size::ZERO,
-            VIEWPORT,
-            PositioningOptions {
-                preferred: Placement::Below,
-                alignment: Alignment::Start,
-                gap: 8.0,
-                clamp_to_viewport: true,
-                flip_when_overflow: true,
-            },
-        );
-
-        assert_eq!(
-            result,
-            LayerPosition {
-                point: Point::new(100.0, 118.0),
-                placement: Placement::Below,
-            }
-        );
+            (
+                (100.0, 100.0, 20.0, 20.0),
+                Size::new(400.0, 300.0),
+                opts(Below, Center),
+                (10.0, 20.0),
+                Below,
+            ),
+            (
+                (100.0, 190.0, 20.0, 20.0),
+                LAYER,
+                no_flip,
+                (100.0, 160.0),
+                Below,
+            ),
+            (
+                (-30.0, 190.0, 20.0, 20.0),
+                LAYER,
+                no_clamp,
+                (-30.0, 122.0),
+                Above,
+            ),
+            ((100.0, 80.0, 0.0, 0.0), LAYER, base, (100.0, 88.0), Below),
+            (
+                (100.0, 80.0, 40.0, 30.0),
+                Size::ZERO,
+                base,
+                (100.0, 118.0),
+                Below,
+            ),
+        ] {
+            assert_eq!(
+                position_layer(rect(a), layer, VIEWPORT, options),
+                LayerPosition {
+                    point: Point::new(px, py),
+                    placement: want
+                }
+            );
+        }
     }
 }

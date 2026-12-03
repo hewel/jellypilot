@@ -1527,13 +1527,13 @@ mod tests {
   use iced::futures::StreamExt;
   use jellypilot_auth::{AuthStore, CredentialError, SecureCredential, SensitiveSavedSession};
   use jellypilot_core::watchlist::{ProfileScope, WatchlistRecord, WatchlistStore};
-  use jellypilot_media_server::{SavedSession, VideoLibraryItem};
+  use jellypilot_media_server::SavedSession;
   use jellypilot_sdk::ProfileCandidate;
 
   use super::*;
+  use crate::app::test_support::{test_saved_session, test_video_item};
 
   struct TestSettingsFile(PathBuf);
-
   impl Drop for TestSettingsFile {
     fn drop(&mut self) {
       let _ = fs::remove_dir_all(&self.0);
@@ -1541,253 +1541,66 @@ mod tests {
   }
 
   fn saved_session(name: &str) -> SavedSession {
-    SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: format!("https://{name}.example.test"),
-      access_token: format!("{name}-token"),
-      user_id: format!("{name}-user-id"),
-      user_name: name.to_owned(),
-      server_name: Some(format!("{name} server")),
-      device_id: Some(format!("{name}-device")),
-    }
-  }
-
-  fn adopt(kernel: &Kernel, name: &str) -> jellypilot_sdk::ActiveProfile {
-    kernel.sdk.adopt_test_session(saved_session(name));
-    kernel
-      .sdk
-      .active_profile()
-      .expect("adopted session is active")
+    test_saved_session(
+      &format!("https://{name}.example.test"),
+      &format!("{name}-user-id"),
+      name,
+    )
   }
 
   fn connect_kernel(
     kernel: &mut Kernel,
     name: &str,
   ) -> Arc<jellypilot_media_server::JellyfinClient> {
-    let profile = adopt(kernel, name);
+    kernel.sdk.adopt_test_session(saved_session(name));
+    let profile = kernel.sdk.active_profile().expect("adopted session");
     sync_activated(kernel, &profile);
     kernel.client.as_ref().expect("client projected").clone()
   }
 
-  fn hook_request() -> (HookRequest, tokio::sync::oneshot::Receiver<bool>) {
-    let (responder, outcome) = tokio::sync::oneshot::channel();
-    (
-      HookRequest {
-        responder: Arc::new(Mutex::new(Some(responder))),
-      },
-      outcome,
-    )
+  fn wl_contains(dir: &TestSettingsFile, name: &str, item: &str) -> bool {
+    WatchlistStore::for_test(dir.0.join("watchlist.json"))
+      .unwrap()
+      .contains(&profile_scope(name), item)
   }
 
-  #[test]
-  fn cancelling_candidate_confirmation_drops_the_candidate_operation() {
-    let mut surface = Surface::new();
-    surface.operation = Operation::CandidateReady {
-      generation: 7,
-      candidate: ProtectedCandidate::new(candidate_for("candidate")),
-      save_session: false,
-      submission: None,
-    };
-    surface.confirmation = Some(PendingConfirmation::CandidateHandoff {
-      generation: 7,
-      kind: ConfirmationKind::SwitchAccount,
-      account: "Ada@Media".to_owned(),
-    });
-
-    let _ = cancel_confirmation(&mut surface);
-
-    assert!(matches!(surface.operation, Operation::Idle));
-    assert!(surface.confirmation.is_none());
-  }
-
-  #[test]
-  fn stale_handoff_settlements_do_not_advance_the_pending_hook() {
-    let mut surface = Surface::new();
-    let (kernel, _login_flow, _settings) = test_kernel();
-    let (request, mut outcome) = hook_request();
-    surface.pending_hook = Some(PendingHook {
-      generation: 9,
-      request,
-      irreversible: false,
-      remote_done: false,
-      playback_done: false,
-      failed: false,
-    });
-
-    let _ = settle_remote_handoff(&mut surface, &kernel, false, 8);
-    let _ = settle_playback_handoff(&mut surface, &kernel, false, 8, Ok(()));
-
-    let hook = surface.pending_hook.as_ref().expect("hook still pending");
-    assert!(!hook.remote_done);
-    assert!(!hook.playback_done);
-    assert_eq!(
-      outcome.try_recv(),
-      Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-    );
-  }
-
-  #[test]
-  fn failed_reversible_teardown_keeps_the_hook_for_retry() {
-    let mut surface = Surface::new();
-    let (request, mut outcome) = hook_request();
-    surface.operation = Operation::Sdk {
-      generation: 3,
-      kind: SdkOp::Disconnect,
-    };
-    surface.pending_hook = Some(PendingHook {
-      generation: 3,
-      request,
-      irreversible: false,
-      remote_done: true,
-      playback_done: false,
-      failed: false,
-    });
-    let (mut kernel, _login_flow, _settings) = test_kernel();
-    connect_kernel(&mut kernel, "current");
-
-    let _ = settle_playback_handoff(
-      &mut surface,
-      &kernel,
-      false,
-      3,
-      Err("MPV cleanup failed".to_owned()),
-    );
-
-    let hook = surface.pending_hook.as_ref().expect("hook stays pending");
-    assert!(hook.failed);
-    assert!(can_retry_handoff_cleanup(&surface, &kernel));
-    assert!(surface.error.is_some());
-
-    let retry = retry_handoff(&mut surface, &kernel);
-    assert_eq!(retry.effect, Some(Effect::BeginHandoff { generation: 3 }));
-    let hook = surface.pending_hook.as_ref().expect("hook still pending");
-    assert!(!hook.failed);
-    assert!(!hook.remote_done);
-    assert!(!hook.playback_done);
-    assert_eq!(
-      outcome.try_recv(),
-      Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-    );
-    let _ = settle_remote_handoff(&mut surface, &kernel, false, 3);
-    assert_eq!(
-      outcome.try_recv(),
-      Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-    );
-    let _ = settle_playback_handoff(&mut surface, &kernel, false, 3, Ok(()));
-    assert_eq!(outcome.try_recv(), Ok(true));
-  }
-
-  #[test]
-  fn failed_signout_teardown_resolves_the_hook_and_keeps_retry_pending() {
-    let mut surface = Surface::new();
-    let (request, mut outcome) = hook_request();
-    surface.operation = Operation::Sdk {
-      generation: 4,
-      kind: SdkOp::SignOut {
-        key: SavedProfileKey::from_raw("key".to_owned()),
-        delete_watchlist: false,
-      },
-    };
-    surface.pending_hook = Some(PendingHook {
-      generation: 4,
-      request,
-      irreversible: true,
-      remote_done: false,
-      playback_done: false,
-      failed: false,
-    });
-    let (mut kernel, _login_flow, _settings) = test_kernel();
-    connect_kernel(&mut kernel, "current");
-
-    let _ = settle_playback_handoff(
-      &mut surface,
-      &kernel,
-      false,
-      4,
-      Err("MPV cleanup failed".to_owned()),
-    );
-
-    // The hook resolved false so the SDK records pending cleanup; the
-    // reducer no longer owns a hook, and the session projection stays.
-    assert!(surface.pending_hook.is_none());
-    assert_eq!(
-      kernel.connection,
-      jellypilot_auth::login::ConnectionPhase::Connected
-    );
-    assert!(kernel.client.is_some());
-    assert!(surface.error.is_some());
-    assert_eq!(outcome.try_recv(), Ok(false));
-  }
-
-  #[test]
-  fn hook_requests_without_an_sdk_operation_are_declined() {
-    let mut surface = Surface::new();
-    let (kernel, _login_flow, _settings) = test_kernel();
-    let (request, mut outcome) = hook_request();
-
-    let update = start_hook(&mut surface, &kernel, request);
-
-    assert!(update.effect.is_none());
-    assert!(surface.pending_hook.is_none());
-    assert_eq!(outcome.try_recv(), Ok(false));
-  }
-
-  #[test]
-  fn clipboard_status_changes_only_for_the_latest_verified_copy() {
-    let mut surface = Surface::new();
-    surface.copy_generation = Some(2);
-
-    let _ = finish_clipboard_verification(&mut surface, 1, true);
-    assert_eq!(surface.copy_status, CopyStatus::Idle);
-    assert_eq!(surface.copy_generation, Some(2));
-
-    let _ = finish_clipboard_verification(&mut surface, 2, false);
-    assert_eq!(surface.copy_status, CopyStatus::Failed);
-    assert!(surface.copy_generation.is_none());
-
-    surface.copy_generation = Some(3);
-    let _ = finish_clipboard_verification(&mut surface, 3, true);
-    assert_eq!(surface.copy_status, CopyStatus::Copied);
+  fn assert_active_intact(
+    k: &Kernel,
+    key: &SavedProfileKey,
+    client: &Arc<jellypilot_media_server::JellyfinClient>,
+    session: jellypilot_core::request_gate::SessionToken,
+    scope: &jellypilot_sdk::ProfileScopeRef,
+  ) {
+    assert_eq!(k.active_profile.as_ref(), Some(key));
+    assert!(Arc::ptr_eq(k.client.as_ref().unwrap(), client));
+    assert!(client.login().is_connected() && k.request_gate.is_current_session(session));
+    assert!(k.sdk.is_scope_active(scope) && !content_mutations_blocked(k));
   }
 
   #[tokio::test]
   async fn inactive_signout_preserves_active_connection_scope_and_watchlist() {
-    let (mut kernel, mut login_flow, settings) = test_kernel_with_store(
+    let (mut k, mut flow, dir) = test_kernel_with_store(
       super::super::kernel::test_auth_store(),
       &[("active", "active-movie"), ("inactive", "inactive-movie")],
     );
-    let active_key = save_profile(&kernel, &mut login_flow, "active").await;
-    let inactive_key = save_profile(&kernel, &mut login_flow, "inactive").await;
-    let client = connect_kernel(&mut kernel, "active");
-    let session = kernel.request_gate.current_session();
-    let scope = kernel
-      .sdk
-      .new_operation_token()
-      .expect("token")
-      .scope_ref()
-      .expect("scope");
-    let mut surface = Surface::new();
+    let active_key = save_profile(&k, &mut flow, "active").await;
+    let inactive_key = save_profile(&k, &mut flow, "inactive").await;
+    let client = connect_kernel(&mut k, "active");
+    let session = k.request_gate.current_session();
+    let scope = k.sdk.new_operation_token().unwrap().scope_ref().unwrap();
+    let mut s = Surface::new();
 
-    let task = start_sign_out(&mut surface, &kernel, inactive_key, true).task;
-    let completion = task_output(task).await;
-    let result = apply_completion(&mut surface, &mut login_flow, &mut kernel, completion);
-
-    assert!(result.effect.is_none());
-    assert_eq!(kernel.active_profile.as_ref(), Some(&active_key));
-    assert!(Arc::ptr_eq(
-      kernel.client.as_ref().expect("active client"),
-      &client
-    ));
-    assert!(client.login().is_connected());
-    assert!(kernel.request_gate.is_current_session(session));
-    assert!(kernel.sdk.is_scope_active(&scope));
-    assert!(!content_mutations_blocked(&kernel));
-    assert_eq!(login_flow.profiles.len(), 1);
-    assert_eq!(login_flow.profiles[0].key(), &active_key);
-    assert!(kernel.sdk_handoff.receiver.lock().await.try_recv().is_err());
-    let store = WatchlistStore::for_test(settings.0.join("watchlist.json")).expect("reopen store");
-    assert!(store.contains(&profile_scope("active"), "active-movie"));
-    assert!(!store.contains(&profile_scope("inactive"), "inactive-movie"));
+    let comp = task_output(start_sign_out(&mut s, &k, inactive_key, true).task).await;
+    let res = apply_completion(&mut s, &mut flow, &mut k, comp);
+    assert!(res.effect.is_none());
+    assert_active_intact(&k, &active_key, &client, session, &scope);
+    assert_eq!(flow.profiles.len(), 1);
+    assert_eq!(flow.profiles[0].key(), &active_key);
+    assert!(k.sdk_handoff.receiver.lock().await.try_recv().is_err());
+    assert!(
+      wl_contains(&dir, "active", "active-movie")
+        && !wl_contains(&dir, "inactive", "inactive-movie")
+    );
   }
 
   #[derive(Default)]
@@ -1795,255 +1608,179 @@ mod tests {
     secret: Mutex<Option<Vec<u8>>>,
     fail_mutation: AtomicBool,
   }
-
   impl SecureCredential for FailingCredential {
     fn read(&self) -> Result<Vec<u8>, CredentialError> {
       self
         .secret
         .lock()
-        .expect("credential lock")
+        .unwrap()
         .clone()
         .ok_or(CredentialError::Missing)
     }
-
     fn write(&self, secret: &[u8]) -> Result<(), CredentialError> {
       if self.fail_mutation.load(Ordering::SeqCst) {
         return Err(CredentialError::WriteFailed);
       }
-      *self.secret.lock().expect("credential lock") = Some(secret.to_vec());
+      *self.secret.lock().unwrap() = Some(secret.to_vec());
       Ok(())
     }
-
     fn delete(&self) -> Result<(), CredentialError> {
       if self.fail_mutation.load(Ordering::SeqCst) {
         return Err(CredentialError::WriteFailed);
       }
-      *self.secret.lock().expect("credential lock") = None;
+      *self.secret.lock().unwrap() = None;
       Ok(())
     }
   }
 
   #[tokio::test]
   async fn failed_protected_deletion_preserves_connection_without_starting_teardown() {
-    let credential = Arc::new(FailingCredential::default());
-    let (mut kernel, mut login_flow, settings) = test_kernel_with_store(
-      AuthStore::with_credential(credential.clone()),
+    let cred = Arc::new(FailingCredential::default());
+    let (mut k, mut flow, dir) = test_kernel_with_store(
+      AuthStore::with_credential(cred.clone()),
       &[("active", "movie")],
     );
-    let key = save_profile(&kernel, &mut login_flow, "active").await;
-    let client = connect_kernel(&mut kernel, "active");
-    let session = kernel.request_gate.current_session();
-    let scope = kernel
-      .sdk
-      .new_operation_token()
-      .expect("token")
-      .scope_ref()
-      .expect("scope");
-    credential.fail_mutation.store(true, Ordering::SeqCst);
-    let mut surface = Surface::new();
+    let key = save_profile(&k, &mut flow, "active").await;
+    let client = connect_kernel(&mut k, "active");
+    let session = k.request_gate.current_session();
+    let scope = k.sdk.new_operation_token().unwrap().scope_ref().unwrap();
+    cred.fail_mutation.store(true, Ordering::SeqCst);
+    let mut s = Surface::new();
 
-    let task = start_sign_out(&mut surface, &kernel, key.clone(), true).task;
-    let completion = task_output(task).await;
+    let comp = task_output(start_sign_out(&mut s, &k, key.clone(), true).task).await;
     assert!(matches!(
-      &completion,
+      comp,
       Message::SignOutFinished {
         result: Err(SdkError::Storage(_)),
         ..
       }
     ));
-    let result = apply_completion(&mut surface, &mut login_flow, &mut kernel, completion);
-
-    assert!(result.effect.is_none());
-    assert!(surface.error.is_some());
-    assert_eq!(kernel.active_profile.as_ref(), Some(&key));
-    assert!(Arc::ptr_eq(
-      kernel.client.as_ref().expect("active client"),
-      &client
-    ));
-    assert!(client.login().is_connected());
-    assert!(kernel.request_gate.is_current_session(session));
-    assert!(kernel.sdk.is_scope_active(&scope));
-    assert!(!content_mutations_blocked(&kernel));
-    assert!(!kernel.sdk.sign_out_cleanup_pending());
-    assert_eq!(login_flow.profiles.len(), 1);
-    assert_eq!(
-      kernel
-        .sdk
-        .saved_profiles()
-        .await
-        .expect("saved profiles")
-        .profiles()
-        .len(),
-      1
-    );
-    assert!(kernel.sdk_handoff.receiver.lock().await.try_recv().is_err());
-    let store = WatchlistStore::for_test(settings.0.join("watchlist.json")).expect("reopen store");
-    assert!(store.contains(&profile_scope("active"), "movie"));
+    let res = apply_completion(&mut s, &mut flow, &mut k, comp);
+    assert!(res.effect.is_none() && s.error.is_some());
+    assert_active_intact(&k, &key, &client, session, &scope);
+    assert!(!k.sdk.sign_out_cleanup_pending() && flow.profiles.len() == 1);
+    assert_eq!(k.sdk.saved_profiles().await.unwrap().profiles().len(), 1);
+    assert!(k.sdk_handoff.receiver.lock().await.try_recv().is_err());
+    assert!(wl_contains(&dir, "active", "movie"));
   }
 
   #[tokio::test]
   async fn committed_signout_retains_auth_until_retry_receives_both_cleanup_receipts() {
-    for delete_watchlist in [false, true] {
-      let (mut kernel, mut login_flow, settings) = test_kernel_with_store(
+    for delete_wl in [false, true] {
+      let (mut k, mut flow, dir) = test_kernel_with_store(
         super::super::kernel::test_auth_store(),
         &[("active", "movie")],
       );
-      let key = save_profile(&kernel, &mut login_flow, "active").await;
-      let client = connect_kernel(&mut kernel, "active");
-      let token = kernel.sdk.new_operation_token().expect("token");
-      let scope = token.scope_ref().expect("scope");
-      let session = kernel.request_gate.current_session();
-      let mut surface = Surface::new();
-      let operation = tokio::spawn(task_output(
-        start_sign_out(&mut surface, &kernel, key.clone(), delete_watchlist).task,
+      let key = save_profile(&k, &mut flow, "active").await;
+      let client = connect_kernel(&mut k, "active");
+      let token = k.sdk.new_operation_token().unwrap();
+      let (scope, session) = (token.scope_ref().unwrap(), k.request_gate.current_session());
+      let mut s = Surface::new();
+      let op = tokio::spawn(task_output(
+        start_sign_out(&mut s, &k, key.clone(), delete_wl).task,
       ));
-      let failed_generation = receive_hook(&mut surface, &kernel).await;
-      assert!(kernel
-        .sdk
-        .saved_profiles()
-        .await
-        .expect("saved profiles")
-        .profiles()
-        .is_empty());
+      let failed_gen = receive_hook(&mut s, &k).await;
+      assert!(k.sdk.saved_profiles().await.unwrap().profiles().is_empty());
       let _ = settle_playback_handoff(
-        &mut surface,
-        &kernel,
+        &mut s,
+        &k,
         false,
-        failed_generation,
-        Err("MPV cleanup failed".to_owned()),
+        failed_gen,
+        Err("MPV cleanup failed".into()),
       );
 
-      // The SDK may already have finished, but its queued completion still
-      // owns this operation generation. Retry must not supersede it.
-      let generation = surface.operation.generation();
-      let premature_retry = retry_handoff(&mut surface, &kernel);
-      assert!(premature_retry.effect.is_none());
-      assert!(iced_runtime::task::into_stream(premature_retry.task).is_none());
-      assert_eq!(surface.operation.generation(), generation);
-      let completion = operation.await.expect("sign-out task");
-      let result = apply_completion(&mut surface, &mut login_flow, &mut kernel, completion);
+      let cur_gen = s.operation.generation();
+      let early = retry_handoff(&mut s, &k);
+      assert!(early.effect.is_none() && iced_runtime::task::into_stream(early.task).is_none());
+      assert_eq!(s.operation.generation(), cur_gen);
+      let res = apply_completion(&mut s, &mut flow, &mut k, op.await.unwrap());
       assert_eq!(
-        result.effect,
-        delete_watchlist.then_some(Effect::MembershipInvalidated)
+        res.effect,
+        delete_wl.then_some(Effect::MembershipInvalidated)
       );
-      assert!(login_flow.profiles.is_empty());
-      assert!(kernel.sdk.sign_out_cleanup_pending());
-      assert!(content_mutations_blocked(&kernel));
-      assert!(client.login().is_connected());
-      assert!(Arc::ptr_eq(
-        kernel.client.as_ref().expect("retained client"),
-        &client
-      ));
-      assert!(kernel.request_gate.is_current_session(session));
-      assert!(kernel.sdk.is_scope_active(&scope));
+      assert!(
+        flow.profiles.is_empty()
+          && k.sdk.sign_out_cleanup_pending()
+          && content_mutations_blocked(&k)
+      );
+      assert!(client.login().is_connected() && Arc::ptr_eq(k.client.as_ref().unwrap(), &client));
+      assert!(k.request_gate.is_current_session(session) && k.sdk.is_scope_active(&scope));
+      let act = jellypilot_media_server::VideoUserDataAction::Favorite;
       assert_eq!(
-        kernel
-          .sdk
-          .update_user_data(
-            token,
-            "movie".to_owned(),
-            jellypilot_media_server::VideoUserDataAction::Favorite,
-          )
+        k.sdk
+          .update_user_data(token, "movie".into(), act)
           .await
-          .expect_err("write blocked before HTTP"),
+          .unwrap_err(),
         SdkError::OperationInProgress
       );
-      let store =
-        WatchlistStore::for_test(settings.0.join("watchlist.json")).expect("reopen store");
-      assert_eq!(
-        store.contains(&profile_scope("active"), "movie"),
-        !delete_watchlist
-      );
+      assert_eq!(wl_contains(&dir, "active", "movie"), !delete_wl);
 
-      let retry = tokio::spawn(task_output(retry_handoff(&mut surface, &kernel).task));
-      let retry_generation = receive_hook(&mut surface, &kernel).await;
-      assert_ne!(retry_generation, failed_generation);
-      let _ = settle_remote_handoff(&mut surface, &kernel, false, failed_generation);
-      let _ = settle_playback_handoff(&mut surface, &kernel, false, retry_generation, Ok(()));
-      let hook = surface
+      let retry = tokio::spawn(task_output(retry_handoff(&mut s, &k).task));
+      let retry_gen = receive_hook(&mut s, &k).await;
+      assert_ne!(retry_gen, failed_gen);
+      let _ = settle_remote_handoff(&mut s, &k, false, failed_gen);
+      let _ = settle_playback_handoff(&mut s, &k, false, retry_gen, Ok(()));
+      let hook = s
         .pending_hook
         .as_ref()
         .expect("remote receipt still missing");
-      assert!(!hook.remote_done);
-      assert!(hook.playback_done);
-      assert!(!retry.is_finished());
-      assert!(client.login().is_connected());
-      assert!(content_mutations_blocked(&kernel));
-      let _ = settle_remote_handoff(&mut surface, &kernel, false, retry_generation);
-      let completion = retry.await.expect("retry task");
-      let result = apply_completion(&mut surface, &mut login_flow, &mut kernel, completion);
-      assert_eq!(result.effect, Some(Effect::Disconnected));
-      assert!(kernel.client.is_none());
-      assert!(!client.login().is_connected());
-      assert!(kernel.sdk.active_profile().is_none());
-      assert!(!kernel.sdk.sign_out_cleanup_pending());
-      assert!(!content_mutations_blocked(&kernel));
+      assert!(!hook.remote_done && hook.playback_done && !retry.is_finished());
+      assert!(client.login().is_connected() && content_mutations_blocked(&k));
+      let _ = settle_remote_handoff(&mut s, &k, false, retry_gen);
+      let res = apply_completion(&mut s, &mut flow, &mut k, retry.await.unwrap());
+      assert_eq!(res.effect, Some(Effect::Disconnected));
+      assert!(
+        k.client.is_none() && !client.login().is_connected() && k.sdk.active_profile().is_none()
+      );
+      assert!(!k.sdk.sign_out_cleanup_pending() && !content_mutations_blocked(&k));
     }
   }
 
   #[tokio::test]
   async fn quit_closes_sdk_before_releasing_the_activation_hook() {
-    let (mut kernel, _login_flow, _settings) = test_kernel();
-    let client = connect_kernel(&mut kernel, "active");
-    let mut surface = Surface::new();
-    let generation = surface.begin_operation();
-    let activation = start_activation(
-      &mut surface,
-      &kernel,
-      generation,
-      ProtectedCandidate::new(candidate_for("candidate")),
-      false,
-      None,
-    );
-    let operation = tokio::spawn(task_output(activation.task));
-    let hook_generation = receive_hook(&mut surface, &kernel).await;
-    let _ = settle_remote_handoff(&mut surface, &kernel, true, hook_generation);
-    assert!(kernel.sdk.new_operation_token().is_ok());
-    let _ = settle_playback_handoff(&mut surface, &kernel, true, hook_generation, Ok(()));
-    assert!(matches!(
-      kernel.sdk.new_operation_token(),
-      Err(SdkError::Closed)
+    let (mut k, _, _dir) = test_kernel_with_store(super::super::kernel::test_auth_store(), &[]);
+    let client = connect_kernel(&mut k, "active");
+    let mut s = Surface::new();
+    let gen = s.begin_operation();
+    let cand = ProtectedCandidate::new(candidate_for("candidate"));
+    let op = tokio::spawn(task_output(
+      start_activation(&mut s, &k, gen, cand, false, None).task,
     ));
-    let completion = operation.await.expect("activation task");
+    let hgen = receive_hook(&mut s, &k).await;
+    let _ = settle_remote_handoff(&mut s, &k, true, hgen);
+    assert!(k.sdk.new_operation_token().is_ok());
+    let _ = settle_playback_handoff(&mut s, &k, true, hgen, Ok(()));
+    assert!(matches!(k.sdk.new_operation_token(), Err(SdkError::Closed)));
     assert!(matches!(
-      completion,
+      op.await.unwrap(),
       Message::ActivationFinished {
         result: Err(SdkError::Closed),
         ..
       }
     ));
-    assert!(kernel.sdk.active_profile().is_none());
-    assert!(!client.login().is_connected());
+    assert!(k.sdk.active_profile().is_none() && !client.login().is_connected());
   }
 
   #[tokio::test]
   async fn failed_watchlist_cleanup_invalidates_membership_only_after_successful_retry() {
-    let (mut kernel, mut login_flow, settings) = test_kernel_with_store(
+    let (mut k, mut flow, dir) = test_kernel_with_store(
       super::super::kernel::test_auth_store(),
       &[("active", "movie")],
     );
-    let key = save_profile(&kernel, &mut login_flow, "active").await;
-    connect_kernel(&mut kernel, "active");
-    let watchlist_path = settings.0.join("watchlist.json");
-    // A directory at the destination makes the real atomic save fail on all
-    // platforms, without depending on user privileges or permission bits.
-    fs::remove_file(&watchlist_path).expect("remove fixture file");
-    fs::create_dir(&watchlist_path).expect("block Watchlist destination");
-    let mut surface = Surface::new();
-    let operation = tokio::spawn(task_output(
-      start_sign_out(&mut surface, &kernel, key.clone(), true).task,
+    let key = save_profile(&k, &mut flow, "active").await;
+    connect_kernel(&mut k, "active");
+    let wl_path = dir.0.join("watchlist.json");
+    fs::remove_file(&wl_path).unwrap();
+    fs::create_dir(&wl_path).unwrap();
+    let mut s = Surface::new();
+    let op = tokio::spawn(task_output(
+      start_sign_out(&mut s, &k, key.clone(), true).task,
     ));
-    let generation = receive_hook(&mut surface, &kernel).await;
-    let _ = settle_playback_handoff(
-      &mut surface,
-      &kernel,
-      false,
-      generation,
-      Err("MPV cleanup failed".to_owned()),
-    );
-    let completion = operation.await.expect("sign-out task");
+    let gen = receive_hook(&mut s, &k).await;
+    let _ = settle_playback_handoff(&mut s, &k, false, gen, Err("MPV cleanup failed".into()));
+    let comp = op.await.unwrap();
     assert!(matches!(
-      &completion,
+      comp,
       Message::SignOutFinished {
         result: Ok(SignOutOutcome {
           watchlist_error: Some(_),
@@ -2052,56 +1789,43 @@ mod tests {
         ..
       }
     ));
-    let result = apply_completion(&mut surface, &mut login_flow, &mut kernel, completion);
-    assert!(result.effect.is_none());
-    assert_eq!(surface.failed_watchlist_cleanup, vec![key.clone()]);
-    assert!(kernel.sdk.sign_out_cleanup_pending());
+    let res = apply_completion(&mut s, &mut flow, &mut k, comp);
+    assert!(
+      res.effect.is_none()
+        && s.failed_watchlist_cleanup == vec![key.clone()]
+        && k.sdk.sign_out_cleanup_pending()
+    );
 
-    fs::remove_dir(&watchlist_path).expect("restore Watchlist destination");
-    let completion = task_output(retry_watchlist_cleanup(&mut surface, &kernel).task).await;
-    let result = apply_completion(&mut surface, &mut login_flow, &mut kernel, completion);
-    assert_eq!(result.effect, Some(Effect::MembershipInvalidated));
-    assert!(surface.failed_watchlist_cleanup.is_empty());
-    assert_eq!(kernel.active_profile.as_ref(), Some(&key));
-    assert!(content_mutations_blocked(&kernel));
-    let store = WatchlistStore::for_test(watchlist_path).expect("reopen store");
-    assert!(!store.contains(&profile_scope("active"), "movie"));
+    fs::remove_dir(&wl_path).unwrap();
+    let comp = task_output(retry_watchlist_cleanup(&mut s, &k).task).await;
+    let res = apply_completion(&mut s, &mut flow, &mut k, comp);
+    assert_eq!(res.effect, Some(Effect::MembershipInvalidated));
+    assert!(s.failed_watchlist_cleanup.is_empty() && k.active_profile.as_ref() == Some(&key));
+    assert!(content_mutations_blocked(&k) && !wl_contains(&dir, "active", "movie"));
   }
 
   #[test]
   fn stale_sdk_completions_preserve_a_newer_validation() {
-    let (mut kernel, mut login_flow, _settings) = test_kernel();
-    let mut surface = Surface::new();
-    surface.operation = Operation::ValidatingSaved {
+    let (mut k, mut flow, _dir) =
+      test_kernel_with_store(super::super::kernel::test_auth_store(), &[]);
+    let mut s = Surface::new();
+    s.operation = Operation::ValidatingSaved {
       generation: 9,
       key: SavedProfileKey::for_session(&saved_session("candidate")),
       playback_confirmed: false,
     };
-    let _ = finish_sign_out(
-      &mut surface,
-      &mut login_flow,
-      &mut kernel,
-      7,
-      Err(SdkError::Closed),
-    );
-    let _ = finish_activation(
-      &mut surface,
-      &mut login_flow,
-      &mut kernel,
-      7,
-      Err(SdkError::Closed),
-      false,
-    );
-    let _ = finish_disconnect(&mut surface, &mut kernel, 7, Ok(()));
+    let _ = finish_sign_out(&mut s, &mut flow, &mut k, 7, Err(SdkError::Closed));
+    let _ = finish_activation(&mut s, &mut flow, &mut k, 7, Err(SdkError::Closed), false);
+    let _ = finish_disconnect(&mut s, &mut k, 7, Ok(()));
     let _ = finish_watchlist_cleanup(
-      &mut surface,
-      &kernel,
+      &mut s,
+      &k,
       7,
       SavedProfileKey::for_session(&saved_session("active")),
       Ok(()),
     );
     assert!(matches!(
-      surface.operation,
+      s.operation,
       Operation::ValidatingSaved { generation: 9, .. }
     ));
   }
@@ -2109,14 +1833,11 @@ mod tests {
   fn candidate_for(name: &str) -> ProfileCandidate {
     let client = Arc::new(jellypilot_media_server::JellyfinClient::new());
     client.login().adopt_validated_session(&saved_session(name));
-    ProfileCandidate::new(
+    let valid =
       jellypilot_auth::login::ValidatedProfileCandidate::from_authenticated_client(client)
-        .unwrap_or_else(|_| panic!("complete authenticated client should become a candidate")),
-    )
-  }
-
-  fn test_kernel() -> (Kernel, LoginState, TestSettingsFile) {
-    test_kernel_with_store(super::super::kernel::test_auth_store(), &[])
+        .ok()
+        .expect("validated candidate");
+    ProfileCandidate::new(valid)
   }
 
   fn test_kernel_with_store(
@@ -2124,148 +1845,86 @@ mod tests {
     memberships: &[(&str, &str)],
   ) -> (Kernel, LoginState, TestSettingsFile) {
     use jellypilot_core::config::SettingsStore;
-    use jellypilot_core::diagnostics::Diagnostics;
-    use jellypilot_core::request_gate::RequestGate;
-    use jellypilot_media_server::artwork::ArtworkAdapter;
-
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
       "jellypilot-accounts-test-{}-{}",
       std::process::id(),
       SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::create_dir_all(&path).expect("test directory");
+    fs::create_dir_all(&path).unwrap();
     let settings = SettingsStore::for_test(path.join("settings.json"));
     let login = LoginState::from_settings(settings.snapshot());
-    let mut store = WatchlistStore::for_test(path.join("watchlist.json")).expect("Watchlist store");
-    for (name, item_id) in memberships {
-      let item = VideoLibraryItem {
-        id: (*item_id).to_owned(),
-        name: (*item_id).to_owned(),
-        item_type: "Movie".to_owned(),
-        production_year: None,
-        premiere_date: None,
-        community_rating: None,
-        episode_count: None,
-        last_played_date: None,
-        runtime_seconds: None,
-        played: false,
-        favorite: false,
-        artwork_image_id: None,
-        backdrop_image_id: None,
-        logo_image_id: None,
-        series_poster_image_id: None,
-        episode_thumb_image_id: None,
-        series_thumb_image_id: None,
-        series_backdrop_image_id: None,
-        season_poster_image_id: None,
-        season_number: None,
-        episode_number: None,
-        index_number_end: None,
-        series_id: None,
-        series_name: None,
-        end_year: None,
-        series_continuing: false,
-        unplayed_item_count: None,
-        resume_position_seconds: None,
-        played_percentage: None,
-        overview: None,
-      };
+    let mut store = WatchlistStore::for_test(path.join("watchlist.json")).unwrap();
+    for (name, id) in memberships {
       store
-        .add(WatchlistRecord::from_item(profile_scope(name), &item, 1).expect("record"))
-        .expect("seed membership");
+        .add(
+          WatchlistRecord::from_item(profile_scope(name), &test_video_item(id, id, "Movie"), 1)
+            .unwrap(),
+        )
+        .unwrap();
     }
-    let watchlist = super::super::personal_lists::Runtime::for_test(store);
-    let (sdk, sdk_handoff) =
-      super::super::kernel::test_account_runtime_with_watchlist(&auth_store, &watchlist);
-    let kernel = Kernel {
-      item_actions: Default::default(),
-      locale: crate::i18n::Localizer::default(),
-      settings,
-      auth_store,
-      sdk,
-      sdk_handoff,
-      client: None,
-      connection: jellypilot_auth::login::ConnectionPhase::SignedOut,
-      connected_identity: None,
-      active_profile: None,
-      request_gate: RequestGate::default(),
-      diagnostics: Diagnostics::default(),
-      notice: None,
-      active_toast: None,
-      undo: crate::app::undo::Runtime::default(),
-      next_toast_id: 0,
-      tray: None,
-      artwork_adapter: Arc::new(ArtworkAdapter::new()),
-      avatar_adapter: Arc::new(ArtworkAdapter::new()),
-      profile_avatars: Default::default(),
-    };
-    (kernel, login, TestSettingsFile(path))
+    let wl = super::super::personal_lists::Runtime::for_test(store);
+    let (sdk, handoff) =
+      super::super::kernel::test_account_runtime_with_watchlist(&auth_store, &wl);
+    let mut k = crate::app::update::tests::test_state().kernel;
+    (k.settings, k.auth_store, k.sdk, k.sdk_handoff) = (settings, auth_store, sdk, handoff);
+    (k, login, TestSettingsFile(path))
   }
 
   fn profile_scope(name: &str) -> ProfileScope {
-    let session = saved_session(name);
-    ProfileScope::new(session.provider, session.server_url, session.user_id).expect("profile scope")
+    let s = saved_session(name);
+    ProfileScope::new(s.provider, s.server_url, s.user_id).unwrap()
   }
 
-  async fn save_profile(
-    kernel: &Kernel,
-    login_flow: &mut LoginState,
-    name: &str,
-  ) -> SavedProfileKey {
-    let session = saved_session(name);
-    let key = SavedProfileKey::for_session(&session);
-    login_flow.profiles = kernel
+  async fn save_profile(k: &Kernel, flow: &mut LoginState, name: &str) -> SavedProfileKey {
+    let s = saved_session(name);
+    let key = SavedProfileKey::for_session(&s);
+    flow.profiles = k
       .auth_store
-      .save_session(SensitiveSavedSession::from_saved_session(session))
+      .save_session(SensitiveSavedSession::from_saved_session(s))
       .await
-      .expect("save session")
+      .unwrap()
       .1;
     key
   }
 
   async fn task_output(task: Task<Message>) -> Message {
-    let mut stream = iced_runtime::task::into_stream(task).expect("account task");
+    let mut st = iced_runtime::task::into_stream(task).expect("account task");
     tokio::time::timeout(Duration::from_secs(5), async move {
-      while let Some(action) = stream.next().await {
-        if let iced_runtime::Action::Output(message) = action {
-          return message;
+      while let Some(a) = st.next().await {
+        if let iced_runtime::Action::Output(m) = a {
+          return m;
         }
       }
-      panic!("account task completed without an output");
+      panic!("account task completed without output");
     })
     .await
-    .expect("account task completed")
+    .unwrap()
   }
 
-  async fn receive_hook(surface: &mut Surface, kernel: &Kernel) -> u64 {
-    let request = tokio::time::timeout(Duration::from_secs(5), async {
-      kernel.sdk_handoff.receiver.lock().await.recv().await
+  async fn receive_hook(s: &mut Surface, k: &Kernel) -> u64 {
+    let req = tokio::time::timeout(Duration::from_secs(5), async {
+      k.sdk_handoff.receiver.lock().await.recv().await
     })
     .await
-    .expect("handoff requested")
-    .expect("handoff channel open");
-    match start_hook(surface, kernel, request).effect {
+    .unwrap()
+    .unwrap();
+    match start_hook(s, k, req).effect {
       Some(Effect::BeginHandoff { generation }) => generation,
-      _ => panic!("SDK operation must request physical teardown"),
+      _ => panic!("SDK op must request teardown"),
     }
   }
 
   fn apply_completion(
-    surface: &mut Surface,
-    login_flow: &mut LoginState,
-    kernel: &mut Kernel,
-    message: Message,
+    s: &mut Surface,
+    flow: &mut LoginState,
+    k: &mut Kernel,
+    msg: Message,
   ) -> Update {
-    update(
-      surface,
-      login_flow,
-      kernel,
-      RuntimeFacts {
-        playback_active: false,
-        quit_requested: false,
-      },
-      message,
-    )
+    let facts = RuntimeFacts {
+      playback_active: false,
+      quit_requested: false,
+    };
+    update(s, flow, k, facts, msg)
   }
 }

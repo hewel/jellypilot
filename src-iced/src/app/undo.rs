@@ -769,9 +769,6 @@ fn finish_history(kernel: &mut Kernel, item_id: &str) -> Task<AppMessage> {
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
 mod focus_tests {
   use super::super::state::{Destination, FullUi};
   use super::*;

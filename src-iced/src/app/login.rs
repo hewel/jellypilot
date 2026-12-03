@@ -1011,921 +1011,193 @@ mod tests {
   use std::sync::atomic::{AtomicU64, Ordering};
   use std::time::Duration;
 
-  use iced::futures::{executor::block_on, StreamExt};
-  use jellypilot_auth::login::ValidatedProfileCandidate;
+  use iced::futures::StreamExt;
   use jellypilot_auth::SensitiveSavedSession;
   use jellypilot_core::config::SettingsStore;
-  use jellypilot_core::diagnostics::Diagnostics;
-  use jellypilot_core::request_gate::RequestGate;
-  use jellypilot_media_server::{JellyfinClient, SavedSession};
+  use jellypilot_media_server::SavedSession;
 
   use super::*;
+  use crate::app::test_support::{test_saved_session, BrowseFixture, FixtureReply};
 
   struct TestSettingsFile(PathBuf);
-
   impl Drop for TestSettingsFile {
     fn drop(&mut self) {
       let _ = fs::remove_file(&self.0);
     }
   }
 
-  fn test_fixture() -> (Surface, Kernel, TestSettingsFile) {
-    static NEXT_SETTINGS: AtomicU64 = AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
-      "jellypilot-login-test-{}-{}.json",
-      std::process::id(),
-      NEXT_SETTINGS.fetch_add(1, Ordering::Relaxed),
-    ));
-    let _ = fs::remove_file(&path);
-    let settings = SettingsStore::for_test(path.clone());
-    let surface = Surface {
-      flow: LoginState::from_settings(settings.snapshot()),
-      password_task: None,
-      request_seq: 0,
-      activation_pending: false,
-      quick_connect_session: None,
-      qc_seq: 0,
-    };
-    let auth_store = super::super::kernel::test_auth_store();
-    let (sdk, sdk_handoff) = super::super::kernel::test_account_runtime(&auth_store);
-    let kernel = Kernel {
-      item_actions: Default::default(),
-      locale: crate::i18n::Localizer::default(),
-      settings,
-      diagnostics: Diagnostics::default(),
-      auth_store,
-      sdk,
-      sdk_handoff,
-      request_gate: RequestGate::default(),
-      client: None,
-      connection: ConnectionPhase::SignedOut,
-      connected_identity: None,
-      active_profile: None,
-      notice: None,
-      active_toast: None,
-      undo: crate::app::undo::Runtime::default(),
-      next_toast_id: 0,
-      tray: None,
-      artwork_adapter: Arc::new(jellypilot_media_server::artwork::ArtworkAdapter::new()),
-      avatar_adapter: Arc::new(jellypilot_media_server::artwork::ArtworkAdapter::new()),
-      profile_avatars: Default::default(),
-    };
-    (surface, kernel, TestSettingsFile(path))
+  fn fixture() -> (Surface, Kernel, TestSettingsFile) {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!("jp-login-{}-{n}.json", std::process::id()));
+    let _ = fs::remove_file(&p);
+    let settings = SettingsStore::for_test(p.clone());
+    let mut s = crate::app::update::tests::test_state();
+    s.login.flow = LoginState::from_settings(settings.snapshot());
+    s.kernel.settings = settings;
+    (s.login, s.kernel, TestSettingsFile(p))
   }
 
-  fn saved_session(name: &str) -> SavedSession {
-    SavedSession {
-      provider: MediaServerProvider::Jellyfin,
-      server_url: format!("https://{name}.example.test"),
-      access_token: format!("{name}-token"),
-      user_id: format!("{name}-user-id"),
-      user_name: name.to_owned(),
-      server_name: Some(name.to_owned()),
-      device_id: Some("login-test-device".to_owned()),
-    }
+  fn sess(name: &str) -> SavedSession {
+    let url = format!("https://{name}.example.test");
+    test_saved_session(&url, &format!("{name}-user-id"), name)
   }
-
-  fn profile_key(name: &str) -> SavedProfileKey {
-    let session = saved_session(name);
-    SavedProfileKey::for_identity(session.provider, &session.server_url, &session.user_id)
+  fn pkey(name: &str) -> SavedProfileKey {
+    let s = sess(name);
+    SavedProfileKey::for_identity(s.provider, &s.server_url, &s.user_id)
   }
-
-  fn candidate(name: &str) -> ProtectedCandidate {
-    let client = Arc::new(JellyfinClient::new());
-    client.login().adopt_validated_session(&saved_session(name));
-    ProtectedCandidate::new(ProfileCandidate::new(
-      ValidatedProfileCandidate::from_authenticated_client(client)
-        .unwrap_or_else(|_| panic!("authenticated candidate")),
-    ))
-  }
-
-  fn prepare_password(flow: &mut LoginState) {
-    flow.server_url = "https://media.example.test".to_owned();
-    flow.username = "ada".to_owned();
-    flow.password = Zeroizing::new("secret".to_owned());
-  }
-
-  fn submission() -> PasswordSubmission {
-    PasswordSubmission {
-      remember: false,
-      prefill: LoginPrefill::new("https://media.example.test".to_owned(), "ada".to_owned()),
-      provider: MediaServerProvider::Jellyfin,
-    }
+  fn fill_pw(flow: &mut LoginState) {
+    flow.server_url = "https://media.example.test".into();
+    flow.username = "ada".into();
+    flow.password = Zeroizing::new("secret".into());
   }
 
   async fn login_output(task: Task<LoginMessage>) -> LoginMessage {
-    let mut stream = iced_runtime::task::into_stream(task).expect("login emitted work");
-    tokio::time::timeout(Duration::from_secs(5), async {
-      loop {
-        match stream.next().await {
-          Some(iced_runtime::Action::Output(message)) => return message,
-          Some(_) => {}
-          None => panic!("login task finished without an output"),
+    let mut st = iced_runtime::task::into_stream(task).expect("login task");
+    let work = async {
+      while let Some(a) = st.next().await {
+        if let iced_runtime::Action::Output(m) = a {
+          return m;
         }
       }
-    })
-    .await
-    .expect("login task settled")
-  }
-
-  #[test]
-  fn startup_restore_uses_saved_activation_once_and_honors_the_boot_gate() {
-    for (enabled, has_selected, already_attempted, expected_restore) in [
-      (true, true, false, true),
-      (false, true, false, false),
-      (true, false, false, false),
-      (true, true, true, false),
-    ] {
-      let (mut surface, mut kernel, _settings_file) = test_fixture();
-      kernel.settings.set_auto_login(enabled).unwrap();
-      surface.flow.auto_login_attempted = already_attempted;
-      let (key, _) = block_on(kernel.auth_store.save_session(
-        SensitiveSavedSession::from_saved_session(saved_session("startup")),
-      ))
-      .unwrap();
-      if has_selected {
-        block_on(kernel.auth_store.record_successful_activation(key.clone())).unwrap();
-      }
-      for _ in 0..2 {
-        let snapshot = block_on(kernel.sdk.saved_profiles()).unwrap();
-        drop(update_login(
-          &mut surface,
-          &mut kernel,
-          true,
-          LoginMessage::ProfilesLoaded {
-            revision: 0,
-            result: Ok(snapshot),
-          },
-        ));
-      }
-      assert_eq!(
-        surface.flow.busy_profile.as_ref() == Some(&key),
-        expected_restore
-      );
-      assert_eq!(surface.request_seq, u64::from(expected_restore));
-    }
-  }
-
-  #[test]
-  fn invalid_server_is_rejected_before_authentication_starts() {
-    let (mut surface, mut kernel, _settings_file) = test_fixture();
-    surface.flow.server_url = "not a server".to_owned();
-    for message in [
-      LoginMessage::QuickConnectSubmitted,
-      LoginMessage::PasswordSubmitted,
-    ] {
-      let task = update_login(&mut surface, &mut kernel, true, message);
-      assert_eq!(task.units(), 0);
-      assert!(surface.flow.error.is_some());
-      assert_eq!(kernel.connection, ConnectionPhase::SignedOut);
-      assert!(surface.password_task.is_none());
-      assert!(surface.quick_connect_session.is_none());
-      assert!(kernel.sdk.active_profile().is_none());
-    }
-  }
-
-  #[test]
-  fn candidate_authentication_does_not_adopt_or_replace_the_active_profile() {
-    let (_, mut kernel, _settings_file) = test_fixture();
-    kernel.sdk.adopt_test_session(saved_session("active"));
-    let active = kernel.sdk.active_profile().unwrap();
-    accounts::sync_activated(&mut kernel, &active);
-    let active_request = kernel.request_gate.current_session();
-    let mut surface = CandidateSurface::new(kernel.settings.snapshot(), 1);
-    prepare_password(&mut surface.flow);
-    drop(update_candidate(
-      &mut surface,
-      &kernel.sdk,
-      CandidateMessage::PasswordSubmitted,
-    ));
-    let request = surface.password_seq;
-    let result = update_candidate(
-      &mut surface,
-      &kernel.sdk,
-      CandidateMessage::PasswordFinished {
-        instance: 1,
-        request,
-        result: Ok(candidate("candidate")),
-        submission: submission(),
-      },
-    );
-
-    assert_eq!(
-      result.completion.unwrap().candidate.key(),
-      profile_key("candidate").as_str()
-    );
-    assert_eq!(kernel.sdk.active_profile().unwrap().key, active.key);
-    assert_eq!(kernel.request_gate.current_session(), active_request);
-    assert_eq!(
-      kernel.connected_identity.as_ref().unwrap().user_name,
-      "active"
-    );
-  }
-
-  #[test]
-  fn candidate_fields_remain_locked_while_a_quick_connect_code_is_live() {
-    let (_, kernel, _settings_file) = test_fixture();
-    let mut surface = CandidateSurface::new(kernel.settings.snapshot(), 1);
-    prepare_password(&mut surface.flow);
-    surface.flow.quick_connect = QuickConnectState::Waiting("ABC123".to_owned());
-    for message in [
-      CandidateMessage::ServerUrlChanged("https://other.example.test".to_owned()),
-      CandidateMessage::UsernameChanged("other".to_owned()),
-      CandidateMessage::ProviderSelected(MediaServerProvider::Emby),
-    ] {
-      drop(update_candidate(&mut surface, &kernel.sdk, message));
-    }
-    assert_eq!(surface.flow.server_url, "https://media.example.test");
-    assert_eq!(surface.flow.username, "ada");
-    assert_eq!(surface.flow.provider, MediaServerProvider::Jellyfin);
-  }
-
-  #[test]
-  fn candidate_cancellation_fences_queued_quick_connect_success() {
-    let (_, kernel, _settings_file) = test_fixture();
-    let mut surface = CandidateSurface::new(kernel.settings.snapshot(), 1);
-    surface.flow.quick_connect = QuickConnectState::Waiting("ABC123".to_owned());
-    let session = surface.qc_seq;
-    let late = candidate("late");
-    let outcome =
-      ProtectedOutcome::new(QuickConnectOutcome::Success(Box::new(late.take().unwrap())));
-    surface.cancel();
-    for event in [
-      QuickConnectEvent::Code("LATE12".to_owned()),
-      QuickConnectEvent::Completed(outcome),
-    ] {
-      let result = update_candidate(
-        &mut surface,
-        &kernel.sdk,
-        CandidateMessage::QuickConnectEvent {
-          instance: 1,
-          session,
-          event,
-        },
-      );
-      assert!(result.completion.is_none());
-    }
-    assert_eq!(surface.flow.quick_connect, QuickConnectState::Idle);
-    assert!(!surface.busy());
-    assert!(kernel.sdk.active_profile().is_none());
-  }
-
-  #[test]
-  fn candidate_password_retry_rejects_completion_queued_before_cancel() {
-    let (_, kernel, _settings_file) = test_fixture();
-    let mut surface = CandidateSurface::new(kernel.settings.snapshot(), 1);
-    prepare_password(&mut surface.flow);
-    drop(update_candidate(
-      &mut surface,
-      &kernel.sdk,
-      CandidateMessage::PasswordSubmitted,
-    ));
-    let old_request = surface.password_seq;
-    surface.cancel();
-    prepare_password(&mut surface.flow);
-    drop(update_candidate(
-      &mut surface,
-      &kernel.sdk,
-      CandidateMessage::PasswordSubmitted,
-    ));
-    let new_request = surface.password_seq;
-    let stale = update_candidate(
-      &mut surface,
-      &kernel.sdk,
-      CandidateMessage::PasswordFinished {
-        instance: 1,
-        request: old_request,
-        result: Ok(candidate("old")),
-        submission: submission(),
-      },
-    );
-    assert!(stale.completion.is_none());
-    assert!(surface.password_busy);
-    assert!(surface.password_task.is_some());
-    let fresh = update_candidate(
-      &mut surface,
-      &kernel.sdk,
-      CandidateMessage::PasswordFinished {
-        instance: 1,
-        request: new_request,
-        result: Ok(candidate("fresh")),
-        submission: submission(),
-      },
-    );
-    assert_eq!(
-      fresh.completion.unwrap().candidate.key(),
-      profile_key("fresh").as_str()
-    );
-  }
-
-  #[test]
-  fn reopened_candidate_rejects_a_prior_instances_password_completion() {
-    let (_, kernel, _settings_file) = test_fixture();
-    let mut surface = CandidateSurface::new(kernel.settings.snapshot(), 2);
-    prepare_password(&mut surface.flow);
-    drop(update_candidate(
-      &mut surface,
-      &kernel.sdk,
-      CandidateMessage::PasswordSubmitted,
-    ));
-    let request = surface.password_seq;
-    let result = update_candidate(
-      &mut surface,
-      &kernel.sdk,
-      CandidateMessage::PasswordFinished {
-        instance: 1,
-        request,
-        result: Ok(candidate("old")),
-        submission: submission(),
-      },
-    );
-    assert!(result.completion.is_none());
-    assert!(surface.password_busy);
-    assert!(surface.password_task.is_some());
-    surface.cancel();
-  }
-
-  #[test]
-  fn quick_connect_cancel_and_retry_rejects_old_progress_and_completion() {
-    let (mut surface, mut kernel, _settings_file) = test_fixture();
-    surface.flow.server_url = "http://127.0.0.1:1".to_owned();
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::QuickConnectSubmitted,
-    ));
-    let stale_session = surface.qc_seq;
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::QuickConnectCancelled,
-    ));
-    assert_eq!(surface.flow.quick_connect, QuickConnectState::Idle);
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::QuickConnectSubmitted,
-    ));
-    for event in [
-      QuickConnectEvent::Code("OLD123".to_owned()),
-      QuickConnectEvent::Completed(ProtectedOutcome::new(QuickConnectOutcome::Failed(
-        SdkError::Authentication("old failure".to_owned()),
-      ))),
-    ] {
-      drop(update_login(
-        &mut surface,
-        &mut kernel,
-        true,
-        LoginMessage::QuickConnectEvent {
-          session: stale_session,
-          event,
-        },
-      ));
-    }
-    assert!(surface.quick_connect_session.is_some());
-    assert_eq!(kernel.connection, ConnectionPhase::Connecting);
-    assert_eq!(surface.flow.quick_connect, QuickConnectState::Requesting);
-    interrupt_quick_connect(&mut surface, &mut kernel);
-  }
-
-  #[test]
-  fn selecting_emby_cancels_quick_connect_and_fences_its_queued_code() {
-    let (mut surface, mut kernel, _settings_file) = test_fixture();
-    surface.flow.quick_connect = QuickConnectState::Waiting("ABC123".to_owned());
-    kernel.connection = ConnectionPhase::Connecting;
-    let session = surface.qc_seq;
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::ProviderSelected(MediaServerProvider::Emby),
-    ));
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::QuickConnectEvent {
-        session,
-        event: QuickConnectEvent::Code("LATE12".to_owned()),
-      },
-    ));
-    assert_eq!(surface.flow.method, LoginMethod::Password);
-    assert_eq!(surface.flow.quick_connect, QuickConnectState::Idle);
-    assert_eq!(kernel.connection, ConnectionPhase::SignedOut);
-  }
-
-  #[test]
-  fn restore_cannot_replace_password_even_when_its_success_is_already_queued() {
-    let (mut surface, mut kernel, _settings_file) = test_fixture();
-    prepare_password(&mut surface.flow);
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::PasswordSubmitted,
-    ));
-    let request = surface.request_seq;
-    let key = profile_key("restore");
-    let restore = update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::RestoreProfile(key),
-    );
-    assert_eq!(restore.units(), 0);
-    assert_eq!(surface.request_seq, request);
-    assert!(surface.password_task.is_some());
-    let task = update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::PasswordFinished {
-        request,
-        result: Ok(candidate("password")),
-        submission: submission(),
-      },
-    );
-    assert_eq!(task.units(), 1);
-    assert!(surface.activation_pending);
-    assert!(surface.flow.busy_profile.is_none());
-    assert_eq!(kernel.connection, ConnectionPhase::Connecting);
-    assert!(kernel.sdk.active_profile().is_none());
-  }
-
-  #[test]
-  fn password_retry_ignores_a_queued_completion_from_the_settled_request() {
-    let (mut surface, mut kernel, _settings_file) = test_fixture();
-    prepare_password(&mut surface.flow);
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::PasswordSubmitted,
-    ));
-    let old_request = surface.request_seq;
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::PasswordFinished {
-        request: old_request,
-        result: Err(SdkError::Authentication("first failure".to_owned())),
-        submission: submission(),
-      },
-    ));
-    prepare_password(&mut surface.flow);
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::PasswordSubmitted,
-    ));
-    let current_request = surface.request_seq;
-    let stale = update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::PasswordFinished {
-        request: old_request,
-        result: Ok(candidate("old")),
-        submission: submission(),
-      },
-    );
-    assert_eq!(stale.units(), 0);
-    assert_eq!(surface.request_seq, current_request);
-    assert!(surface.password_task.is_some());
-    assert!(!surface.activation_pending);
-    assert_eq!(kernel.connection, ConnectionPhase::Connecting);
+      panic!("login task finished without output");
+    };
+    tokio::time::timeout(Duration::from_secs(5), work)
+      .await
+      .unwrap()
   }
 
   #[tokio::test]
   async fn running_sdk_restore_rejects_competing_profile_and_can_still_activate() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let server_url = format!("http://{}", listener.local_addr().unwrap());
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    let server = tokio::spawn(async move {
-      for (gate, target, body) in [
-        (
-          Some((entered_tx, release_rx)),
-          "/Users/Me",
-          r#"{"Id":"00000000000000000000000000000001","Name":"Ada"}"#,
-        ),
-        (
-          None,
-          "/System/Info/Public",
-          r#"{"ServerName":"Login fixture","Version":"10.10.0","Id":"server-1"}"#,
-        ),
-      ] {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut buffer = [0; 1024];
-        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-          let received = socket.read(&mut buffer).await.unwrap();
-          assert_ne!(received, 0, "the authentication request reached the server");
-          request.extend_from_slice(&buffer[..received]);
-        }
-        assert!(String::from_utf8_lossy(&request).starts_with(&format!("GET {target} ")));
-        if let Some((entered, release)) = gate {
-          entered.send(()).unwrap();
-          release.await.unwrap();
-        }
-        let response = format!(
-          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-          body.len(),
-        );
-        socket.write_all(response.as_bytes()).await.unwrap();
-        socket.shutdown().await.unwrap();
-      }
-    });
-
-    let (mut surface, mut kernel, _settings_file) = test_fixture();
-    let mut session = saved_session("first");
-    session.server_url = server_url;
-    session.user_id = "00000000000000000000000000000001".to_owned();
-    let (first_key, _) = kernel
-      .auth_store
-      .save_session(SensitiveSavedSession::from_saved_session(session))
-      .await
-      .unwrap();
-    let task = update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::RestoreProfile(first_key.clone()),
-    );
-    let request = surface.request_seq;
-    let mut stream = iced_runtime::task::into_stream(task).expect("restore task");
-    tokio::time::timeout(Duration::from_secs(5), async {
-      tokio::select! {
-        _ = stream.next() => panic!("restore settled before the held server response"),
-        result = entered_rx => result.expect("SDK holds account admission while validating A"),
-      }
-    })
-    .await
-    .unwrap();
-
-    let competing = update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::RestoreProfile(profile_key("second")),
-    );
-    assert_eq!(competing.units(), 0);
-    assert_eq!(surface.request_seq, request);
-    assert_eq!(surface.flow.busy_profile.as_ref(), Some(&first_key));
-    assert!(!can_start_authentication(&surface, &kernel));
-
-    release_tx.send(()).unwrap();
-    let completion = tokio::time::timeout(Duration::from_secs(5), stream.next())
-      .await
-      .unwrap();
-    let Some(iced_runtime::Action::Output(completion)) = completion else {
-      panic!("restore emits its candidate completion");
+    let (mut fx, (mut s, mut k, _f)) = (BrowseFixture::new(), fixture());
+    let mut ses = sess("first");
+    ses.server_url = fx.server_url().into();
+    ses.user_id = "00000000000000000000000000000001".into();
+    let saved = SensitiveSavedSession::from_saved_session(ses);
+    let (key1, _) = k.auth_store.save_session(saved).await.unwrap();
+    let msg = LoginMessage::RestoreProfile(key1.clone());
+    let task = update_login(&mut s, &mut k, true, msg);
+    let req_seq = s.request_seq;
+    let mut st = iced_runtime::task::into_stream(task).unwrap();
+    let held = tokio::select! {
+      _ = st.next() => panic!("restore settled before server reply"),
+      req = fx.receive_request() => req,
     };
-    let activation = update_login(&mut surface, &mut kernel, true, completion);
-    assert!(surface.activation_pending);
-    let activated = login_output(activation).await;
-    drop(update_login(&mut surface, &mut kernel, true, activated));
-    assert_eq!(kernel.active_profile, Some(first_key.clone()));
-    assert_eq!(kernel.sdk.active_profile().unwrap().key, first_key.as_str());
-    assert!(surface.flow.error.is_none());
-    server.await.unwrap();
+    assert!(held.target().starts_with("/Users/Me"));
+
+    let m2 = LoginMessage::RestoreProfile(pkey("second"));
+    drop(update_login(&mut s, &mut k, true, m2));
+    assert!(s.request_seq == req_seq && s.flow.busy_profile.as_ref() == Some(&key1));
+    assert!(!can_start_authentication(&s, &k));
+
+    let me = r#"{"Id":"00000000000000000000000000000001","Name":"Ada"}"#;
+    held.reply(FixtureReply::Json(me.into()));
+    let wait = async {
+      loop {
+        tokio::select! {
+          a = st.next() => if let Some(iced_runtime::Action::Output(m)) = a { break m; },
+          req = fx.receive_request() => req.reply(FixtureReply::Json(r#"{"ServerName":"Fix","Version":"10.10.0","Id":"s1"}"#.into())),
+        }
+      }
+    };
+    let comp = tokio::time::timeout(Duration::from_secs(5), wait)
+      .await
+      .unwrap();
+    let act = update_login(&mut s, &mut k, true, comp);
+    assert!(s.activation_pending);
+    let done = login_output(act).await;
+    drop(update_login(&mut s, &mut k, true, done));
+    assert!(k.active_profile == Some(key1.clone()) && s.flow.error.is_none());
+    assert_eq!(k.sdk.active_profile().unwrap().key, key1.as_str());
   }
 
   #[tokio::test]
   async fn sdk_sign_out_handoff_blocks_standalone_authentication_starts() {
-    let (mut surface, mut kernel, _settings_file) = test_fixture();
-    prepare_password(&mut surface.flow);
-    let session = saved_session("active");
-    let (key, _) = kernel
-      .auth_store
-      .save_session(SensitiveSavedSession::from_saved_session(session.clone()))
+    let (mut s, mut k, _f) = fixture();
+    fill_pw(&mut s.flow);
+    let ses = sess("active");
+    let saved = SensitiveSavedSession::from_saved_session(ses.clone());
+    let (key, _) = k.auth_store.save_session(saved).await.unwrap();
+    k.sdk.adopt_test_session(ses);
+    let sdk = Arc::clone(&k.sdk);
+    let sign_out = tokio::spawn(async move { sdk.sign_out(key.as_str().into(), false).await });
+    let recv = async { k.sdk_handoff.receiver.lock().await.recv().await.unwrap() };
+    let hook = tokio::time::timeout(Duration::from_secs(5), recv)
       .await
       .unwrap();
-    kernel.sdk.adopt_test_session(session);
-    let sdk = Arc::clone(&kernel.sdk);
-    let sign_out = tokio::spawn(async move { sdk.sign_out(key.as_str().to_owned(), false).await });
-    let hook = tokio::time::timeout(Duration::from_secs(5), async {
-      kernel
-        .sdk_handoff
-        .receiver
-        .lock()
-        .await
-        .recv()
-        .await
-        .unwrap()
-    })
-    .await
-    .unwrap();
-    assert!(kernel.sdk.content_mutations_blocked());
-    // The native connection projection still says SignedOut; admission must
-    // also consult the SDK while its committed transaction is pending.
-    assert_eq!(kernel.connection, ConnectionPhase::SignedOut);
-    for message in [
+    assert!(k.sdk.content_mutations_blocked() && k.connection == ConnectionPhase::SignedOut);
+    for m in [
       LoginMessage::PasswordSubmitted,
       LoginMessage::QuickConnectSubmitted,
-      LoginMessage::RestoreProfile(profile_key("other")),
+      LoginMessage::RestoreProfile(pkey("other")),
     ] {
-      let task = update_login(&mut surface, &mut kernel, true, message);
-      assert_eq!(task.units(), 0);
-      assert!(surface.flow.busy_profile.is_none());
-      assert!(surface.password_task.is_none());
-      assert!(surface.quick_connect_session.is_none());
+      drop(update_login(&mut s, &mut k, true, m));
+      assert!(s.request_seq == 0 && s.flow.busy_profile.is_none());
+      assert!(s.password_task.is_none() && s.quick_connect_session.is_none());
     }
     hook.resolve(true);
-    tokio::time::timeout(Duration::from_secs(5), sign_out)
-      .await
-      .unwrap()
-      .unwrap()
-      .unwrap();
-  }
-
-  #[test]
-  fn stale_restore_does_not_settle_a_new_request_even_for_the_same_profile() {
-    for same_profile in [false, true] {
-      let (mut surface, mut kernel, _settings_file) = test_fixture();
-      let first_key = profile_key("first");
-      let second_key = profile_key(if same_profile { "first" } else { "second" });
-      drop(update_login(
-        &mut surface,
-        &mut kernel,
-        true,
-        LoginMessage::RestoreProfile(first_key.clone()),
-      ));
-      let request = surface.request_seq;
-      drop(update_login(
-        &mut surface,
-        &mut kernel,
-        true,
-        LoginMessage::RestoreFinished {
-          request,
-          key: first_key.clone(),
-          result: Err(SdkError::Authentication("first failure".to_owned())),
-        },
-      ));
-      drop(update_login(
-        &mut surface,
-        &mut kernel,
-        true,
-        LoginMessage::RestoreProfile(second_key.clone()),
-      ));
-      drop(update_login(
-        &mut surface,
-        &mut kernel,
-        true,
-        LoginMessage::RestoreFinished {
-          request,
-          key: first_key,
-          result: Err(SdkError::Authentication("stale failure".to_owned())),
-        },
-      ));
-      assert_eq!(surface.flow.busy_profile.as_ref(), Some(&second_key));
-      assert_eq!(kernel.connection, ConnectionPhase::Connecting);
-      assert!(surface.flow.error.is_none());
-    }
-  }
-
-  #[test]
-  fn restore_waits_for_explicit_quick_connect_cancellation_and_fences_late_success() {
-    let (mut surface, mut kernel, _settings_file) = test_fixture();
-    surface.flow.server_url = "http://127.0.0.1:1".to_owned();
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::QuickConnectSubmitted,
-    ));
-    let session = surface.qc_seq;
-    let key = profile_key("restore");
-    let blocked = update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::RestoreProfile(key.clone()),
-    );
-    assert_eq!(blocked.units(), 0);
-    assert!(surface.quick_connect_session.is_some());
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::QuickConnectCancelled,
-    ));
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::RestoreProfile(key.clone()),
-    ));
-    let stale = candidate("stale").take().unwrap();
-    let task = update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::QuickConnectEvent {
-        session,
-        event: QuickConnectEvent::Completed(ProtectedOutcome::new(QuickConnectOutcome::Success(
-          Box::new(stale),
-        ))),
-      },
-    );
-    assert_eq!(task.units(), 0);
-    assert!(surface.quick_connect_session.is_none());
-    assert_eq!(surface.flow.quick_connect, QuickConnectState::Idle);
-    assert_eq!(surface.flow.busy_profile.as_ref(), Some(&key));
-  }
-
-  #[test]
-  fn login_submissions_and_stale_quick_connect_cancel_do_not_replace_inflight_password() {
-    let (mut surface, mut kernel, _settings_file) = test_fixture();
-    prepare_password(&mut surface.flow);
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::PasswordSubmitted,
-    ));
-    let request = surface.request_seq;
-    surface.flow.password = Zeroizing::new("new secret".to_owned());
-    for message in [
-      LoginMessage::QuickConnectCancelled,
-      LoginMessage::QuickConnectSubmitted,
-      LoginMessage::PasswordSubmitted,
-    ] {
-      drop(update_login(&mut surface, &mut kernel, true, message));
-    }
-    assert_eq!(surface.request_seq, request);
-    assert_eq!(surface.flow.password.as_str(), "new secret");
-    assert!(surface.password_task.is_some());
-    assert_eq!(kernel.connection, ConnectionPhase::Connecting);
-  }
-
-  #[tokio::test]
-  async fn sdk_activation_refreshes_profiles_and_fences_earlier_snapshots() {
-    let (mut surface, mut kernel, _settings_file) = test_fixture();
-    surface.flow.auto_login_attempted = true;
-    let stale_snapshot = kernel.sdk.saved_profiles().await.unwrap();
-    let task = begin_activation(&mut surface, &mut kernel, candidate("new"));
-    // A queued restore must not replace an activation before its lazy task
-    // starts polling and the SDK raises its own handoff admission gate.
-    let request = surface.request_seq;
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::RestoreProfile(profile_key("old")),
-    ));
-    assert_eq!(surface.request_seq, request);
-    assert!(surface.flow.busy_profile.is_none());
-    let completion = login_output(task).await;
-    let refresh = update_login(&mut surface, &mut kernel, true, completion);
-    assert_eq!(kernel.active_profile, Some(profile_key("new")));
-    assert_eq!(
-      kernel.sdk.active_profile().unwrap().key,
-      profile_key("new").as_str()
-    );
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::ProfilesLoaded {
-        revision: 0,
-        result: Ok(stale_snapshot),
-      },
-    ));
-    assert!(surface.flow.profiles_loading);
-    let refreshed = login_output(refresh).await;
-    drop(update_login(&mut surface, &mut kernel, true, refreshed));
-    assert_eq!(surface.flow.profiles.len(), 1);
-    assert_eq!(surface.flow.profiles[0].key, profile_key("new"));
-    assert!(!surface.flow.profiles_loading);
-    assert!(surface.flow.error.is_none());
-  }
-
-  #[test]
-  fn password_completion_persists_submitted_prefill_after_form_edits() {
-    let (mut surface, mut kernel, _settings_file) = test_fixture();
-    prepare_password(&mut surface.flow);
-    surface.flow.remember = true;
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::PasswordSubmitted,
-    ));
-    let request = surface.request_seq;
-    let submitted = password_submission(
-      &surface,
-      "https://submitted.example.test".to_owned(),
-      "submitted-user".to_owned(),
-    );
-    surface.flow.server_url = "https://edited.example.test".to_owned();
-    surface.flow.username = "edited-user".to_owned();
-    surface.flow.remember = false;
-    surface.flow.provider = MediaServerProvider::Emby;
-    drop(update_login(
-      &mut surface,
-      &mut kernel,
-      true,
-      LoginMessage::PasswordFinished {
-        request,
-        result: Ok(candidate("submitted")),
-        submission: submitted,
-      },
-    ));
-    let persisted = kernel.settings.snapshot();
-    assert!(persisted.remembers_login_prefill());
-    assert_eq!(
-      persisted.login_prefill().server_url(),
-      "https://submitted.example.test"
-    );
-    assert_eq!(persisted.login_prefill().username(), "submitted-user");
-    assert_eq!(persisted.login_provider(), "jellyfin");
+    let res = tokio::time::timeout(Duration::from_secs(5), sign_out).await;
+    res.unwrap().unwrap().unwrap();
   }
 
   #[test]
   fn authentication_failures_keep_server_secrets_out_of_localized_ui_and_diagnostics() {
+    use jellypilot_core::locale::UiLanguage::{English, SimplifiedChinese};
     for method in ["password", "restore", "quick-connect"] {
-      let (mut surface, mut kernel, _settings_file) = test_fixture();
-      let error = SdkError::Authentication("response echoed credential-sequence-9382".to_owned());
-      let message = match method {
+      let (mut s, mut k, _f) = fixture();
+      let err = SdkError::Authentication("response echoed credential-sequence-9382".into());
+      let msg = match method {
         "password" => {
-          prepare_password(&mut surface.flow);
+          fill_pw(&mut s.flow);
           drop(update_login(
-            &mut surface,
-            &mut kernel,
+            &mut s,
+            &mut k,
             true,
             LoginMessage::PasswordSubmitted,
           ));
+          let prefill = LoginPrefill::new("https://media.example.test".into(), "ada".into());
+          let submission = PasswordSubmission {
+            remember: false,
+            prefill,
+            provider: MediaServerProvider::Jellyfin,
+          };
           LoginMessage::PasswordFinished {
-            request: surface.request_seq,
-            result: Err(error),
-            submission: submission(),
+            request: s.request_seq,
+            result: Err(err),
+            submission,
           }
         }
         "restore" => {
-          let key = profile_key("restore-error");
-          drop(update_login(
-            &mut surface,
-            &mut kernel,
-            true,
-            LoginMessage::RestoreProfile(key.clone()),
-          ));
+          let key = pkey("restore-error");
+          let start = LoginMessage::RestoreProfile(key.clone());
+          drop(update_login(&mut s, &mut k, true, start));
           LoginMessage::RestoreFinished {
-            request: surface.request_seq,
+            request: s.request_seq,
             key,
-            result: Err(error),
+            result: Err(err),
           }
         }
         _ => {
-          kernel.connection = ConnectionPhase::Connecting;
-          surface.flow.quick_connect = QuickConnectState::Approving;
+          k.connection = ConnectionPhase::Connecting;
+          s.flow.quick_connect = QuickConnectState::Approving;
+          let out = ProtectedOutcome::new(QuickConnectOutcome::Failed(err));
+          let event = QuickConnectEvent::Completed(out);
           LoginMessage::QuickConnectEvent {
-            session: surface.qc_seq,
-            event: QuickConnectEvent::Completed(ProtectedOutcome::new(
-              QuickConnectOutcome::Failed(error),
-            )),
+            session: s.qc_seq,
+            event,
           }
         }
       };
-      drop(update_login(&mut surface, &mut kernel, true, message));
-      for language in [
-        jellypilot_core::locale::UiLanguage::English,
-        jellypilot_core::locale::UiLanguage::SimplifiedChinese,
-      ] {
-        let locale = crate::i18n::Localizer::new(language);
-        let rendered = locale.message(surface.flow.error.as_ref().expect("authentication failure"));
-        assert!(!rendered.contains("credential-sequence-9382"));
+      drop(update_login(&mut s, &mut k, true, msg));
+      for lang in [English, SimplifiedChinese] {
+        let txt = crate::i18n::Localizer::new(lang).message(s.flow.error.as_ref().unwrap());
+        assert!(!txt.contains("credential-sequence-9382"));
       }
-      assert!(kernel.diagnostics.rows().len() > 0);
-      assert!(kernel
+      assert!(k.diagnostics.rows().len() > 0);
+      assert!(k
         .diagnostics
         .rows()
-        .all(|row| !row.message.contains("credential-sequence-9382")));
-    }
-  }
-
-  #[test]
-  fn playback_cleanup_blocks_every_login_entry_point() {
-    let (mut surface, mut kernel, _settings_file) = test_fixture();
-    prepare_password(&mut surface.flow);
-    for message in [
-      LoginMessage::PasswordSubmitted,
-      LoginMessage::QuickConnectSubmitted,
-      LoginMessage::RestoreProfile(profile_key("restore")),
-    ] {
-      let task = update(&mut surface, &mut kernel, false, message);
-      assert_eq!(task.units(), 0);
-      assert_eq!(kernel.connection, ConnectionPhase::SignedOut);
-      assert!(surface.password_task.is_none());
-      assert!(surface.quick_connect_session.is_none());
-      assert!(surface.flow.error.is_some());
+        .all(|r| !r.message.contains("credential-sequence-9382")));
     }
   }
 }

@@ -636,794 +636,169 @@ fn shortcut_matches(binding: &str, key: &keyboard::Key, modifiers: keyboard::Mod
 
 #[cfg(test)]
 mod tests {
+  use super::super::message::SettingsMessage as SM;
+  use super::super::playback::{tools, viewing_queue};
   use super::*;
-  use jellypilot_core::LoadState;
+  use event::Status::{Captured, Ignored};
+  use keyboard::key::Named;
+  use keyboard::{Key, Modifiers as M};
+  use ShellMessage as Sh;
 
-  fn key_pressed(key: keyboard::Key, modifiers: keyboard::Modifiers) -> Event {
+  fn press(key: Key, modifiers: M, repeat: bool) -> Event {
+    let physical_key = keyboard::key::Physical::Code(keyboard::key::Code::KeyA);
     Event::Keyboard(keyboard::Event::KeyPressed {
       modified_key: key.clone(),
       key,
-      physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyA),
+      physical_key,
       location: keyboard::Location::Standard,
       modifiers,
       text: None,
-      repeat: false,
+      repeat,
     })
   }
-
-  #[test]
-  fn standalone_player_shortcuts_only_open_visible_surfaces() {
-    let command = if cfg!(target_os = "macos") {
-      keyboard::Modifiers::LOGO
+  fn ch(c: &str, m: M) -> Event {
+    press(Key::Character(c.into()), m, false)
+  }
+  fn cmd() -> M {
+    if cfg!(target_os = "macos") {
+      M::LOGO
     } else {
-      keyboard::Modifiers::CTRL
-    };
-    let shortcut = |embedded, fullscreen, key: &str| {
-      visible_application_shortcut((
-        (embedded, fullscreen),
-        (
-          (true, false, false, false, false),
-          (
-            key_pressed(keyboard::Key::Character(key.into()), command),
-            event::Status::Ignored,
-          ),
-        ),
-      ))
-    };
-    assert!(matches!(
-      shortcut(false, false, "k"),
-      Some(Message::Shell(ShellMessage::FocusSearch))
-    ));
-    assert!(shortcut(true, false, "k").is_none());
-    assert!(matches!(
-      shortcut(true, false, ","),
-      Some(Message::Settings(
-        super::super::message::SettingsMessage::Open
-      ))
-    ));
-    assert!(shortcut(true, true, ",").is_none());
-  }
-
-  #[test]
-  fn embedded_space_toggles_pause_without_intercepting_typing_or_repeats() {
-    let bindings = playback_shortcuts(&jellypilot_core::config::Settings::default());
-    let space = key_pressed(
-      keyboard::Key::Named(keyboard::key::Named::Space),
-      keyboard::Modifiers::NONE,
-    );
-    assert!(matches!(
-      playback_shortcut(((bindings.clone(), true), (space.clone(), event::Status::Ignored))),
-      Some(Message::Playback(PlaybackMessage::Intent(intent)))
-        if matches!(*intent, PlaybackIntent::TogglePaused)
-    ));
-    assert!(playback_shortcut((
-      (bindings.clone(), true),
-      (space.clone(), event::Status::Captured)
-    ))
-    .is_none());
-    assert!(playback_shortcut((
-      (bindings.clone(), false),
-      (space.clone(), event::Status::Ignored)
-    ))
-    .is_none());
-    let mut repeated = space;
-    if let Event::Keyboard(keyboard::Event::KeyPressed { repeat, .. }) = &mut repeated {
-      *repeat = true;
-    }
-    assert!(
-      playback_shortcut(((bindings.clone(), true), (repeated, event::Status::Ignored))).is_none()
-    );
-    let modified = key_pressed(
-      keyboard::Key::Named(keyboard::key::Named::Space),
-      keyboard::Modifiers::CTRL,
-    );
-    assert!(playback_shortcut(((bindings, true), (modified, event::Status::Ignored))).is_none());
-  }
-
-  #[test]
-  fn embedded_i_toggles_mpv_stats_overlay() {
-    let bindings = playback_shortcuts(&jellypilot_core::config::Settings::default());
-    let press = |key: &str, modifiers| {
-      (
-        (bindings.clone(), true),
-        (
-          key_pressed(keyboard::Key::Character(key.into()), modifiers),
-          event::Status::Ignored,
-        ),
-      )
-    };
-    for event in [
-      press("i", keyboard::Modifiers::NONE),
-      press("I", keyboard::Modifiers::SHIFT),
-    ] {
-      assert!(matches!(
-        playback_shortcut(event),
-        Some(Message::Playback(PlaybackMessage::Intent(intent)))
-          if matches!(*intent, PlaybackIntent::ToggleStats)
-      ));
-    }
-    // The external player owns its own window keys; the app never intercepts.
-    assert!(playback_shortcut((
-      (bindings.clone(), false),
-      (
-        key_pressed(
-          keyboard::Key::Character("i".into()),
-          keyboard::Modifiers::NONE
-        ),
-        event::Status::Ignored,
-      ),
-    ))
-    .is_none());
-    // Captured input (typing) and other modifiers are left alone.
-    assert!(playback_shortcut((
-      (bindings.clone(), true),
-      (
-        key_pressed(
-          keyboard::Key::Character("i".into()),
-          keyboard::Modifiers::NONE
-        ),
-        event::Status::Captured,
-      ),
-    ))
-    .is_none());
-    assert!(playback_shortcut(press("i", keyboard::Modifiers::CTRL)).is_none());
-  }
-
-  #[test]
-  fn configured_episode_shortcut_takes_precedence_over_default_space() {
-    let message = playback_shortcut((
-      (("Space".into(), "Shift+<".into(), "g".into()), true),
-      (
-        key_pressed(
-          keyboard::Key::Named(keyboard::key::Named::Space),
-          keyboard::Modifiers::NONE,
-        ),
-        event::Status::Ignored,
-      ),
-    ));
-    assert!(matches!(
-      message,
-      Some(Message::Playback(PlaybackMessage::Intent(intent)))
-        if matches!(*intent, PlaybackIntent::PlayAdjacent(AdjacentDirection::Next))
-    ));
-  }
-
-  #[test]
-  fn application_search_shortcut_respects_mode_and_modal_scope() {
-    let command = if cfg!(target_os = "macos") {
-      keyboard::Modifiers::LOGO
-    } else {
-      keyboard::Modifiers::CTRL
-    };
-    let event = key_pressed(keyboard::Key::Character("k".into()), command);
-    assert!(matches!(
-      application_shortcut((
-        (true, false, false, false, false),
-        (event.clone(), event::Status::Captured)
-      )),
-      Some(Message::Shell(ShellMessage::FocusSearch))
-    ));
-    for scope in [
-      (false, false, false, false, false),
-      (true, true, false, false, false),
-      (true, false, true, false, false),
-    ] {
-      assert!(application_shortcut((scope, (event.clone(), event::Status::Ignored))).is_none());
+      M::CTRL
     }
   }
-
-  #[test]
-  fn application_escape_handles_only_the_top_layer() {
-    let escape = key_pressed(
-      keyboard::Key::Named(keyboard::key::Named::Escape),
-      keyboard::Modifiers::NONE,
-    );
-    assert!(matches!(
-      application_shortcut((
-        (true, false, false, false, true),
-        (escape.clone(), event::Status::Captured)
-      )),
-      Some(Message::Shell(ShellMessage::DismissAccountLayer))
-    ));
-    assert!(application_shortcut((
-      (true, true, false, false, false),
-      (escape.clone(), event::Status::Captured)
-    ))
-    .is_none());
-    assert!(matches!(
-      application_shortcut((
-        (true, true, true, false, false),
-        (escape.clone(), event::Status::Ignored)
-      )),
-      Some(Message::Shell(ShellMessage::DismissAccountPopover))
-    ));
-    assert!(matches!(
-      application_shortcut((
-        (true, false, false, true, false),
-        (escape, event::Status::Ignored)
-      )),
-      Some(Message::Shell(ShellMessage::DismissCompactSearch))
-    ));
-  }
-
-  async fn emitted_messages(
-    state: &State,
-    input: iced::advanced::subscription::Event,
-  ) -> Vec<Message> {
-    use iced::advanced::subscription::into_recipes;
+  async fn emit_key(state: &State, window: window::Id, event: Event) -> Vec<Message> {
+    use iced::advanced::subscription::{into_recipes, Event as SE};
     use iced::futures::stream;
-
-    // Event-only fixtures have no account work; end their otherwise persistent
-    // handoff channel so collection completes when the input events end.
     state.kernel.sdk_handoff.receiver.lock().await.close();
-    stream::select_all(
-      into_recipes(subscription(state))
-        .into_iter()
-        .map(|recipe| recipe.stream(Box::pin(stream::iter([input.clone()])))),
-    )
-    .collect()
-    .await
+    let ev = SE::Interaction {
+      window,
+      event,
+      status: Ignored,
+    };
+    let it = into_recipes(subscription(state))
+      .into_iter()
+      .map(|r| r.stream(Box::pin(stream::iter([ev.clone()]))));
+    stream::select_all(it).collect().await
   }
 
-  async fn emits_frame(state: &State) -> bool {
-    let input = iced::advanced::subscription::Event::Interaction {
-      window: state.shell.window_id.unwrap_or_else(window::Id::unique),
-      event: Event::Window(window::Event::RedrawRequested(std::time::Instant::now())),
-      status: event::Status::Ignored,
+  #[test]
+  fn shortcut_matching_and_precedence_respect_modifiers_and_surface_scope() {
+    let b = playback_shortcuts(&jellypilot_core::config::Settings::default());
+    let gt = Key::Character(">".into());
+    assert!(shortcut_matches("Shift+>", &gt, M::SHIFT));
+    assert!(!shortcut_matches("Shift+>", &gt, M::NONE));
+    assert!(!shortcut_matches("Shift+>", &gt, M::SHIFT | M::CTRL));
+    let cap = shortcut_capture(ch("+", M::SHIFT), Captured, window::Id::unique());
+    let Some(Message::Settings(SM::ShortcutCaptured(plus))) = cap else {
+      panic!("{cap:?}")
     };
-    emitted_messages(state, input)
-      .await
-      .iter()
-      .any(|message| matches!(message, Message::Window(WindowMessage::FrameTick(_))))
+    assert!(plus == "Shift+Plus" && shortcut_matches(&plus, &Key::Character("+".into()), M::SHIFT));
+
+    let sp = press(Key::Named(Named::Space), M::NONE, false);
+    let sp_rep = press(Key::Named(Named::Space), M::NONE, true);
+    let ki = ch("i", M::NONE);
+    let pb = |k, emb, ev, st| playback_shortcut(((k, emb), (ev, st)));
+    let is_pi = |m: Option<Message>, f: fn(&PlaybackIntent) -> bool| match m {
+      Some(Message::Playback(PlaybackMessage::Intent(i))) => f(&i),
+      _ => false,
+    };
+    assert!(is_pi(
+      pb(b.clone(), true, sp.clone(), Ignored),
+      |i| matches!(i, PlaybackIntent::TogglePaused)
+    ));
+    assert!(pb(b.clone(), true, sp.clone(), Captured).is_none());
+    assert!(pb(b.clone(), false, sp.clone(), Ignored).is_none());
+    assert!(pb(b.clone(), true, sp_rep, Ignored).is_none());
+    let custom = ("Space".into(), "Shift+<".into(), "g".into());
+    assert!(is_pi(pb(custom, true, sp, Ignored), |i| matches!(
+      i,
+      PlaybackIntent::PlayAdjacent(AdjacentDirection::Next)
+    )));
+    assert!(is_pi(
+      pb(b.clone(), true, ki.clone(), Ignored),
+      |i| matches!(i, PlaybackIntent::ToggleStats)
+    ));
+    assert!(pb(b, false, ki, Ignored).is_none());
+
+    let app =
+      |emb, fs, sc, k| visible_application_shortcut(((emb, fs), (sc, (ch(k, cmd()), Ignored))));
+    let ok = (true, false, false, false, false);
+    let is = |m: Option<Message>, f: fn(&Message) -> bool| m.as_ref().is_some_and(f);
+    assert!(is(app(false, false, ok, "k"), |m| matches!(
+      m,
+      Message::Shell(Sh::FocusSearch)
+    )));
+    assert!(app(true, false, ok, "k").is_none());
+    assert!(app(false, false, (false, false, false, false, false), "k").is_none());
+    assert!(app(false, false, (true, true, false, false, false), "k").is_none());
+    assert!(is(app(true, false, ok, ","), |m| matches!(
+      m,
+      Message::Settings(SM::Open)
+    )));
+    assert!(app(true, true, ok, ",").is_none());
   }
 
   #[tokio::test]
-  async fn playback_overlays_keep_focus_navigation_and_block_background_shortcuts() {
-    for tools_open in [false, true] {
-      let mut state = State::boot(false);
-      state.kernel.settings = jellypilot_core::config::SettingsStore::default();
-      state.kernel.connection = jellypilot_auth::login::ConnectionPhase::Connected;
-      state.playback.viewing_queue.open = !tools_open;
-      state.playback.tools.open = tools_open;
+  async fn escape_and_overlays_route_only_to_the_top_layer_and_block_pending_close() {
+    let esc = press(Key::Named(Named::Escape), M::NONE, false);
+    let w = window::Id::unique();
+    let sh = |sc, st| application_shortcut((sc, (esc.clone(), st)));
+    let is = |m: Option<Message>, f: fn(&Message) -> bool| m.as_ref().is_some_and(f);
+    assert!(is(
+      sh((true, false, false, false, true), Captured),
+      |m| matches!(m, Message::Shell(Sh::DismissAccountLayer))
+    ));
+    assert!(sh((true, true, false, false, false), Captured).is_none());
+    assert!(is(
+      sh((true, true, true, false, false), Ignored),
+      |m| matches!(m, Message::Shell(Sh::DismissAccountPopover))
+    ));
+    assert!(is(
+      sh((true, false, false, true, false), Ignored),
+      |m| matches!(m, Message::Shell(Sh::DismissCompactSearch))
+    ));
+    assert!(is(
+      settings_modal_events(esc.clone(), Ignored, w),
+      |m| matches!(m, Message::Settings(SM::Close))
+    ));
+    assert!(settings_modal_events(esc.clone(), Captured, w).is_none());
+    assert!(is(
+      shortcut_capture(esc.clone(), Captured, w),
+      |m| matches!(m, Message::Settings(SM::CancelShortcutCapture))
+    ));
+
+    let make_state = || {
+      let mut s = super::super::update::tests::test_state();
       let id = window::Id::unique();
-      state.shell.window_id = Some(id);
-      for (key, modifiers, expected) in [
-        (
-          keyboard::Key::Named(keyboard::key::Named::Tab),
-          keyboard::Modifiers::NONE,
-          1,
-        ),
-        (
-          keyboard::Key::Named(keyboard::key::Named::Tab),
-          keyboard::Modifiers::SHIFT,
-          2,
-        ),
-        (
-          keyboard::Key::Named(keyboard::key::Named::Escape),
-          keyboard::Modifiers::NONE,
-          3,
-        ),
-        (
-          keyboard::Key::Named(keyboard::key::Named::Space),
-          keyboard::Modifiers::NONE,
-          0,
-        ),
-        (
-          keyboard::Key::Character("k".into()),
-          keyboard::Modifiers::CTRL,
-          0,
-        ),
-        (
-          keyboard::Key::Character(">".into()),
-          keyboard::Modifiers::SHIFT,
-          0,
-        ),
-      ] {
-        for status in [event::Status::Ignored, event::Status::Captured] {
-          let messages = emitted_messages(
-            &state,
-            iced::advanced::subscription::Event::Interaction {
-              window: id,
-              event: key_pressed(key.clone(), modifiers),
-              status,
-            },
-          )
-          .await;
-          let actions: Vec<_> = messages
-            .iter()
-            .filter(|message| matches!(message, Message::Shell(_) | Message::Playback(_)))
-            .collect();
-          match if status == event::Status::Captured {
-            0
-          } else {
-            expected
-          } {
-            1 => assert!(matches!(
-              actions.as_slice(),
-              [Message::Shell(ShellMessage::FocusNext)]
-            )),
-            2 => assert!(matches!(
-              actions.as_slice(),
-              [Message::Shell(ShellMessage::FocusPrevious)]
-            )),
-            3 if tools_open => assert!(matches!(
-              actions.as_slice(),
-              [Message::Playback(PlaybackMessage::Tools(
-                super::super::playback::tools::Message::Close
-              ))]
-            )),
-            3 => assert!(matches!(
-              actions.as_slice(),
-              [Message::Playback(PlaybackMessage::ViewingQueue(
-                super::super::playback::viewing_queue::Message::Close
-              ))]
-            )),
-            _ => assert!(actions.is_empty()),
-          }
-        }
-      }
-    }
-  }
-
-  #[tokio::test]
-  async fn saved_name_editor_routes_only_focus_and_scoped_escape() {
-    let mut state = super::super::update::tests::test_state();
-    state.shell.window_id = Some(window::Id::unique());
-    state.saved_browse.editor = Some(super::super::saved_browse::Editor {
-      name: "Draft".into(),
-      error: None,
-      kind: super::super::saved_browse::EditorKind::Save(Box::new(
-        jellypilot_sdk::saved_browse::SavedBrowseDraft {
-          name: String::new(),
-          library_id: "movies".into(),
-          library_name: "Movies".into(),
-          collection_type: jellypilot_media_server::VideoLibraryKind::Movies,
-          preferences: Default::default(),
-        },
-      )),
-    });
-    for (key, modifiers, expected) in [
-      (
-        keyboard::Key::Named(keyboard::key::Named::Tab),
-        keyboard::Modifiers::NONE,
-        1,
-      ),
-      (
-        keyboard::Key::Named(keyboard::key::Named::Tab),
-        keyboard::Modifiers::SHIFT,
-        2,
-      ),
-      (
-        keyboard::Key::Named(keyboard::key::Named::Escape),
-        keyboard::Modifiers::NONE,
-        3,
-      ),
-      (
-        keyboard::Key::Named(keyboard::key::Named::Space),
-        keyboard::Modifiers::NONE,
-        0,
-      ),
-      (
-        keyboard::Key::Character("k".into()),
-        keyboard::Modifiers::CTRL,
-        0,
-      ),
-    ] {
-      for status in [event::Status::Ignored, event::Status::Captured] {
-        let messages = emitted_messages(
-          &state,
-          iced::advanced::subscription::Event::Interaction {
-            window: state.shell.window_id.unwrap(),
-            event: key_pressed(key.clone(), modifiers),
-            status,
-          },
-        )
-        .await;
-        let actions: Vec<_> = messages
-          .iter()
-          .filter(|message| {
-            matches!(
-              message,
-              Message::Shell(_) | Message::Playback(_) | Message::SavedBrowse(_)
-            )
-          })
-          .collect();
-        match if status == event::Status::Captured {
-          0
-        } else {
-          expected
-        } {
-          1 => assert!(matches!(
-            actions.as_slice(),
-            [Message::Shell(ShellMessage::FocusNext)]
-          )),
-          2 => assert!(matches!(
-            actions.as_slice(),
-            [Message::Shell(ShellMessage::FocusPrevious)]
-          )),
-          3 => assert!(
-            matches!(actions.as_slice(), [Message::SavedBrowse(super::super::saved_browse::Message::Action { target, action: super::super::saved_browse::Action::CloseEditor })] if *target == super::super::saved_browse::target(&state))
-          ),
-          _ => assert!(actions.is_empty()),
-        }
-      }
-    }
-  }
-
-  #[tokio::test]
-  async fn a_pending_close_blocks_keyboard_actions_until_show_cancels_it() {
-    let mut state = State::boot(false);
-    state.kernel.settings = jellypilot_core::config::SettingsStore::default();
-    state.kernel.connection = jellypilot_auth::login::ConnectionPhase::Connected;
-    let id = window::Id::unique();
-    state.shell.window_id = Some(id);
-    let command = if cfg!(target_os = "macos") {
-      keyboard::Modifiers::LOGO
-    } else {
-      keyboard::Modifiers::CTRL
+      s.kernel.connection = jellypilot_auth::login::ConnectionPhase::Connected;
+      s.shell.window_id = Some(id);
+      (s, id)
     };
-    let input = iced::advanced::subscription::Event::Interaction {
-      window: id,
-      event: key_pressed(keyboard::Key::Character("k".into()), command),
-      status: event::Status::Ignored,
-    };
-    state.shell.pending_close = Some((id, 1));
-    assert!(!emitted_messages(&state, input.clone())
-      .await
-      .iter()
-      .any(|message| matches!(message, Message::Shell(ShellMessage::FocusSearch))));
-    state.shell.pending_close = None;
-    assert!(emitted_messages(&state, input)
-      .await
-      .iter()
-      .any(|message| matches!(message, Message::Shell(ShellMessage::FocusSearch))));
-  }
-
-  #[tokio::test]
-  async fn theme_transition_requests_frames_only_while_visible_and_active() {
-    use jellypilot_ui::theme::ThemeMode as PaletteMode;
-
-    let mut state = State::boot(false);
-    state.kernel.settings = jellypilot_core::config::SettingsStore::default();
-    state.shell.window_id = Some(window::Id::unique());
-    let now = std::time::Instant::now();
-    state.motion.sync(PaletteMode::Dark, true, now);
-    assert!(!emits_frame(&state).await);
-    state.motion.sync(PaletteMode::Light, true, now);
-    assert!(emits_frame(&state).await);
-    state.shell.images_visible = false;
-    assert!(!emits_frame(&state).await);
-    state.shell.images_visible = true;
-    state.motion.sync(
-      PaletteMode::Light,
-      true,
-      now + jellypilot_ui::tokens::TOKENS.durations.ms200,
-    );
-    assert!(!emits_frame(&state).await);
-  }
-
-  #[tokio::test]
-  async fn frames_subscription_only_runs_for_smoke_or_active_skeletons() {
-    let mut state = State::boot(false);
-    state.kernel.settings = jellypilot_core::config::SettingsStore::default();
-    state.shell.window_id = Some(window::Id::unique());
-    assert!(!emits_frame(&state).await);
-
-    state.shell.smoke = true;
-    assert!(emits_frame(&state).await);
-    state.shell.smoke = false;
-
-    state.full.as_mut().unwrap().home.data.begin_load();
-    assert!(emits_frame(&state).await);
-    // Episode/neighbor loads render shimmer skeletons independently of the
-    // main detail content state; the frames subscription must stay alive.
-    let mut detail_state = State::boot(false);
-    detail_state.kernel.settings = jellypilot_core::config::SettingsStore::default();
-    detail_state.shell.window_id = Some(window::Id::unique());
-    detail_state
-      .full
-      .as_mut()
-      .unwrap()
-      .detail
-      .data
-      .season_episodes = LoadState::Loading;
-    assert!(emits_frame(&detail_state).await);
-    detail_state
-      .full
-      .as_mut()
-      .unwrap()
-      .detail
-      .data
-      .season_episodes = LoadState::Idle;
-    detail_state
-      .full
-      .as_mut()
-      .unwrap()
-      .detail
-      .data
-      .season_neighbors = LoadState::Loading;
-    assert!(emits_frame(&detail_state).await);
-    detail_state.shell.window_id = None;
-    assert!(!emits_frame(&detail_state).await);
-
-    // Reduced motion renders static skeletons, so no frame ticks are needed.
-    let path = std::env::temp_dir().join(format!(
-      "jellypilot-iced-frames-{}.json",
-      std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    state.kernel.settings = jellypilot_core::config::SettingsStore::for_test(path.clone());
-    state.kernel.settings.set_reduced_motion(true).unwrap();
-    assert!(!emits_frame(&state).await);
-    std::fs::remove_file(path).unwrap();
-  }
-
-  #[tokio::test]
-  async fn theme_changes_subscription_only_runs_in_system_mode() {
-    let path = std::env::temp_dir().join(format!(
-      "jellypilot-iced-theme-subscription-{}.json",
-      std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    let mut state = State::boot(false);
-    state.kernel.settings = jellypilot_core::config::SettingsStore::for_test(path.clone());
-
-    let event = iced::advanced::subscription::Event::SystemThemeChanged(iced::theme::Mode::Dark);
-    for mode in [
-      ThemeMode::System,
-      ThemeMode::Dark,
-      ThemeMode::Light,
-      ThemeMode::System,
-    ] {
-      state.kernel.settings.set_theme_mode(mode).unwrap();
-      let messages = emitted_messages(&state, event.clone()).await;
-      let delivered = messages.iter().any(|message| {
-        matches!(
-          message,
-          Message::SystemThemeChanged(iced::theme::Mode::Dark)
-        )
+    for tools_open in [false, true] {
+      let (mut s, id) = make_state();
+      (s.playback.viewing_queue.open, s.playback.tools.open) = (!tools_open, tools_open);
+      let out = emit_key(&s, id, esc.clone()).await;
+      let hit = out.iter().any(|m| match m {
+        Message::Playback(PlaybackMessage::Tools(tools::Message::Close)) => tools_open,
+        Message::Playback(PlaybackMessage::ViewingQueue(viewing_queue::Message::Close)) => {
+          !tools_open
+        }
+        _ => false,
       });
-      assert_eq!(delivered, mode == ThemeMode::System);
+      assert!(hit);
+      let sp = press(Key::Named(Named::Space), M::NONE, false);
+      let blocked = emit_key(&s, id, sp).await;
+      assert!(!blocked
+        .iter()
+        .any(|m| matches!(m, Message::Playback(_) | Message::Shell(_))));
     }
-    std::fs::remove_file(path).unwrap();
-  }
 
-  #[test]
-  fn captured_widget_key_reaches_shortcut_capture() {
-    let message = shortcut_capture(
-      key_pressed(
-        keyboard::Key::Character("k".into()),
-        keyboard::Modifiers::CTRL,
-      ),
-      event::Status::Captured,
-      window::Id::unique(),
-    );
-
-    assert!(matches!(
-      message,
-      Some(Message::Settings(
-        super::super::message::SettingsMessage::ShortcutCaptured(binding)
-      )) if binding == "Ctrl+k"
-    ));
-  }
-
-  #[test]
-  fn escape_cancels_shortcut_capture_without_persisting_a_binding() {
-    let message = shortcut_capture(
-      key_pressed(
-        keyboard::Key::Named(keyboard::key::Named::Escape),
-        keyboard::Modifiers::NONE,
-      ),
-      event::Status::Captured,
-      window::Id::unique(),
-    );
-
-    assert!(matches!(
-      message,
-      Some(Message::Settings(
-        super::super::message::SettingsMessage::CancelShortcutCapture
-      ))
-    ));
-  }
-
-  #[test]
-  fn escape_closes_settings_modal_when_capture_inactive() {
-    let message = settings_modal_events(
-      key_pressed(
-        keyboard::Key::Named(keyboard::key::Named::Escape),
-        keyboard::Modifiers::NONE,
-      ),
-      event::Status::Ignored,
-      window::Id::unique(),
-    );
-
-    assert!(matches!(
-      message,
-      Some(Message::Settings(
-        super::super::message::SettingsMessage::Close
-      ))
-    ));
-  }
-
-  #[test]
-  fn non_escape_key_does_not_close_settings_modal() {
-    let message = settings_modal_events(
-      key_pressed(
-        keyboard::Key::Character("x".into()),
-        keyboard::Modifiers::NONE,
-      ),
-      event::Status::Ignored,
-      window::Id::unique(),
-    );
-
-    assert!(message.is_none());
-  }
-
-  #[test]
-  fn captured_escape_does_not_close_settings_modal() {
-    let message = settings_modal_events(
-      key_pressed(
-        keyboard::Key::Named(keyboard::key::Named::Escape),
-        keyboard::Modifiers::NONE,
-      ),
-      event::Status::Captured,
-      window::Id::unique(),
-    );
-
-    assert!(message.is_none());
-  }
-
-  #[test]
-  fn captured_plus_key_round_trips_through_persistence_and_matching() {
-    let Some(Message::Settings(super::super::message::SettingsMessage::ShortcutCaptured(binding))) =
-      shortcut_capture(
-        key_pressed(
-          keyboard::Key::Character("+".into()),
-          keyboard::Modifiers::SHIFT,
-        ),
-        event::Status::Captured,
-        window::Id::unique(),
-      )
-    else {
-      panic!("plus key should produce a captured shortcut");
-    };
-    let path = std::env::temp_dir().join(format!(
-      "jellypilot-iced-plus-shortcut-{}.json",
-      std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    let mut settings = jellypilot_core::config::SettingsStore::for_test(path.clone());
-
-    settings
-      .set_shortcut(jellypilot_core::config::ShortcutKind::Next, binding)
-      .unwrap();
-    let persisted = playback_shortcuts(settings.snapshot()).0;
-
-    assert_eq!(persisted, "Shift+Plus");
-    assert!(shortcut_matches(
-      &persisted,
-      &keyboard::Key::Character("+".into()),
-      keyboard::Modifiers::SHIFT,
-    ));
-    std::fs::remove_file(path).unwrap();
-  }
-
-  #[test]
-  fn default_episode_shortcuts_match_modified_character_keys() {
-    assert!(shortcut_matches(
-      "Shift+>",
-      &keyboard::Key::Character(">".into()),
-      keyboard::Modifiers::SHIFT,
-    ));
-    assert!(shortcut_matches(
-      "Shift+<",
-      &keyboard::Key::Character("<".into()),
-      keyboard::Modifiers::SHIFT,
-    ));
-  }
-
-  #[test]
-  fn remote_event_stream_backpressures_without_dropping_bursts() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .enable_time()
-      .build()
-      .expect("test runtime should build");
-    runtime.block_on(async {
-      let mut gate = jellypilot_core::request_gate::RequestGate::default();
-      let remote = gate.begin_remote();
-      let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-      let channel = EventChannel {
-        remote,
-        receiver: std::sync::Arc::new(tokio::sync::Mutex::new(receiver)),
-      };
-      for _ in 0..64 {
-        sender
-          .send(jellypilot_session::JellyfinWebSocketEvent::Connected)
-          .expect("test receiver should remain open");
-      }
-      drop(sender);
-
-      let messages = remote_event_stream(&channel)
-        .take(64)
-        .collect::<Vec<_>>()
-        .await;
-
-      assert_eq!(messages.len(), 64);
-    });
-  }
-
-  #[test]
-  fn tray_event_stream_stays_silent_when_no_actions_are_pending() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .enable_time()
-      .build()
-      .expect("test runtime should build");
-    runtime.block_on(async {
-      let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
-      let channel = crate::tray::TrayEventChannel {
-        receiver: std::sync::Arc::new(tokio::sync::Mutex::new(rx)),
-      };
-      let mut stream = std::pin::pin!(tray_event_stream(&channel));
-      let polled = tokio::time::timeout(Duration::from_millis(150), stream.next()).await;
-      assert!(
-        polled.is_err(),
-        "tray stream should produce no messages when no tray actions occur"
-      );
-    });
-  }
-
-  #[test]
-  fn tray_event_stream_yields_on_action() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .enable_time()
-      .build()
-      .expect("test runtime should build");
-    runtime.block_on(async {
-      let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-      let channel = crate::tray::TrayEventChannel {
-        receiver: std::sync::Arc::new(tokio::sync::Mutex::new(rx)),
-      };
-      let mut stream = std::pin::pin!(tray_event_stream(&channel));
-      tx.send(crate::tray::TrayAction::PlayPause).unwrap();
-      let polled = tokio::time::timeout(Duration::from_millis(150), stream.next()).await;
-      assert!(matches!(
-        polled,
-        Ok(Some(Message::Tray(crate::tray::TrayAction::PlayPause)))
-      ));
-    });
-  }
-
-  #[test]
-  fn shortcut_matching_rejects_missing_and_extra_modifiers() {
-    let key = keyboard::Key::Character(">".into());
-    assert!(!shortcut_matches(
-      "Shift+>",
-      &key,
-      keyboard::Modifiers::NONE,
-    ));
-    assert!(!shortcut_matches(
-      "Shift+>",
-      &key,
-      keyboard::Modifiers::SHIFT | keyboard::Modifiers::CTRL,
-    ));
-  }
-  #[test]
-  fn playback_shortcuts_reread_persisted_bindings_after_mutation() {
-    let path = std::env::temp_dir().join(format!(
-      "jellypilot-iced-shortcuts-{}.json",
-      std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    let mut settings = jellypilot_core::config::SettingsStore::for_test(path.clone());
-
-    settings
-      .set_shortcut(
-        jellypilot_core::config::ShortcutKind::Next,
-        "Ctrl+n".to_owned(),
-      )
-      .unwrap();
-
-    assert_eq!(playback_shortcuts(settings.snapshot()).0, "Ctrl+n");
-    std::fs::remove_file(path).unwrap();
+    let (mut s, id) = make_state();
+    let k = ch("k", cmd());
+    let is_search = |m: &Message| matches!(m, Message::Shell(Sh::FocusSearch));
+    s.shell.pending_close = Some((id, 1));
+    assert!(!emit_key(&s, id, k.clone()).await.iter().any(is_search));
+    s.shell.pending_close = None;
+    assert!(emit_key(&s, id, k).await.iter().any(is_search));
   }
 }

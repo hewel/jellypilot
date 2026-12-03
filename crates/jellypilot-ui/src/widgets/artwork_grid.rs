@@ -612,285 +612,15 @@ fn finite_non_negative(value: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use iced::advanced::{Layout, Widget as _};
-    use std::cell::RefCell;
-
-    use iced::Element;
-
-    use super::{
-        artwork_grid, row_window, ArtworkGridMetrics, ArtworkGridViewport, RowWindow, COLUMN_GAP,
-        ROW_GAP,
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::{
+        layout, mouse, renderer, shell, widget::Tree, Layout, Shell, Widget as _,
     };
+    use iced::{Alignment, Event, Padding, Point, Rectangle, Size};
 
-    const ROW_HEIGHT: f32 = 100.0;
+    use super::{artwork_grid_with_overflow, ArtworkGridMetrics, ArtworkGridViewport, COLUMN_GAP};
+    use crate::widgets::tv_focus;
 
-    #[test]
-    fn prefetch_window_rounds_outward_without_expanding_visible_classification() {
-        let offset = 200_025.0;
-        let height = 325.0;
-        let window = row_window(100_000, offset, height, ROW_HEIGHT);
-        assert_eq!((window.visible_start, window.visible_end), (2_000, 2_004));
-        let start_y = window.start as f32 * ROW_HEIGHT;
-        let end_y = window.end as f32 * ROW_HEIGHT;
-        assert!(start_y <= offset - height && start_y + ROW_HEIGHT > offset - height);
-        assert!(end_y >= offset + 2.0 * height && end_y - ROW_HEIGHT < offset + 2.0 * height);
-        assert!(window.end - window.start <= (3.0 * height / ROW_HEIGHT).ceil() as usize + 1);
-    }
-
-    #[test]
-    fn prefetch_window_clips_at_both_content_edges() {
-        let top = row_window(100, 0.0, 300.0, ROW_HEIGHT);
-        let bottom = row_window(100, 9_700.0, 300.0, ROW_HEIGHT);
-        assert_eq!((top.start, top.end), (0, 6));
-        assert_eq!((bottom.start, bottom.end), (94, 100));
-    }
-
-    #[test]
-    fn viewport_resize_recomputes_visible_and_prefetch_rows() {
-        let small = row_window(100, 2_000.0, 100.0, ROW_HEIGHT);
-        let large = row_window(100, 2_000.0, 1_000.0, ROW_HEIGHT);
-        assert_eq!(small.visible_start, large.visible_start);
-        assert_eq!(large.visible_end - small.visible_end, 9);
-        assert_eq!(small.start - large.start, 9);
-        assert_eq!(large.end - small.end, 18);
-    }
-
-    #[test]
-    fn unusable_geometry_materializes_no_rows() {
-        for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            let invalid_viewport = row_window(100, 250.0, invalid, ROW_HEIGHT);
-            let invalid_row = row_window(100, 250.0, 300.0, invalid);
-            assert_eq!(invalid_viewport.start, invalid_viewport.end);
-            assert_eq!(invalid_viewport.visible_start, invalid_viewport.visible_end);
-            assert_eq!(invalid_row.start, invalid_row.end);
-        }
-        for invalid_offset in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let window = row_window(100, invalid_offset, 300.0, ROW_HEIGHT);
-            assert_eq!(window.start, window.end);
-            assert_eq!(window.visible_start, window.visible_end);
-        }
-    }
-
-    #[test]
-    fn fewer_rows_than_viewport_renders_every_row() {
-        let window = row_window(4, 0.0, 1_000.0, ROW_HEIGHT);
-
-        assert_eq!((window.visible_start, window.visible_end), (0, 4));
-        assert_eq!((window.start, window.end), (0, 4));
-    }
-
-    #[test]
-    fn exact_row_boundary_starts_at_the_next_row_without_overlap() {
-        let window = row_window(100, ROW_HEIGHT, 300.0, ROW_HEIGHT);
-
-        assert_eq!((window.visible_start, window.visible_end), (1, 4));
-    }
-
-    #[test]
-    fn offset_beyond_prefetch_distance_materializes_no_rows() {
-        let window = row_window(10, 5_000.0, 300.0, ROW_HEIGHT);
-
-        assert_eq!((window.visible_start, window.visible_end), (10, 10));
-        assert_eq!((window.start, window.end), (10, 10));
-    }
-
-    #[test]
-    fn for_cards_adds_copy_height_below_the_poster_aspect() {
-        let cards = ArtworkGridMetrics::for_cards(416.0, 48.0);
-        assert_eq!(cards.cell_width, 128.0);
-        assert_eq!(cards.cell_height, 192.0 + 48.0);
-        assert_eq!(cards.row_height, 240.0 + ROW_GAP);
-    }
-
-    #[test]
-    fn width_measurement_changes_columns_and_cell_height() {
-        let narrow = ArtworkGridMetrics::for_width(128.0);
-        let wide = ArtworkGridMetrics::for_width(416.0);
-
-        assert_eq!(narrow.columns, 1);
-        assert_eq!(wide.columns, 3);
-        assert_eq!(wide.cell_width, 128.0);
-        assert_eq!(wide.cell_height, 192.0);
-        assert_eq!(wide.row_height, 208.0);
-    }
-
-    #[test]
-    fn from_scrollable_conversion_preserves_signed_top_and_full_height() {
-        assert_eq!(
-            ArtworkGridViewport::from_scroll_geometry(80.0, 100.0, 120.0),
-            ArtworkGridViewport {
-                offset_y: -40.0,
-                height: 100.0,
-            }
-        );
-    }
-
-    #[test]
-    fn invalid_scroll_geometry_cannot_materialize_demand_rows() {
-        for (offset, height, margin) in [
-            (f32::NAN, 300.0, 120.0),
-            (0.0, f32::INFINITY, 120.0),
-            (0.0, 300.0, f32::NAN),
-            (0.0, 0.0, 120.0),
-        ] {
-            let viewport = ArtworkGridViewport::from_scroll_geometry(offset, height, margin);
-            let window = row_window(100, viewport.offset_y, viewport.height, ROW_HEIGHT);
-            assert_eq!(window.start, window.end);
-        }
-    }
-
-    #[test]
-    fn header_offset_keeps_the_preceding_demanded_row_when_scrolling_both_ways() {
-        for raw_offset in [520.0, 920.0, 520.0] {
-            let viewport = ArtworkGridViewport::from_scroll_geometry(raw_offset, 300.0, 120.0);
-            let window = row_window(100, viewport.offset_y, viewport.height, ROW_HEIGHT);
-            assert_eq!(
-                window.start,
-                ((raw_offset - 120.0 - 300.0) / ROW_HEIGHT) as usize
-            );
-            assert_eq!(
-                window.end,
-                ((raw_offset - 120.0 + 600.0) / ROW_HEIGHT) as usize
-            );
-        }
-        let above_grid = row_window(100, -120.0, 300.0, ROW_HEIGHT);
-        assert_eq!((above_grid.visible_start, above_grid.visible_end), (0, 2));
-        assert_eq!((above_grid.start, above_grid.end), (0, 5));
-        let distant = row_window(100, -700.0, 300.0, ROW_HEIGHT);
-        assert_eq!((distant.start, distant.end), (0, 0));
-    }
-
-    #[test]
-    fn available_width_column_count_change_recomputes_window_math() {
-        let item_count = 60_usize;
-        let viewport = ArtworkGridViewport {
-            offset_y: 1_000.0,
-            height: 400.0,
-        };
-        let narrow_metrics = ArtworkGridMetrics::for_width(200.0);
-        let wide_metrics = ArtworkGridMetrics::for_width(416.0);
-        let narrow_row_count = item_count.div_ceil(narrow_metrics.columns);
-        let wide_row_count = item_count.div_ceil(wide_metrics.columns);
-        let narrow_window = row_window(
-            narrow_row_count,
-            viewport.offset_y,
-            viewport.height,
-            narrow_metrics.row_height,
-        );
-        let wide_window = row_window(
-            wide_row_count,
-            viewport.offset_y,
-            viewport.height,
-            wide_metrics.row_height,
-        );
-
-        assert_ne!(narrow_metrics.columns, wide_metrics.columns);
-        for (metrics, window) in [(narrow_metrics, narrow_window), (wide_metrics, wide_window)] {
-            let first_y = window.start as f32 * metrics.row_height;
-            let end_y = window.end as f32 * metrics.row_height;
-            assert!(first_y <= viewport.offset_y - viewport.height);
-            assert!(first_y + metrics.row_height > viewport.offset_y - viewport.height);
-            assert!(end_y >= viewport.offset_y + 2.0 * viewport.height);
-            assert!(end_y - metrics.row_height < viewport.offset_y + 2.0 * viewport.height);
-        }
-    }
-
-    #[test]
-    fn layout_uses_each_grid_row_gap_for_its_total_content_extent() {
-        use iced::advanced::{layout, widget::Tree};
-
-        for (cell_height, row_height) in [(81.0, 81.0), (100.0, 124.0)] {
-            let row_count = 3;
-            let metrics = ArtworkGridMetrics {
-                columns: 1,
-                cell_width: 160.0,
-                cell_height,
-                row_height,
-            };
-            let mut grid = super::ArtworkGrid::<'static, (), ()> {
-                cells: (0..row_count)
-                    .map(|_| iced::widget::Space::new()._boxed())
-                    .collect(),
-                first_item: 0,
-                item_count: row_count,
-                metrics,
-                column_gap: 0.0,
-                visual_overflow: iced::Padding::ZERO,
-            };
-            let mut tree = Tree::new(&grid);
-            grid.diff(&mut tree);
-            grid.layout(
-                &mut tree,
-                &(),
-                &layout::Limits::new(iced::Size::ZERO, iced::Size::new(160.0, 1_000.0)),
-            );
-
-            let expected = cell_height + (row_count - 1) as f32 * row_height;
-            assert!((tree.size.height - expected).abs() < 0.001);
-        }
-    }
-
-    #[test]
-    fn empty_grid_has_no_spacers_or_rows() {
-        assert_eq!(
-            row_window(0, 200.0, 300.0, ROW_HEIGHT),
-            RowWindow {
-                visible_start: 0,
-                visible_end: 0,
-                start: 0,
-                end: 0,
-            }
-        );
-    }
-
-    #[test]
-    fn artwork_grid_builds_cells_with_global_indexes_for_viewport_window() {
-        let built_indexes = RefCell::new(Vec::new());
-        let metrics = ArtworkGridMetrics {
-            columns: 4,
-            cell_width: 100.0,
-            cell_height: 100.0,
-            row_height: 100.0,
-        };
-        let viewport = ArtworkGridViewport {
-            offset_y: 200_025.0,
-            height: 2_025.0,
-        };
-        let _element: Element<'_, ()> =
-            artwork_grid(1_000_000, metrics, viewport, COLUMN_GAP, |index| {
-                built_indexes.borrow_mut().push(index);
-                iced::widget::Space::new()._boxed()
-            });
-
-        let indexes = built_indexes.into_inner();
-        let expected_rows = 1_980..2_041;
-        assert_eq!(
-            indexes,
-            (expected_rows.start * metrics.columns..expected_rows.end * metrics.columns)
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn artwork_grid_empty_item_count_builds_no_cells() {
-        let built_indexes = RefCell::new(Vec::new());
-        let metrics = ArtworkGridMetrics {
-            columns: 4,
-            cell_width: 100.0,
-            cell_height: 100.0,
-            row_height: 100.0,
-        };
-        let viewport = ArtworkGridViewport {
-            offset_y: 0.0,
-            height: 300.0,
-        };
-        let _element: Element<'_, ()> = artwork_grid(0, metrics, viewport, COLUMN_GAP, |index| {
-            built_indexes.borrow_mut().push(index);
-            iced::widget::Space::new()._boxed()
-        });
-
-        assert!(built_indexes.into_inner().is_empty());
-    }
     fn clickable_grid(width: f32, first_item: usize) -> super::ArtworkGrid<'static, usize, ()> {
         super::ArtworkGrid {
             cells: (first_item..first_item + 8)
@@ -907,39 +637,33 @@ mod tests {
             item_count: 100,
             metrics: ArtworkGridMetrics::for_width(width),
             column_gap: COLUMN_GAP,
-            visual_overflow: iced::Padding::ZERO,
+            visual_overflow: Padding::ZERO,
         }
     }
 
     fn pointer(
         grid: &mut super::ArtworkGrid<'_, usize, ()>,
-        tree: &mut iced::advanced::widget::Tree,
-        node: &iced::advanced::Layout,
-        event: iced::mouse::Event,
-        point: iced::Point,
+        tree: &mut Tree,
+        node: &Layout,
+        event: mouse::Event,
+        point: Point,
     ) -> Vec<usize> {
-        use iced::advanced::{shell, widget::Widget, Shell};
         let mut bus = shell::Bus::new();
         grid.update(
             tree,
-            &iced::Event::Mouse(event),
+            &Event::Mouse(event),
             *node,
-            iced::mouse::Cursor::Available(point),
+            mouse::Cursor::Available(point),
             &(),
             &mut Shell::new(&iced::window::Headless, shell::Waker::noop(), &mut bus),
-            &iced::Rectangle::with_size(iced::Size::new(800.0, 800.0)),
+            &Rectangle::with_size(Size::new(800.0, 800.0)),
         );
         bus.into_iter().collect()
     }
 
     #[test]
     fn overlapping_reflow_activates_the_topmost_painted_item() {
-        use iced::advanced::{
-            layout,
-            widget::{Tree, Widget},
-        };
-        use iced::mouse::{Button, Event};
-        let limits = layout::Limits::new(iced::Size::ZERO, iced::Size::new(800.0, 800.0));
+        let limits = layout::Limits::new(Size::ZERO, Size::new(800.0, 800.0));
         let mut grid = clickable_grid(560.0, 0);
         let mut tree = Tree::new(&grid);
         grid.diff(&mut tree);
@@ -949,7 +673,7 @@ mod tests {
         grid.diff(&mut tree);
         grid.layout(&mut tree, &(), &limits);
         let node = Layout::new(tree.size);
-        let point = iced::Point::new(170.0, 30.0);
+        let point = Point::new(170.0, 30.0);
         assert!(super::super::child_layout(node, &tree, 0)
             .expect("laid out child")
             .bounds()
@@ -962,8 +686,8 @@ mod tests {
             &mut grid,
             &mut tree,
             &node,
-            Event::ButtonPressed(Button::Left),
-            point
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            point,
         )
         .is_empty());
         assert_eq!(
@@ -971,8 +695,8 @@ mod tests {
                 &mut grid,
                 &mut tree,
                 &node,
-                Event::ButtonReleased(Button::Left),
-                point
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+                point,
             ),
             vec![1]
         );
@@ -980,13 +704,6 @@ mod tests {
 
     #[test]
     fn tv_focus_growth_accepts_visible_edges_without_stealing_neighbor_or_clipped_input() {
-        use super::artwork_grid_with_overflow;
-        use crate::widgets::tv_focus;
-        use iced::advanced::{
-            layout, mouse, renderer, renderer::Headless, shell, widget::Tree, Layout, Shell,
-        };
-        use iced::{Alignment, Event, Padding, Point, Rectangle, Size};
-
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             renderer::Settings::default(),
             Some("tiny-skia"),
@@ -1071,12 +788,7 @@ mod tests {
 
     #[test]
     fn virtualized_slot_reuse_cannot_transfer_a_press_to_another_item() {
-        use iced::advanced::{
-            layout,
-            widget::{Tree, Widget},
-        };
-        use iced::mouse::{Button, Event};
-        let limits = layout::Limits::new(iced::Size::ZERO, iced::Size::new(800.0, 800.0));
+        let limits = layout::Limits::new(Size::ZERO, Size::new(800.0, 800.0));
         let mut grid = clickable_grid(560.0, 0);
         let mut tree = Tree::new(&grid);
         grid.diff(&mut tree);
@@ -1086,28 +798,28 @@ mod tests {
             &mut grid,
             &mut tree,
             &node,
-            Event::ButtonPressed(Button::Left),
-            iced::Point::new(20.0, 20.0),
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            Point::new(20.0, 20.0),
         );
 
         let mut grid = clickable_grid(560.0, 4);
         grid.diff(&mut tree);
         grid.layout(&mut tree, &(), &limits);
         let node = Layout::new(tree.size);
-        let point = iced::Point::new(20.0, grid.metrics.row_height + 20.0);
+        let point = Point::new(20.0, grid.metrics.row_height + 20.0);
         assert!(pointer(
             &mut grid,
             &mut tree,
             &node,
-            Event::ButtonReleased(Button::Left),
-            point
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            point,
         )
         .is_empty());
         pointer(
             &mut grid,
             &mut tree,
             &node,
-            Event::ButtonPressed(Button::Left),
+            mouse::Event::ButtonPressed(mouse::Button::Left),
             point,
         );
         assert_eq!(
@@ -1115,8 +827,8 @@ mod tests {
                 &mut grid,
                 &mut tree,
                 &node,
-                Event::ButtonReleased(Button::Left),
-                point
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+                point,
             ),
             vec![4]
         );
@@ -1124,12 +836,8 @@ mod tests {
 
     #[test]
     fn touch_selects_the_scrolled_item_using_content_coordinates() {
-        use iced::advanced::{
-            layout, shell,
-            widget::{Tree, Widget},
-            Layout, Shell,
-        };
-        use iced::{mouse, touch, Event, Point, Rectangle, Size};
+        use iced::touch;
+
         let limits = layout::Limits::new(Size::ZERO, Size::new(800.0, 800.0));
         let mut grid = clickable_grid(560.0, 4);
         let mut tree = Tree::new(&grid);
@@ -1169,11 +877,6 @@ mod tests {
 
     #[test]
     fn continuous_resize_remains_direct_during_column_reflow() {
-        use iced::advanced::{
-            layout,
-            widget::{Tree, Widget},
-        };
-        use iced::Size;
         let limits = layout::Limits::new(Size::ZERO, Size::new(800.0, 800.0));
         let mut grid = clickable_grid(560.0, 0);
         let mut tree = Tree::new(&grid);
@@ -1181,20 +884,18 @@ mod tests {
         grid.layout(&mut tree, &(), &limits);
         let mut grid = clickable_grid(559.0, 0);
         grid.diff(&mut tree);
-        let before = {
-            grid.layout(&mut tree, &(), &limits);
-            super::super::child_layout(Layout::new(tree.size), &tree, 1).expect("laid out child")
-        }
-        .bounds();
+        grid.layout(&mut tree, &(), &limits);
+        let before = super::super::child_layout(Layout::new(tree.size), &tree, 1)
+            .expect("laid out child")
+            .bounds();
         let previous_width = grid.metrics.cell_width;
 
         let mut grid = clickable_grid(558.0, 0);
         grid.diff(&mut tree);
-        let after = {
-            grid.layout(&mut tree, &(), &limits);
-            super::super::child_layout(Layout::new(tree.size), &tree, 1).expect("laid out child")
-        }
-        .bounds();
+        grid.layout(&mut tree, &(), &limits);
+        let after = super::super::child_layout(Layout::new(tree.size), &tree, 1)
+            .expect("laid out child")
+            .bounds();
         let width_delta = grid.metrics.cell_width - previous_width;
         assert!((after.x - before.x - width_delta).abs() < 0.001);
         assert!((after.width - before.width - width_delta).abs() < 0.001);

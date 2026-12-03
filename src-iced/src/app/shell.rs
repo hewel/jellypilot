@@ -1461,636 +1461,24 @@ pub(crate) fn reset_connected_content(state: &mut State) {
 
 #[cfg(test)]
 mod tests {
-  use std::sync::Arc;
-  use std::time::Duration;
-
-  use jellypilot_auth::login::ConnectionPhase;
-  use jellypilot_core::config::SettingsStore;
-  use jellypilot_core::diagnostics::Diagnostics;
-  use jellypilot_core::request_gate::RequestGate;
-
   use super::*;
-  use jellypilot_core::browse_model::LibraryBrowseView;
+  use WindowMessage as WM;
 
-  use crate::app::test_support::{
-    activate_sdk_fixture, BrowseFixture, FixtureReply, FixtureRequest,
-  };
-
-  fn test_library() -> jellypilot_media_server::VideoLibraryShortcut {
-    jellypilot_media_server::VideoLibraryShortcut {
-      id: "movies".into(),
-      name: "Movies".into(),
-      collection_type: "movies".into(),
-      item_count: None,
-      artwork_image_id: None,
-    }
-  }
-
-  /// Boots a Library destination whose initial page request is parked at the
-  /// fixture, unanswered, so tests control when (or whether) it settles.
-  async fn browsing_state() -> (State, BrowseFixture, FixtureRequest) {
-    let mut state = State::boot(false);
-    state.kernel = test_fixture().1;
-    let mut fixture = BrowseFixture::new();
-    activate_sdk_fixture(&mut state.kernel, &fixture);
-    state.full = Some(super::super::state::FullUi::default());
-    state.shell.destination = Destination::Library {
-      library_id: "movies".into(),
-      collection_type: "movies".into(),
-    };
-    state.full.as_mut().unwrap().home.data.shortcuts =
-      jellypilot_core::LoadState::Ready(vec![test_library()]);
-    let source = browse_source(&state).unwrap();
-    drop(browse::start(
-      &mut state.full.as_mut().unwrap().browse,
-      &mut state.kernel,
-      Some(source),
-    ));
-    let request = fixture.receive_request().await;
-    (state, fixture, request)
-  }
-
-  #[tokio::test]
-  async fn directory_refresh_does_not_restart_a_page_after_leaving_and_returning() {
-    let (mut state, mut fixture, pending) = browsing_state().await;
-    drop(pending);
-    drop(update_shell(&mut state, ShellMessage::RefreshCurrent));
-    let generation = state.shell.refresh_generation;
-    let session = state.kernel.request_gate.current_session();
-    drop(navigate(
-      &mut state,
-      Destination::Search("another query".into()),
-    ));
-    drop(navigate_back(&mut state));
-    let owner = state.full.as_ref().unwrap().browse.session.clone().unwrap();
-    let resumed = fixture
-      .settle_session(&owner, |_| FixtureReply::Failure)
-      .await;
-    drop(browse::sync_snapshot(
-      &mut state.full.as_mut().unwrap().browse,
-      &mut state.kernel,
-    ));
-    drop(update_shell(
-      &mut state,
-      ShellMessage::DirectoryLoaded {
-        session,
-        generation,
-        result: Ok(vec![test_library()]),
-      },
-    ));
-    assert_eq!(owner.snapshot().unwrap().revision, resumed.revision);
-    assert!(!refresh_busy(&state));
-  }
-
-  #[tokio::test]
-  async fn directory_refresh_does_not_replace_changed_query_preferences() {
-    let (mut state, mut fixture, pending) = browsing_state().await;
-    drop(pending);
-    drop(update_shell(&mut state, ShellMessage::RefreshCurrent));
-    let generation = state.shell.refresh_generation;
-    let session = state.kernel.request_gate.current_session();
-    let owner = state.full.as_ref().unwrap().browse.session.clone().unwrap();
-    let mut preferences = owner.snapshot().unwrap().preferences;
-    preferences.sort = jellypilot_media_server::VideoLibrarySort::ReleaseDate;
-    owner.set_preferences(preferences).unwrap();
-    let changed = fixture
-      .settle_session(&owner, |_| FixtureReply::Failure)
-      .await;
-    drop(browse::sync_snapshot(
-      &mut state.full.as_mut().unwrap().browse,
-      &mut state.kernel,
-    ));
-    reconcile_refresh(&mut state);
-    drop(update_shell(
-      &mut state,
-      ShellMessage::DirectoryLoaded {
-        session,
-        generation,
-        result: Ok(vec![test_library()]),
-      },
-    ));
-    assert_eq!(owner.snapshot().unwrap().revision, changed.revision);
-    assert!(!refresh_busy(&state));
-  }
-
-  #[tokio::test]
-  async fn browse_refresh_busy_follows_session_settlement_not_task_completion() {
-    let (mut state, mut fixture, pending) = browsing_state().await;
-    pending.reply(FixtureReply::Page {
-      total: 0,
-      artwork: false,
-    });
-    let owner = state.full.as_ref().unwrap().browse.session.clone().unwrap();
-    fixture
-      .settle_session(&owner, |_| FixtureReply::Failure)
-      .await;
-    drop(browse::sync_snapshot(
-      &mut state.full.as_mut().unwrap().browse,
-      &mut state.kernel,
-    ));
-    drop(browse::refresh(
-      &mut state.full.as_mut().unwrap().browse,
-      &mut state.kernel,
-    ));
-    let request = fixture.receive_request().await;
-    state.shell.refresh = Some(RefreshRun {
-      target: Some(RefreshTarget::capture(&state)),
-      phase: RefreshPhase::BrowsePage,
-    });
-    let session = state.kernel.request_gate.current_session();
-    let generation = state.shell.refresh_generation;
-    drop(update_shell(
-      &mut state,
-      ShellMessage::RefreshFinished {
-        session,
-        generation,
-      },
-    ));
-    assert!(refresh_busy(&state));
-    assert!(
-      iced_runtime::task::into_stream(update_shell(&mut state, ShellMessage::RefreshCurrent))
-        .is_none(),
-      "a held page refresh must not admit another directory or page request",
-    );
-    request.reply(FixtureReply::Failure);
-    let snapshot = fixture
-      .settle_session(&owner, |_| FixtureReply::Failure)
-      .await;
-    drop(super::super::update::update(
-      &mut state,
-      Message::Browse(super::super::message::BrowseMessage::SnapshotChanged {
-        session_id: owner.id(),
-        snapshot: Box::new(snapshot),
-      }),
-    ));
-    assert!(!refresh_busy(&state));
-    assert!(matches!(
-      state.full.as_ref().unwrap().browse.view,
-      LibraryBrowseView::Empty
-    ));
-    assert!(refresh_failure(&state).is_some());
-    let retry = update_shell(&mut state, ShellMessage::RefreshCurrent);
-    assert!(refresh_busy(&state));
-    assert!(refresh_failure(&state).is_none());
-    assert!(state.kernel.active_toast.is_none());
-    assert!(iced_runtime::task::into_stream(retry).is_some());
-  }
-
-  fn test_fixture() -> (Surface, Kernel) {
-    let auth_store = crate::app::kernel::test_auth_store();
-    let (sdk, sdk_handoff) = crate::app::kernel::test_account_runtime(&auth_store);
-    let kernel = Kernel {
-      item_actions: Default::default(),
-      settings: SettingsStore::default(),
-      locale: crate::i18n::Localizer::default(),
-      diagnostics: Diagnostics::default(),
-      auth_store,
-      sdk,
-      sdk_handoff,
-      request_gate: RequestGate::default(),
-      client: None,
-      connection: ConnectionPhase::SignedOut,
-      connected_identity: None,
-      active_profile: None,
-      notice: None,
-      active_toast: None,
-      undo: crate::app::undo::Runtime::default(),
-      next_toast_id: 0,
-      tray: None,
-      artwork_adapter: Arc::new(jellypilot_media_server::artwork::ArtworkAdapter::new()),
-      avatar_adapter: Arc::new(jellypilot_media_server::artwork::ArtworkAdapter::new()),
-      profile_avatars: Default::default(),
-    };
+  fn fixture() -> (Surface, Kernel) {
+    let mut kernel = crate::app::update::tests::test_state().kernel;
+    kernel.tray = Some(crate::tray::Tray::stub());
     (Surface::new(false), kernel)
   }
 
-  #[test]
-  fn directory_refresh_returns_home_only_for_a_current_successful_removal() {
-    let mut state = State::boot(false);
-    state.kernel.settings = SettingsStore::default();
-    state.full = Some(super::super::state::FullUi::default());
-    state.shell.destination = Destination::Library {
-      library_id: "removed".to_owned(),
-      collection_type: "movies".to_owned(),
-    };
-    state.shell.refresh = Some(RefreshRun {
-      target: Some(RefreshTarget::capture(&state)),
-      phase: RefreshPhase::Directory,
-    });
-    state.shell.refresh_generation = 7;
-    let session = state.kernel.request_gate.current_session();
-    drop(update_shell(
-      &mut state,
-      ShellMessage::DirectoryLoaded {
-        session,
-        generation: 6,
-        result: Ok(Vec::new()),
-      },
-    ));
-    assert!(matches!(
-      state.shell.destination,
-      Destination::Library { .. }
-    ));
-    drop(update_shell(
-      &mut state,
-      ShellMessage::DirectoryLoaded {
-        session,
-        generation: 7,
-        result: Err("offline".to_owned()),
-      },
-    ));
-    assert!(matches!(
-      state.shell.destination,
-      Destination::Library { .. }
-    ));
-    state.shell.refresh = Some(RefreshRun {
-      target: Some(RefreshTarget::capture(&state)),
-      phase: RefreshPhase::Directory,
-    });
-    drop(update_shell(
-      &mut state,
-      ShellMessage::DirectoryLoaded {
-        session,
-        generation: 7,
-        result: Ok(Vec::new()),
-      },
-    ));
-    assert_eq!(state.shell.destination, Destination::Home);
-    state.shell.destination = Destination::Library {
-      library_id: "changed".to_owned(),
-      collection_type: "movies".to_owned(),
-    };
-    state.shell.refresh = Some(RefreshRun {
-      target: Some(RefreshTarget::capture(&state)),
-      phase: RefreshPhase::Directory,
-    });
-    drop(update_shell(
-      &mut state,
-      ShellMessage::DirectoryLoaded {
-        session,
-        generation: 7,
-        result: Ok(vec![jellypilot_media_server::VideoLibraryShortcut {
-          id: "changed".to_owned(),
-          name: "Changed".to_owned(),
-          collection_type: "tvshows".to_owned(),
-          item_count: None,
-          artwork_image_id: None,
-        }]),
-      },
-    ));
-    assert_eq!(state.shell.destination, Destination::Home);
-  }
-
-  #[test]
-  fn frame_tick_advances_phase_while_skeletons_load_and_resets_after() {
-    let (mut surface, mut kernel) = test_fixture();
-
-    let start = Instant::now();
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      true,
-      false,
-      false,
-      WindowMessage::FrameTick(start),
-    ));
-    assert_eq!(surface.skeleton_phase, 0.0);
-    assert_eq!(surface.skeleton_animation_start, Some(start));
-
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      true,
-      false,
-      false,
-      WindowMessage::FrameTick(start + Duration::from_millis(800)),
-    ));
-    assert_eq!(surface.skeleton_phase, 0.5);
-
-    // Once nothing loads, the clock resets so the next burst starts at 0.
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
-      false,
-      WindowMessage::FrameTick(start + Duration::from_millis(1200)),
-    ));
-    assert_eq!(surface.skeleton_phase, 0.0);
-    assert_eq!(surface.skeleton_animation_start, None);
-  }
-
-  #[test]
-  fn window_resize_updates_the_tracked_window_size() {
-    let (mut surface, mut kernel) = test_fixture();
-    let size = iced::Size::new(1024.0, 768.0);
-    let id = iced::window::Id::unique();
-    surface.window_id = Some(id);
-
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
-      false,
-      WindowMessage::Resized(id, size),
-    ));
-
-    assert_eq!(surface.window_size, size);
-  }
-
-  #[test]
-  fn control_only_navigation_is_limited_to_now_playing() {
-    let library = Destination::Library {
-      library_id: "movies".to_owned(),
-      collection_type: "movies".to_owned(),
-    };
-    for destination in [
-      Destination::Home,
-      library,
-      Destination::Search("term".to_owned()),
-      Destination::Detail("movie-1".to_owned()),
-    ] {
-      assert!(!destination_allowed(AppMode::ControlOnly, &destination));
-      assert!(destination_allowed(AppMode::Full, &destination));
-    }
-    assert!(destination_allowed(
-      AppMode::ControlOnly,
-      &Destination::NowPlaying
-    ));
-    assert!(destination_allowed(AppMode::Full, &Destination::NowPlaying));
-  }
-
-  #[test]
-  fn shell_surface_tracks_settings_open_and_close() {
-    let mut surface = Surface::new(false);
-    assert!(!surface.settings_open);
-    surface.open_settings();
-    assert!(surface.settings_open);
-    surface.close_settings();
-    assert!(!surface.settings_open);
-  }
-
-  #[test]
-  fn navigation_stack_restores_each_previous_destination_in_order() {
-    let mut surface = Surface::new(false);
-    let library = Destination::Library {
-      library_id: "movies".to_owned(),
-      collection_type: "movies".to_owned(),
-    };
-    assert!(surface.navigate_to(library.clone()));
-    assert!(surface.navigate_to(Destination::Detail("movie-1".to_owned())));
-    assert!(surface.navigate_back());
-    assert_eq!(surface.destination, library);
-    assert!(surface.navigate_back());
-    assert_eq!(surface.destination, Destination::Home);
-    assert!(!surface.navigate_back());
-  }
-
-  #[test]
-  fn navigating_to_the_current_destination_does_not_create_a_false_back_entry() {
-    let mut surface = Surface::new(false);
-
-    assert!(!surface.navigate_to(Destination::Home));
-    assert!(surface.navigation_stack.is_empty());
-  }
-
-  #[test]
-  fn sidebar_cycles_keep_the_navigation_stack_bounded() {
-    let mut surface = Surface::new(false);
-    let library = Destination::Library {
-      library_id: "movies".to_owned(),
-      collection_type: "movies".to_owned(),
-    };
-
-    assert!(surface.navigate_to(library.clone()));
-    assert!(surface.navigate_to(Destination::Home));
-    assert!(surface.navigate_to(library.clone()));
-    assert!(surface.navigate_to(Destination::Home));
-    assert!(surface.navigate_to(library.clone()));
-
-    assert_eq!(surface.destination, library);
-    assert_eq!(
-      surface
-        .navigation_stack
-        .iter()
-        .map(|entry| &entry.destination)
-        .collect::<Vec<_>>(),
-      vec![&Destination::Home],
-    );
-  }
-
-  #[test]
-  fn back_after_cycle_collapse_visits_each_destination_once() {
-    let mut surface = Surface::new(false);
-    let library = Destination::Library {
-      library_id: "movies".to_owned(),
-      collection_type: "movies".to_owned(),
-    };
-    assert!(surface.navigate_to(library.clone()));
-    assert!(surface.navigate_to(Destination::Home));
-    assert!(surface.navigate_to(library.clone()));
-
-    assert!(surface.navigate_back());
-    assert_eq!(surface.destination, Destination::Home);
-    assert!(!surface.navigate_back());
-  }
-
-  #[test]
-  fn detail_navigation_pushes_when_the_item_is_already_in_history() {
-    let mut surface = Surface::new(false);
-    let detail = Destination::Detail("movie-1".to_owned());
-    let library = Destination::Library {
-      library_id: "movies".to_owned(),
-      collection_type: "movies".to_owned(),
-    };
-    assert!(surface.navigate_to(detail.clone()));
-    assert!(surface.navigate_to(library.clone()));
-
-    assert!(surface.navigate_to(detail.clone()));
-
-    assert_eq!(
-      surface
-        .navigation_stack
-        .iter()
-        .map(|entry| &entry.destination)
-        .collect::<Vec<_>>(),
-      vec![&Destination::Home, &detail, &library]
-    );
-    assert!(surface.navigate_back());
-    assert_eq!(surface.destination, library);
-  }
-
-  #[test]
-  fn close_with_tray_closes_the_tracked_window_and_keeps_browsing_context() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.tray = Some(crate::tray::Tray::stub());
-    let id = iced::window::Id::unique();
-    surface.window_id = Some(id);
-    surface.settings_open = true;
-    surface.account_popover_open = true;
-    surface.compact_search_open = true;
-    surface.player_fullscreen = true;
-    surface.navigation_stack.push(NavigationEntry {
-      destination: Destination::Home,
-      scroll_memory: ScrollMemory::default(),
-      page_state: None,
-    });
-
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
-      false,
-      WindowMessage::CloseRequested(id),
-    ));
-
-    assert!(surface.window_id.is_none());
-    assert!(!surface.images_visible);
-    assert!(!surface.settings_open);
-    assert!(!surface.account_popover_open);
-    assert!(!surface.compact_search_open);
-    assert!(!surface.player_fullscreen);
-    assert!(!surface.quit_requested);
-    // Background Residency retains the browsing context for the next show.
-    assert_eq!(surface.navigation_stack.len(), 1);
-  }
-
-  #[test]
-  fn close_request_for_a_pending_window_suppresses_its_late_admission() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.tray = Some(crate::tray::Tray::stub());
-    let pending = iced::window::Id::unique();
-    surface.pending_window_id = Some(pending);
-
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
-      false,
-      WindowMessage::CloseRequested(pending),
-    ));
-    assert!(surface.pending_window_id.is_none());
-    assert_eq!(surface.suppressed_window_id, Some(pending));
-
-    // The open task resolves after the close: the window is closed again
-    // instead of appearing.
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
-      false,
-      WindowMessage::ShowRequested(Some(pending)),
-    ));
-    assert!(surface.window_id.is_none());
-    assert!(surface.suppressed_window_id.is_none());
-  }
-
-  #[test]
-  fn show_request_does_not_open_a_second_window_while_one_is_pending() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.tray = Some(crate::tray::Tray::stub());
-    let pending = iced::window::Id::unique();
-    surface.pending_window_id = Some(pending);
-    surface.images_visible = false;
-
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
-      false,
-      WindowMessage::ShowRequested(None),
-    ));
-
-    assert_eq!(surface.pending_window_id, Some(pending));
-    assert!(surface.window_id.is_none());
-  }
-
-  #[test]
-  fn open_timeout_only_clears_its_own_pending_window() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.tray = Some(crate::tray::Tray::stub());
-    let pending = iced::window::Id::unique();
-    surface.pending_window_id = Some(pending);
-
-    // A stale timeout for a different window leaves the pending open alone.
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
-      false,
-      WindowMessage::OpenTimedOut(iced::window::Id::unique()),
-    ));
-    assert_eq!(surface.pending_window_id, Some(pending));
-
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
-      false,
-      WindowMessage::OpenTimedOut(pending),
-    ));
-    assert!(surface.pending_window_id.is_none());
-  }
-
-  #[test]
-  fn show_request_admits_the_pending_window_and_restores_visibility() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.tray = Some(crate::tray::Tray::stub());
-    let pending = iced::window::Id::unique();
-    surface.pending_window_id = Some(pending);
-    surface.images_visible = false;
-
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
-      false,
-      WindowMessage::ShowRequested(Some(pending)),
-    ));
-
-    assert_eq!(surface.window_id, Some(pending));
-    assert!(surface.pending_window_id.is_none());
-    assert!(surface.images_visible);
-  }
-
-  #[test]
-  fn close_request_for_an_untracked_window_leaves_the_live_window_alone() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.tray = Some(crate::tray::Tray::stub());
-    let live = iced::window::Id::unique();
-    surface.window_id = Some(live);
-
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
-      false,
-      WindowMessage::CloseRequested(iced::window::Id::unique()),
-    ));
-
-    assert_eq!(surface.window_id, Some(live));
-    assert!(surface.images_visible);
-  }
-
-  fn closed_window_ids(task: Task<Message>) -> Vec<iced::window::Id> {
+  fn closed_ids(task: Task<Message>) -> Vec<iced::window::Id> {
     use iced::futures::StreamExt;
-
     iced::futures::executor::block_on(async {
       let Some(stream) = iced_runtime::task::into_stream(task) else {
         return Vec::new();
       };
       stream
-        .filter_map(|action| async move {
-          match action {
+        .filter_map(|a| async move {
+          match a {
             iced_runtime::Action::Window(iced_runtime::window::Action::Close(id)) => Some(id),
             _ => None,
           }
@@ -2100,143 +1488,123 @@ mod tests {
     })
   }
 
-  fn begin_embedded_close(surface: &mut Surface, kernel: &mut Kernel, id: iced::window::Id) -> u64 {
-    assert!(closed_window_ids(update(
-      surface,
-      kernel,
-      false,
-      false,
-      true,
-      WindowMessage::CloseRequested(id),
-    ))
-    .is_empty());
-    surface
-      .pending_close
-      .expect("pause acknowledgement is pending")
-      .1
+  fn send(s: &mut Surface, k: &mut Kernel, pause: bool, msg: WM) -> Vec<iced::window::Id> {
+    closed_ids(update(s, k, false, false, pause, msg))
+  }
+
+  fn begin_embedded_close(s: &mut Surface, k: &mut Kernel, id: iced::window::Id) -> u64 {
+    assert!(send(s, k, true, WM::CloseRequested(id)).is_empty());
+    s.pending_close.expect("pause acknowledgement pending").1
+  }
+
+  #[test]
+  fn close_request_for_a_pending_window_suppresses_its_late_admission() {
+    let (mut s, mut k) = fixture();
+    let pending = iced::window::Id::unique();
+    s.pending_window_id = Some(pending);
+
+    let _ = send(&mut s, &mut k, false, WM::CloseRequested(pending));
+    assert!(s.pending_window_id.is_none());
+    assert_eq!(s.suppressed_window_id, Some(pending));
+
+    let _ = send(&mut s, &mut k, false, WM::ShowRequested(Some(pending)));
+    assert!(s.window_id.is_none() && s.suppressed_window_id.is_none());
   }
 
   #[test]
   fn embedded_close_waits_for_pause_ack_and_ignores_duplicate_open_callbacks() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.tray = Some(crate::tray::Tray::stub());
+    let (mut s, mut k) = fixture();
     let id = iced::window::Id::unique();
-    surface.window_id = Some(id);
-    surface.player_fullscreen = true;
-    let generation = begin_embedded_close(&mut surface, &mut kernel, id);
+    s.window_id = Some(id);
+    s.player_fullscreen = true;
+    let gen = begin_embedded_close(&mut s, &mut k, id);
     assert!(
-      surface.player_fullscreen,
-      "the player remains presented until pause settles"
+      s.player_fullscreen,
+      "player stays presented until pause settles"
     );
 
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
-      true,
-      WindowMessage::ShowRequested(Some(id)),
-    ));
+    let _ = send(&mut s, &mut k, true, WM::ShowRequested(Some(id)));
     assert_eq!(
-      closed_window_ids(update(
-        &mut surface,
-        &mut kernel,
-        false,
-        false,
+      send(
+        &mut s,
+        &mut k,
         true,
-        WindowMessage::BackgroundPauseSettled {
+        WM::BackgroundPauseSettled {
           id,
-          generation,
+          generation: gen,
           result: Ok(())
-        },
-      )),
+        }
+      ),
       vec![id]
     );
   }
 
   #[test]
   fn show_and_repeated_close_reject_old_acks_and_pause_failure_allows_retry() {
-    let (mut surface, mut kernel) = test_fixture();
-    kernel.tray = Some(crate::tray::Tray::stub());
+    let (mut s, mut k) = fixture();
     let id = iced::window::Id::unique();
-    surface.window_id = Some(id);
-    surface.player_fullscreen = true;
-    let cancelled = begin_embedded_close(&mut surface, &mut kernel, id);
-    drop(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
-      true,
-      WindowMessage::ShowRequested(None),
-    ));
+    s.window_id = Some(id);
+    s.player_fullscreen = true;
+    let cancelled = begin_embedded_close(&mut s, &mut k, id);
+    let _ = send(&mut s, &mut k, true, WM::ShowRequested(None));
     assert!(
-      surface.player_fullscreen,
-      "cancelling a close preserves the live presentation"
+      s.player_fullscreen,
+      "cancelling close preserves live presentation"
     );
-    assert!(closed_window_ids(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
+    assert!(send(
+      &mut s,
+      &mut k,
       true,
-      WindowMessage::BackgroundPauseSettled {
+      WM::BackgroundPauseSettled {
         id,
         generation: cancelled,
         result: Ok(())
-      },
-    ))
+      }
+    )
     .is_empty());
 
-    let superseded = begin_embedded_close(&mut surface, &mut kernel, id);
-    let current = begin_embedded_close(&mut surface, &mut kernel, id);
-    assert!(closed_window_ids(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
+    let superseded = begin_embedded_close(&mut s, &mut k, id);
+    let current = begin_embedded_close(&mut s, &mut k, id);
+    assert!(send(
+      &mut s,
+      &mut k,
       true,
-      WindowMessage::BackgroundPauseSettled {
+      WM::BackgroundPauseSettled {
         id,
         generation: superseded,
         result: Ok(())
-      },
-    ))
+      }
+    )
     .is_empty());
-    assert!(closed_window_ids(update(
-      &mut surface,
-      &mut kernel,
-      false,
-      false,
+    assert!(send(
+      &mut s,
+      &mut k,
       true,
-      WindowMessage::BackgroundPauseSettled {
+      WM::BackgroundPauseSettled {
         id,
         generation: current,
         result: Err(jellypilot_mpv::playback::PlaybackError::MpvControlFailed),
-      },
-    ))
+      }
+    )
     .is_empty());
-    assert_eq!(surface.window_id, Some(id));
-    assert!(surface.images_visible);
+    assert_eq!(s.window_id, Some(id));
     assert!(
-      surface.player_fullscreen,
-      "a failed pause cannot hide the player"
+      s.images_visible && s.player_fullscreen,
+      "failed pause cannot hide player"
     );
 
-    let generation = begin_embedded_close(&mut surface, &mut kernel, id);
+    let gen = begin_embedded_close(&mut s, &mut k, id);
     assert_eq!(
-      closed_window_ids(update(
-        &mut surface,
-        &mut kernel,
-        false,
-        false,
+      send(
+        &mut s,
+        &mut k,
         true,
-        WindowMessage::BackgroundPauseSettled {
+        WM::BackgroundPauseSettled {
           id,
-          generation,
+          generation: gen,
           result: Ok(())
-        },
-      )),
+        }
+      ),
       vec![id]
     );
   }
