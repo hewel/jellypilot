@@ -40,6 +40,7 @@ pub(crate) async fn open_saved_fixture(
   let ctype = match draft.collection_type {
     jellypilot_media_server::VideoLibraryKind::Movies => "movies",
     jellypilot_media_server::VideoLibraryKind::TvShows => "tvshows",
+    jellypilot_media_server::VideoLibraryKind::Mixed => "mixed",
   };
   let lib = serde_json::json!({"Id": draft.library_id, "Name": draft.library_name, "CollectionType": ctype});
   let tok = kernel.sdk.new_operation_token().unwrap();

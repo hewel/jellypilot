@@ -9,7 +9,7 @@ use jellypilot_core::diagnostics::sanitize_message;
 use jellypilot_core::request_gate::SessionToken;
 use jellypilot_core::tv_navigation::Input;
 use jellypilot_media_server::{
-  VideoLibraryFilterOptions, VideoLibraryFilters, VideoLibraryKind, VideoLibraryQuality,
+  VideoLibraryFilterOptions, VideoLibraryFilters, VideoLibraryQuality,
 };
 use jellypilot_ui::fonts::HEADING_FONT;
 use jellypilot_ui::icons::{icon_with_color, Icon, IconSize};
@@ -143,11 +143,7 @@ fn load(state: &mut State) -> Task<AppMessage> {
     return Task::none();
   };
   let library_id = library_id.clone();
-  let kind = if collection_type == "tvshows" {
-    VideoLibraryKind::TvShows
-  } else {
-    VideoLibraryKind::Movies
-  };
+  let kind = jellypilot_core::cards::library_kind(collection_type);
   let unavailable = state.t("tv-filter-failed");
   let Some(panel) = state.tv.filters.panel.as_mut() else {
     return Task::none();

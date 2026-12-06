@@ -2818,6 +2818,13 @@ impl<'a> JellyfinLibrary<'a> {
         Some(vec![jellyfin_api::models::MediaType::Video]),
       ),
       VideoLibraryKind::TvShows => (vec![jellyfin_api::models::BaseItemKind::Series], None),
+      VideoLibraryKind::Mixed => (
+        vec![
+          jellyfin_api::models::BaseItemKind::Movie,
+          jellyfin_api::models::BaseItemKind::Series,
+        ],
+        None,
+      ),
     };
 
     let response = jellyfin_api::apis::library_api::get_items(
@@ -4589,10 +4596,7 @@ async fn video_library_shortcuts(
     jellyfin_api::apis::user_view_api::GetUserViewsParams {
       user_id: Some(user_id.to_string()),
       include_external_content: Some(false),
-      preset_views: Some(vec![
-        jellyfin_api::models::CollectionType::Movies,
-        jellyfin_api::models::CollectionType::Tvshows,
-      ]),
+      preset_views: None,
       include_hidden: Some(false),
     },
   )
@@ -5630,13 +5634,22 @@ fn map_video_library_shortcut(
   server_url: &str,
   item: jellyfin_api::models::BaseItemDto,
 ) -> Option<VideoLibraryShortcut> {
-  let collection_type = item.collection_type.flatten()?;
-  if !matches!(
-    collection_type,
-    jellyfin_api::models::CollectionType::Movies | jellyfin_api::models::CollectionType::Tvshows
-  ) {
-    return None;
-  }
+  let collection_type = match item.collection_type.flatten() {
+    Some(jellyfin_api::models::CollectionType::Movies) => "movies",
+    Some(jellyfin_api::models::CollectionType::Tvshows) => "tvshows",
+    None | Some(jellyfin_api::models::CollectionType::Unknown)
+      if matches!(
+        item.r#type,
+        Some(
+          jellyfin_api::models::BaseItemKind::CollectionFolder
+            | jellyfin_api::models::BaseItemKind::UserView
+        )
+      ) =>
+    {
+      "mixed"
+    }
+    _ => return None,
+  };
 
   let id = jellyfin_id(item.id?);
   let artwork_image_id = image_id_for_remote_url(
@@ -6053,6 +6066,7 @@ fn emby_browse_items_query(query: EmbyBrowseItemsQuery) -> Vec<(&'static str, St
   let include_item_types = match query.collection_type {
     VideoLibraryKind::Movies => "Movie",
     VideoLibraryKind::TvShows => "Series",
+    VideoLibraryKind::Mixed => "Movie,Series",
   };
   let mut params = vec![
     ("StartIndex", query.start_index.to_string()),
@@ -7049,10 +7063,19 @@ fn map_emby_video_library_shortcut(
   server_url: &str,
   item: emby_api::models::BaseItemDto,
 ) -> Option<VideoLibraryShortcut> {
-  let collection_type = item.collection_type?;
-  if !matches!(collection_type.as_str(), "movies" | "tvshows") {
-    return None;
-  }
+  let collection_type = match item.collection_type.as_deref() {
+    Some("movies") => "movies".to_string(),
+    Some("tvshows") => "tvshows".to_string(),
+    None | Some("") | Some("mixed")
+      if matches!(
+        item.r#type.as_deref(),
+        Some("CollectionFolder" | "UserView")
+      ) =>
+    {
+      "mixed".to_string()
+    }
+    _ => return None,
+  };
 
   let id = item.id?;
   let artwork_image_id = image_id_for_remote_url(
@@ -8244,5 +8267,56 @@ mod tests {
       Err(JellyfinError::ImageReferenceServerMismatch)
     );
     assert!(mismatch);
+  }
+
+  #[test]
+  fn mixed_library_shortcuts_accept_collection_folders_and_reject_plain_folders() {
+    let mut mixed_jf = jellyfin_api::models::BaseItemDto::new();
+    mixed_jf.id = Some(uuid::Uuid::nil());
+    mixed_jf.name = Some(Some("Mixed Library".to_string()));
+    mixed_jf.r#type = Some(jellyfin_api::models::BaseItemKind::CollectionFolder);
+    mixed_jf.collection_type = None;
+    let shortcut = map_video_library_shortcut("https://example.com", mixed_jf)
+      .expect("mixed collection folder should be accepted");
+    assert_eq!(shortcut.collection_type, "mixed");
+
+    let mut plain_folder = jellyfin_api::models::BaseItemDto::new();
+    plain_folder.id = Some(uuid::Uuid::nil());
+    plain_folder.name = Some(Some("Root".to_string()));
+    plain_folder.r#type = Some(jellyfin_api::models::BaseItemKind::Folder);
+    plain_folder.collection_type = None;
+    assert!(map_video_library_shortcut("https://example.com", plain_folder).is_none());
+
+    let mut music_jf = jellyfin_api::models::BaseItemDto::new();
+    music_jf.id = Some(uuid::Uuid::nil());
+    music_jf.name = Some(Some("Music".to_string()));
+    music_jf.r#type = Some(jellyfin_api::models::BaseItemKind::CollectionFolder);
+    music_jf.collection_type = Some(Some(jellyfin_api::models::CollectionType::Music));
+    assert!(map_video_library_shortcut("https://example.com", music_jf).is_none());
+
+    let mut mixed_emby = emby_api::models::BaseItemDto::new();
+    mixed_emby.id = Some("mix-1".to_string());
+    mixed_emby.name = Some("Mixed Emby".to_string());
+    mixed_emby.r#type = Some("CollectionFolder".to_string());
+    mixed_emby.collection_type = None;
+    let emby_shortcut = map_emby_video_library_shortcut("https://example.com", mixed_emby)
+      .expect("mixed Emby collection folder should be accepted");
+    assert_eq!(emby_shortcut.collection_type, "mixed");
+
+    let params = emby_browse_items_query(EmbyBrowseItemsQuery {
+      library_id: Some("mix-1".to_string()),
+      collection_type: VideoLibraryKind::Mixed,
+      search_term: None,
+      start_index: 0,
+      limit: 24,
+      sort: VideoLibrarySort::Title,
+      sort_direction: VideoLibrarySortDirection::Ascending,
+      played_filter: VideoLibraryPlayedFilter::All,
+      favorites_only: false,
+    });
+    assert!(params
+      .iter()
+      .any(|(k, v)| *k == "IncludeItemTypes" && v == "Movie,Series"));
+    assert!(!params.iter().any(|(k, _)| *k == "MediaTypes"));
   }
 }
