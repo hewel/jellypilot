@@ -117,33 +117,81 @@ fn resolve_mono_in(system: &mut FontSystem, weight: Weight) -> Option<(String, W
             }
         }
     }
-    let primary = candidates.first()?.clone();
-    for candidate in &candidates {
-        if family_supports_weight(system, candidate, target_weight) {
-            return Some((candidate.clone(), weight));
-        }
+    if let Some(candidate) = candidates
+        .iter()
+        .find(|candidate| family_supports_weight(system, candidate, target_weight))
+    {
+        return Some((candidate.clone(), weight));
     }
-    (weight != Weight::Normal && family_supports_weight(system, &primary, fontdb::Weight::NORMAL))
-        .then_some((primary, Weight::Normal))
+    if weight != Weight::Normal {
+        return candidates
+            .iter()
+            .find(|candidate| family_supports_weight(system, candidate, fontdb::Weight::NORMAL))
+            .map(|candidate| (candidate.clone(), Weight::Normal));
+    }
+    None
 }
 
 fn family_supports_weight(system: &mut FontSystem, family: &str, weight: fontdb::Weight) -> bool {
+    // Cover digits, timestamp delimiters, and ASCII letters without adjacent
+    // pairs that coding fonts commonly combine into ligatures.
+    const MONO_PROBE_TEXT: &str = "0123456789:a-A/0";
+
     let attrs = cosmic_text::Attrs::new()
         .family(cosmic_text::Family::Name(family))
         .weight(weight);
     let mut buffer = cosmic_text::Buffer::new(system, cosmic_text::Metrics::new(14.0, 20.0));
-    buffer.set_text("0", &attrs, cosmic_text::Shaping::Advanced, None);
+    buffer.set_text(
+        MONO_PROBE_TEXT,
+        &attrs,
+        cosmic_text::Shaping::Advanced,
+        None,
+    );
     buffer.shape_until_scroll(system, false);
-    buffer
-        .layout_runs()
-        .flat_map(|run| run.glyphs.iter())
-        .next()
-        .and_then(|glyph| system.db().face(glyph.font_id))
-        .is_some_and(|face| {
+    let mut saw_glyph = false;
+    let mut verified_font_id = None;
+    for glyph in buffer.layout_runs().flat_map(|run| run.glyphs.iter()) {
+        saw_glyph = true;
+        if glyph.glyph_id == 0 {
+            return false;
+        }
+        if verified_font_id == Some(glyph.font_id) {
+            continue;
+        }
+        let eligible = system.db().face(glyph.font_id).is_some_and(|face| {
             face.monospaced
                 && face.families.iter().any(|(name, _)| name == family)
+                && !face_is_color_font(system.db(), face)
                 && face_matches_weight(system.db(), face, weight)
-        })
+        });
+        if !eligible {
+            return false;
+        }
+        verified_font_id = Some(glyph.font_id);
+    }
+    saw_glyph
+}
+
+fn face_is_color_font(db: &fontdb::Database, face: &fontdb::FaceInfo) -> bool {
+    use cosmic_text::skrifa;
+
+    // Emoji fonts such as Noto Color Emoji set `post.isFixedPitch = 1` and map
+    // ASCII digits for keycap sequences, so reject color tables explicitly.
+    const COLOR_TABLES: [skrifa::Tag; 5] = [
+        skrifa::Tag::new(b"CBDT"),
+        skrifa::Tag::new(b"CBLC"),
+        skrifa::Tag::new(b"COLR"),
+        skrifa::Tag::new(b"sbix"),
+        skrifa::Tag::new(b"SVG "),
+    ];
+    db.with_face_data(face.id, |font_data, face_index| {
+        let font_ref = skrifa::FontRef::from_index(font_data, face_index).ok()?;
+        Some(
+            COLOR_TABLES
+                .into_iter()
+                .any(|tag| font_ref.table_data(tag).is_some()),
+        )
+    }) == Some(Some(true))
 }
 
 fn face_matches_weight(
@@ -414,6 +462,126 @@ mod tests {
         let mut static_system = FontSystem::new_with_locale_and_db("en-US".to_owned(), static_db);
         assert_eq!(
             resolve_mono_in(&mut static_system, Weight::Bold),
+            Some(("SyntheticStaticMono".to_owned(), Weight::Normal))
+        );
+    }
+
+    fn rebuild_sfnt(source: &[u8], mutate: impl FnOnce(&mut Vec<([u8; 4], Vec<u8>)>)) -> Vec<u8> {
+        let num_tables = usize::from(u16::from_be_bytes([source[4], source[5]]));
+        let mut tables = Vec::with_capacity(num_tables + 1);
+        for record in source[12..12 + num_tables * 16].as_chunks::<16>().0 {
+            let tag = [record[0], record[1], record[2], record[3]];
+            let offset =
+                u32::from_be_bytes([record[8], record[9], record[10], record[11]]) as usize;
+            let len = u32::from_be_bytes([record[12], record[13], record[14], record[15]]) as usize;
+            tables.push((tag, source[offset..offset + len].to_vec()));
+        }
+        mutate(&mut tables);
+        tables.sort_by_key(|(tag, _)| *tag);
+
+        let count = u16::try_from(tables.len()).expect("sfnt table count");
+        let entry_selector = count.ilog2() as u16;
+        let search_range = (1u16 << entry_selector) * 16;
+        let range_shift = count * 16 - search_range;
+
+        let mut out = Vec::with_capacity(source.len() + 64);
+        out.extend_from_slice(&source[0..4]);
+        out.extend_from_slice(&count.to_be_bytes());
+        out.extend_from_slice(&search_range.to_be_bytes());
+        out.extend_from_slice(&entry_selector.to_be_bytes());
+        out.extend_from_slice(&range_shift.to_be_bytes());
+
+        let mut data_offset = 12 + usize::from(count) * 16;
+        for (tag, data) in &tables {
+            let len = u32::try_from(data.len()).expect("sfnt table length");
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(
+                &u32::try_from(data_offset)
+                    .expect("sfnt offset")
+                    .to_be_bytes(),
+            );
+            out.extend_from_slice(&len.to_be_bytes());
+            data_offset += (data.len() + 3) & !3;
+        }
+        for (_, data) in &tables {
+            out.extend_from_slice(data);
+            out.resize((out.len() + 3) & !3, 0);
+        }
+        out
+    }
+
+    fn digit_zero_only_cmap() -> Vec<u8> {
+        let mut cmap = Vec::with_capacity(44);
+        // cmap header: version 0, 1 subtable (Windows Unicode BMP) at offset 12.
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&3u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&12u32.to_be_bytes());
+        // Format 4 subtable covering only '0' (U+0030 -> glyph 1) plus 0xFFFF sentinel.
+        let delta_zero = (1i16 - 0x0030i16) as u16;
+        for word in [
+            4u16, 32, 0, 4, 4, 1, 0, 0x0030, 0xFFFF, 0, 0x0030, 0xFFFF, delta_zero, 1, 0, 0,
+        ] {
+            cmap.extend_from_slice(&word.to_be_bytes());
+        }
+        cmap
+    }
+
+    fn synthetic_mono_face(bytes: Vec<u8>, family: &str) -> fontdb::FaceInfo {
+        let mut raw = fontdb::Database::new();
+        raw.load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
+        let mut face = raw.faces().next().expect("synthetic face").clone();
+        face.id = fontdb::ID::dummy();
+        face.families = vec![(family.to_owned(), fontdb::Language::English_UnitedStates)];
+        face.monospaced = true;
+        face.weight = fontdb::Weight::NORMAL;
+        face
+    }
+
+    #[test]
+    fn mono_resolver_skips_color_emoji_and_incomplete_symbol_faces() {
+        let color_bytes = rebuild_sfnt(MANROPE, |tables| {
+            tables.push((*b"CBDT", vec![0; 4]));
+        });
+        let color_face = synthetic_mono_face(color_bytes, "SyntheticColorEmoji");
+        let mut color_db = fontdb::Database::new();
+        color_db.push_face_info(color_face.clone());
+        let mut color_system = FontSystem::new_with_locale_and_db("en-US".to_owned(), color_db);
+        assert_eq!(resolve_mono_in(&mut color_system, Weight::Normal), None);
+        assert_eq!(resolve_mono_in(&mut color_system, Weight::Bold), None);
+
+        let digit_only_bytes = rebuild_sfnt(MANROPE, |tables| {
+            tables.retain(|(tag, _)| tag != b"cmap");
+            tables.push((*b"cmap", digit_zero_only_cmap()));
+        });
+        let digit_only_face = synthetic_mono_face(digit_only_bytes, "SyntheticDigitOnlyEmoji");
+        let mut digit_only_db = fontdb::Database::new();
+        digit_only_db.push_face_info(digit_only_face.clone());
+        let mut digit_only_system =
+            FontSystem::new_with_locale_and_db("en-US".to_owned(), digit_only_db);
+        assert_eq!(
+            resolve_mono_in(&mut digit_only_system, Weight::Normal),
+            None
+        );
+        assert_eq!(resolve_mono_in(&mut digit_only_system, Weight::Bold), None);
+
+        let static_bytes = rebuild_sfnt(MANROPE, |tables| {
+            tables.retain(|(tag, _)| tag != b"fvar");
+        });
+        let static_face = synthetic_mono_face(static_bytes, "SyntheticStaticMono");
+        let mut mixed_db = fontdb::Database::new();
+        mixed_db.push_face_info(color_face);
+        mixed_db.push_face_info(digit_only_face);
+        mixed_db.push_face_info(static_face);
+        let mut mixed_system = FontSystem::new_with_locale_and_db("en-US".to_owned(), mixed_db);
+        assert_eq!(
+            resolve_mono_in(&mut mixed_system, Weight::Normal),
+            Some(("SyntheticStaticMono".to_owned(), Weight::Normal))
+        );
+        assert_eq!(
+            resolve_mono_in(&mut mixed_system, Weight::Bold),
             Some(("SyntheticStaticMono".to_owned(), Weight::Normal))
         );
     }

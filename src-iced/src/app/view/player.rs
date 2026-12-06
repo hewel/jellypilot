@@ -2932,7 +2932,9 @@ mod tests {
         Cache::new(),
         &mut r,
       );
-      let (hover, drag_end) = (Point::new(300.0, 32.0), Point::new(450.0, 32.0));
+      // Keep both drag points inside the 600px rail even on fontless hosts where
+      // `.notdef` fallback glyphs expand timestamp labels to 1.0em width.
+      let (hover, drag_end) = (Point::new(260.0, 32.0), Point::new(380.0, 32.0));
       let hover_msgs = dispatch(
         &mut ui,
         &mut r,

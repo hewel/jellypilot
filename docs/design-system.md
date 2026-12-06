@@ -208,7 +208,7 @@ JellyPilot bundles complete, unmodified local variable TrueType fonts under `cra
 - `DISPLAY_FONT` selects `Manrope V5` at weight 400 (`Weight::Normal`) for page-level and hero titles.
 - `HEADING_FONT` selects `Manrope V5` at weight 500 (`Weight::Medium`) for section headings and emphasized labels.
 - `DEFAULT_LINE_HEIGHT` sets relative line height `1.3`.
-- `MONO_FONT` uses `Font::MONOSPACE`. Runtime callers prefer `resolved_mono_font()` and `resolved_bold_mono_font()`, which pick a concrete system monospace family verified for weight support in `cosmic-text`. Mixed CJK and symbol strings then retain monospace metrics.
+- `MONO_FONT` uses `Font::MONOSPACE`. Runtime callers prefer `resolved_mono_font()` and `resolved_bold_mono_font()`, which pick a concrete non-color system monospace family verified for ASCII text coverage and weight support in `cosmic-text`, skipping emoji or symbol fonts flagged as fixed-pitch. Mixed CJK and symbol strings then retain monospace metrics.
 
 `jellypilot_ui::fonts::initialize()` runs before application construction. It loads both bundled TTF files into iced's shared font system and removes conflicting system-installed faces with the same family names. It registers runtime descriptors at weights 300, 400, and 500 alongside each font's original default weight (200 and 330). It then installs `BundledFallback` with `MiSans VF` ahead of platform Han and common fallbacks. Both typefaces stay loaded in both UI Languages so mixed Chinese and English text shapes consistently. Native system tray menus remain governed by platform typography.
 
