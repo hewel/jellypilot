@@ -115,6 +115,10 @@ jobs:
             platform: macos
             format: dmg
             asset: '*.dmg'
+          - os: macos-15-intel
+            platform: macos-x86_64
+            format: dmg
+            asset: '*.dmg'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.0
