@@ -32,6 +32,7 @@ pub(crate) fn observe_image<'a>(
       axis,
     }),
     grid_epoch: None,
+    active: true,
   })
 }
 
@@ -40,11 +41,16 @@ pub(crate) fn observe_image<'a>(
 /// iced's scrollable input dispatch discards ancestor clips and can skip children.
 /// An operation after dispatch instead visits every marker with the final offsets,
 /// without replaying input, requesting redraws, or relying on visible-child updates.
-pub(crate) fn observe_images(content: Element<'_, Message>) -> Element<'_, Message> {
+///
+/// While `active` is `false` (e.g. a window is hidden or not yet admitted, or the
+/// client is disconnected), the root observer clears its deduplication inventory
+/// instead of recording observations that `observe_image` would drop.
+pub(crate) fn observe_images(content: Element<'_, Message>, active: bool) -> Element<'_, Message> {
   iced::advanced::Widget::_boxed(Observer {
     content,
     image: None,
     grid_epoch: None,
+    active,
   })
 }
 
@@ -58,6 +64,7 @@ pub(crate) fn observe_grid_viewport(
     content,
     image: None,
     grid_epoch: Some((epoch, viewport_revision)),
+    active: true,
   })
 }
 
@@ -90,6 +97,7 @@ struct Observer<'a> {
   content: Element<'a, Message>,
   image: Option<Identity>,
   grid_epoch: Option<(u64, u64)>,
+  active: bool,
 }
 
 impl widget::Meta for Observer<'_> {
@@ -156,11 +164,12 @@ impl Widget<Message, Theme, iced::Renderer> for Observer<'_> {
       viewport,
     );
     if self.image.is_none() && self.grid_epoch.is_none() {
-      let inventory = tree
-        .state
-        .downcast_mut::<State>()
-        .inventory
-        .get_or_insert_default();
+      let state = tree.state.downcast_mut::<State>();
+      if !self.active {
+        state.inventory = None;
+        return;
+      }
+      let inventory = state.inventory.get_or_insert_default();
       inventory.begin();
       self.content.operate(
         &mut tree.children[0],
@@ -774,6 +783,77 @@ mod tests {
         epoch: 8,
         ..
       })]
+    ));
+  }
+
+  #[tokio::test]
+  async fn inactive_root_does_not_deduplicate_initial_visible_images() {
+    use iced::advanced::renderer::Headless as _;
+    use iced::widget::{space, Widget as _};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    let build_page = |active| {
+      observe_images(
+        observe_image(
+          space::horizontal().width(100).height(100).boxed(),
+          ArtworkSurface::Home,
+          5,
+          ImageSpec {
+            key: "poster-1".into(),
+            image_id: "img-1".into(),
+            size_class: ArtworkSizeClass::Card,
+            derived: DerivedArtwork::default(),
+          },
+          ImageAxis::Horizontal,
+        ),
+        active,
+      )
+    };
+
+    let mut renderer = iced::Renderer::new(renderer::Settings::default(), Some("tiny-skia"))
+      .await
+      .expect("renderer");
+    let size = Size::new(200.0, 200.0);
+    let redraw = Event::Window(iced::window::Event::RedrawRequested(
+      iced::time::Instant::now(),
+    ));
+
+    // Pass 1: hidden / unadmitted window (active = false) must emit nothing
+    // and leave no deduplicated entries in Inventory.
+    let mut ui = UserInterface::build(build_page(false), size, Cache::new(), &mut renderer);
+    let mut bus = iced::advanced::shell::Bus::new();
+    ui.update(
+      &iced::window::Headless,
+      &iced::advanced::shell::Waker::noop(),
+      std::slice::from_ref(&redraw),
+      mouse::Cursor::Unavailable,
+      &mut renderer,
+      &mut bus,
+    );
+    assert!(bus.drain().next().is_none());
+
+    // Pass 2: once active = true, the same epoch/key must immediately emit
+    // ImageObserved without requiring a menu switch to bump the epoch.
+    let cache = ui.into_cache();
+    let mut ui = UserInterface::build(build_page(true), size, cache, &mut renderer);
+    let mut bus = iced::advanced::shell::Bus::new();
+    ui.update(
+      &iced::window::Headless,
+      &iced::advanced::shell::Waker::noop(),
+      std::slice::from_ref(&redraw),
+      mouse::Cursor::Unavailable,
+      &mut renderer,
+      &mut bus,
+    );
+    let messages: Vec<_> = bus.drain().map(|(message, _)| message).collect();
+    assert!(matches!(
+      messages.as_slice(),
+      [Message::ImageObserved {
+        surface: ArtworkSurface::Home,
+        epoch: 5,
+        priority: Some(ImagePriority::Visible),
+        ..
+      }]
     ));
   }
 }

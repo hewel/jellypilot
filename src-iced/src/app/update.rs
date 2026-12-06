@@ -446,6 +446,26 @@ pub(super) fn route_message(state: &mut State, message: Message) -> Task<Message
           full.personal_lists.artwork.clear();
         }
       } else if matches!(message, WindowMessage::ShowRequested(_)) || !visible_before {
+        if !visible_before {
+          if let Some(full) = state.full.as_mut() {
+            full.home.artwork.clear();
+            full.browse.artwork.clear();
+            full.detail.artwork.clear();
+            full.personal_lists.artwork.clear();
+            if state.kernel.connection == ConnectionPhase::Connected
+              && state.shell.destination == Destination::Home
+              && !full.home.data.has_ready_content()
+              && !full
+                .home
+                .data
+                .rows()
+                .iter()
+                .any(|row| matches!(row.items, jellypilot_core::LoadState::Loading))
+            {
+              tasks.push(home::start_load(&mut full.home, &mut state.kernel));
+            }
+          }
+        }
         tasks.push(playback::resume_artwork(
           &mut state.playback,
           &mut state.kernel,

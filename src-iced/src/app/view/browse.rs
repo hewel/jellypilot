@@ -1683,19 +1683,22 @@ mod tests {
           ImageAxis::Vertical,
         )
       });
-      super::super::image_observer::observe_images(browse_scroll(
-        iced::widget::column![
-          space::vertical().height(40),
-          observe_grid_viewport(grid, 7, 0)
-        ]
-        .boxed(),
-        container(space::horizontal())
-          .width(Fill)
-          .height(56)
+      super::super::image_observer::observe_images(
+        browse_scroll(
+          iced::widget::column![
+            space::vertical().height(40),
+            observe_grid_viewport(grid, 7, 0)
+          ]
           .boxed(),
-        Some(iced::widget::Id::new("grid")),
-        (0, 0),
-      ))
+          container(space::horizontal())
+            .width(Fill)
+            .height(56)
+            .boxed(),
+          Some(iced::widget::Id::new("grid")),
+          (0, 0),
+        ),
+        true,
+      )
     };
 
     let mut renderer = iced::Renderer::new(renderer::Settings::default(), Some("tiny-skia"))

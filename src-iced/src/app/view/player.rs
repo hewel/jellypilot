@@ -2292,7 +2292,11 @@ fn queue_content(state: &State) -> Element<'_, Message> {
     }
   };
   if embedded {
-    observe_images(menu)
+    observe_images(
+      menu,
+      state.shell.images_visible
+        && state.kernel.connection == jellypilot_auth::login::ConnectionPhase::Connected,
+    )
   } else {
     menu
   }
