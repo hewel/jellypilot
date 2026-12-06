@@ -150,6 +150,8 @@ fn browse_view(state: &State) -> Element<'_, AppMessage> {
       .width(Fill)
       .height(Fill)
       .boxed(),
+    state.shell.images_visible
+      && state.kernel.connection == jellypilot_auth::login::ConnectionPhase::Connected,
   )
 }
 

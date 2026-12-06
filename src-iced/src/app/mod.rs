@@ -241,9 +241,11 @@ pub fn view(state: &State, window_id: iced::window::Id) -> iced::Element<'_, Mes
   } else {
     content
   };
+  let images_active = state.shell.images_visible
+    && state.kernel.connection == jellypilot_auth::login::ConnectionPhase::Connected;
   iced::widget::container(jellypilot_ui::widgets::motion::scope(
     jellypilot_ui::widgets::focus_scope::focus_scope(
-      view::image_observer::observe_images(content),
+      view::image_observer::observe_images(content, images_active),
       state.shell.focus_visibility.clone(),
     ),
     enabled,
