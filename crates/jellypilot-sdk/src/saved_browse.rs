@@ -218,6 +218,7 @@ impl Sdk {
         let collection_type = match filter.collection_type {
             VideoLibraryKind::Movies => "movies",
             VideoLibraryKind::TvShows => "tvshows",
+            VideoLibraryKind::Mixed => "mixed",
         };
         let library = libraries
             .into_iter()

@@ -405,18 +405,22 @@ async fn fetch_page(
 }
 
 fn map_entry(key: &Key, raw: Value) -> Result<Entry, JellyfinError> {
-  let expected_type = match key.kind {
-    VideoLibraryKind::Movies => "Movie",
-    VideoLibraryKind::TvShows => "Series",
+  let item_type = raw.get("Type").and_then(Value::as_str);
+  let type_matches = match key.kind {
+    VideoLibraryKind::Movies => item_type == Some("Movie"),
+    VideoLibraryKind::TvShows => item_type == Some("Series"),
+    VideoLibraryKind::Mixed => matches!(item_type, Some("Movie" | "Series")),
   };
-  if raw.get("Type").and_then(Value::as_str) != Some(expected_type) {
+  if !type_matches {
     return Err(failed(
       "Library filter scan returned an unexpected item type",
     ));
   }
   let countries = labels(&raw, "ProductionLocations");
   let genres = labels(&raw, "Genres");
-  let qualities = if key.kind == VideoLibraryKind::Movies {
+  let qualities = if matches!(key.kind, VideoLibraryKind::Movies | VideoLibraryKind::Mixed)
+    && item_type == Some("Movie")
+  {
     qualities(&raw, key.scope.provider)
   } else {
     BTreeSet::new()
