@@ -4596,7 +4596,13 @@ async fn video_library_shortcuts(
     jellyfin_api::apis::user_view_api::GetUserViewsParams {
       user_id: Some(user_id.to_string()),
       include_external_content: Some(false),
-      preset_views: None,
+      // Keep Movies and Tvshows presets so Jellyfin preserves existing shadow
+      // UserView IDs for Saved Filters; unmatched Mixed CollectionFolders are
+      // still returned in the same UserViews response.
+      preset_views: Some(vec![
+        jellyfin_api::models::CollectionType::Movies,
+        jellyfin_api::models::CollectionType::Tvshows,
+      ]),
       include_hidden: Some(false),
     },
   )

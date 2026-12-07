@@ -116,3 +116,30 @@ async fn failed_handoff_preserves_saved_browse_load_and_rename_draft_for_retry()
   .await
   .expect("handoff and retry finish");
 }
+
+#[tokio::test]
+async fn mixed_saved_filter_round_trips_through_saved_fixture() {
+  tokio::time::timeout(Duration::from_secs(5), async {
+    let (mut fx, mut s) = (
+      BrowseFixture::new(),
+      crate::app::update::tests::test_state(),
+    );
+    activate_sdk_fixture(&mut s.kernel, &fx);
+    let draft = SavedBrowseDraft {
+      name: "Mixed Shelf".into(),
+      library_id: LIBRARY.into(),
+      library_name: "Mixed".into(),
+      collection_type: VideoLibraryKind::Mixed,
+      preferences: BrowsePreferences::default(),
+    };
+    let session = open_saved_fixture(&mut s.kernel, &mut fx, draft).await;
+    let snapshot = session.snapshot().expect("mixed saved snapshot");
+    assert_eq!(
+      snapshot.saved.expect("saved state").filter.collection_type,
+      VideoLibraryKind::Mixed
+    );
+    session.close();
+  })
+  .await
+  .expect("mixed saved fixture resolves");
+}

@@ -779,6 +779,51 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn mixed_library_filters_extract_movie_quality_only_and_keep_series_for_country_and_genre()
+  {
+    for provider in [Jellyfin, Emby] {
+      let film = movie(0, "Japan");
+      let mut series = movie(1, "France");
+      series["Type"] = json!("Series");
+      series["Name"] = json!("Series 1");
+      series["MediaSources"] = json!([
+        {"Id": "ignored", "MediaStreams": [{"Type": "Video", "Height": 720}]}
+      ]);
+      let (srv, c) = queued(provider, vec![page(vec![film, series], 0, 2)]).await;
+      let mut req = request();
+      req.collection_type = VideoLibraryKind::Mixed;
+
+      let opts = c
+        .library()
+        .filter_options(req.library_id.clone(), VideoLibraryKind::Mixed)
+        .await
+        .unwrap();
+      assert_eq!(opts.qualities, [VideoLibraryQuality::Uhd]);
+      assert_eq!(opts.countries, ["France", "Japan"]);
+      assert_eq!(opts.genres, ["Drama"]);
+
+      req.filters = VideoLibraryFilters {
+        genre: Some("Drama".into()),
+        ..VideoLibraryFilters::default()
+      };
+      let by_genre = browse(&c, req.clone()).await.unwrap();
+      assert_eq!(names(&by_genre), ["Movie 0", "Series 1"]);
+
+      req.filters = VideoLibraryFilters {
+        quality: Some(VideoLibraryQuality::Uhd),
+        ..VideoLibraryFilters::default()
+      };
+      let by_quality = browse(&c, req).await.unwrap();
+      assert_eq!(names(&by_quality), ["Movie 0"]);
+
+      let reqs = srv.take_requests();
+      assert_eq!(reqs.len(), 1);
+      assert_eq!(reqs[0].q("IncludeItemTypes"), Some("Movie,Series"));
+      assert!(reqs[0].q("MediaTypes").is_none());
+    }
+  }
+
+  #[tokio::test]
   async fn facet_scan_preserves_an_active_restricted_browse_snapshot() {
     let items = vec![movie(0, "Japan"), movie(1, "Japan"), movie(2, "Japan")];
     let (srv, c) = queued(
