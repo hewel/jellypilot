@@ -37,12 +37,25 @@ pub(crate) async fn open_saved_fixture(
   fixture: &mut BrowseFixture,
   draft: SavedBrowseDraft,
 ) -> Arc<BrowseSession> {
-  let ctype = match draft.collection_type {
-    jellypilot_media_server::VideoLibraryKind::Movies => "movies",
-    jellypilot_media_server::VideoLibraryKind::TvShows => "tvshows",
-    jellypilot_media_server::VideoLibraryKind::Mixed => "mixed",
+  let lib = match draft.collection_type {
+    jellypilot_media_server::VideoLibraryKind::Movies => serde_json::json!({
+      "Id": draft.library_id,
+      "Name": draft.library_name,
+      "Type": "CollectionFolder",
+      "CollectionType": "movies",
+    }),
+    jellypilot_media_server::VideoLibraryKind::TvShows => serde_json::json!({
+      "Id": draft.library_id,
+      "Name": draft.library_name,
+      "Type": "CollectionFolder",
+      "CollectionType": "tvshows",
+    }),
+    jellypilot_media_server::VideoLibraryKind::Mixed => serde_json::json!({
+      "Id": draft.library_id,
+      "Name": draft.library_name,
+      "Type": "CollectionFolder",
+    }),
   };
-  let lib = serde_json::json!({"Id": draft.library_id, "Name": draft.library_name, "CollectionType": ctype});
   let tok = kernel.sdk.new_operation_token().unwrap();
   let filter = kernel
     .sdk

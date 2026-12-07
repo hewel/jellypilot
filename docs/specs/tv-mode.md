@@ -61,7 +61,7 @@ Opening **Filters** displays a draft panel anchored at the top-right safe inset.
 Filter options follow strict source-data rules:
 
 - Quality, production country, and genre values come only from the active library's metadata. Audio language and UI locale never stand in for production country.
-- Series libraries have no episode-wide quality index and expose only country and genre filters.
+- Series libraries have no episode-wide quality index and expose only country and genre filters. Mixed Movies and Shows libraries expose country and genre filters across both movies and series and extract quality options only from movies; selecting a quality filter excludes series, and a Mixed library with no movie video metadata reports quality unavailable.
 - Nominal HD (1280), Full HD (1920), and 4K (3840) bands use source width with height fallback (720, 1080, and 2160). Cropped widescreen 4K stays classified as 4K.
 - **4K Dolby Vision** requires both 4K resolution and Dolby Vision metadata on the same video stream or version.
 

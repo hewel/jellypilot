@@ -686,3 +686,85 @@ fn saved_adoption_rechecks_delivery_after_completed_worker_waits_unpolled() {
         });
     }
 }
+
+#[tokio::test]
+async fn mixed_saved_filter_and_existing_preset_movies_filter_coexist_on_jellyfin() {
+    let (url, mut requests, _server) = controlled_http_server().await;
+    let (sdk, _dir) = test_sdk();
+    sdk.adopt_test_session(test_session("ada", &url));
+
+    let movies_shadow_id = "00000000000000000000000000000010";
+    let mixed_folder_id = "00000000000000000000000000000020";
+    let mut movies_draft = draft("Existing Movies");
+    movies_draft.library_id = movies_shadow_id.to_owned();
+    let movies_filter = sdk
+        .saved_browse_save(sdk.new_operation_token().unwrap(), movies_draft)
+        .await
+        .unwrap();
+
+    let mixed_draft = SavedBrowseDraft {
+        name: "Mixed All".to_owned(),
+        library_id: mixed_folder_id.to_owned(),
+        collection_type: VideoLibraryKind::Mixed,
+        library_name: "Mixed".to_owned(),
+        preferences: BrowsePreferences::default(),
+    };
+    let mixed_filter = sdk
+        .saved_browse_save(sdk.new_operation_token().unwrap(), mixed_draft)
+        .await
+        .unwrap();
+
+    // Realistic Jellyfin /UserViews response when presetViews=movies,tvshows:
+    // preset-matched libraries return a shadow UserView ID while unmatched Mixed
+    // libraries return a CollectionFolder with omitted CollectionType.
+    let dir_json = serde_json::json!({
+        "Items": [
+            {"Id": movies_shadow_id, "Name": "Movies", "CollectionType": "movies", "Type": "UserView"},
+            {"Id": mixed_folder_id, "Name": "Mixed", "Type": "CollectionFolder"}
+        ]
+    })
+    .to_string();
+
+    for (filter_id, expected_kind) in [
+        (movies_filter.id, VideoLibraryKind::Movies),
+        (mixed_filter.id, VideoLibraryKind::Mixed),
+    ] {
+        let dir_reply = dir_json.clone();
+        let (resolved, ()) = tokio::join!(
+            sdk.open_saved_browser(
+                sdk.new_operation_token().unwrap(),
+                filter_id,
+                BrowsePresentation::Desktop
+            ),
+            async {
+                let req = request(&mut requests).await;
+                let line = req.headers.lines().next().unwrap_or_default();
+                assert!(
+                    line.contains("presetViews=movies") && line.contains("presetViews=tvshows"),
+                    "Jellyfin directory refresh must keep Movies/TV presetViews: {line}"
+                );
+                req.reply.send(dir_reply).unwrap();
+            },
+        );
+        let session = resolved.expect("saved filter should apply");
+        let snapshot = session.snapshot().unwrap();
+        assert_eq!(
+            snapshot.saved.unwrap().filter.collection_type,
+            expected_kind
+        );
+        let page = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+            .await
+            .expect("browse page request arrives")
+            .expect("fixture alive");
+        let page_line = page.headers.lines().next().unwrap_or_default();
+        if expected_kind == VideoLibraryKind::Mixed {
+            assert!(
+                page_line.contains("includeItemTypes=Movie")
+                    && page_line.contains("Series")
+                    && !page_line.to_ascii_lowercase().contains("mediatypes="),
+                "Mixed browse should request Movie and Series without MediaTypes: {page_line}"
+            );
+        }
+        session.close();
+    }
+}
