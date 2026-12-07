@@ -437,6 +437,7 @@ pub(super) fn route_message(state: &mut State, message: Message) -> Task<Message
         }
         _ => None,
       };
+      let became_visible = state.shell.images_visible && !visible_before;
       if !state.shell.images_visible {
         playback::suspend_artwork(&mut state.playback);
         if let Some(full) = state.full.as_mut() {
@@ -446,24 +447,12 @@ pub(super) fn route_message(state: &mut State, message: Message) -> Task<Message
           full.personal_lists.artwork.clear();
         }
       } else if matches!(message, WindowMessage::ShowRequested(_)) || !visible_before {
-        if !visible_before {
+        if became_visible {
           if let Some(full) = state.full.as_mut() {
             full.home.artwork.clear();
             full.browse.artwork.clear();
             full.detail.artwork.clear();
             full.personal_lists.artwork.clear();
-            if state.kernel.connection == ConnectionPhase::Connected
-              && state.shell.destination == Destination::Home
-              && !full.home.data.has_ready_content()
-              && !full
-                .home
-                .data
-                .rows()
-                .iter()
-                .any(|row| matches!(row.items, jellypilot_core::LoadState::Loading))
-            {
-              tasks.push(home::start_load(&mut full.home, &mut state.kernel));
-            }
           }
         }
         tasks.push(playback::resume_artwork(
@@ -564,6 +553,23 @@ pub(super) fn route_message(state: &mut State, message: Message) -> Task<Message
             tasks.push(shell::navigate(state, Destination::NowPlaying));
           }
           tasks.push(play);
+        }
+      }
+      // Retry an unready Video Home only after deferred playback navigation
+      // resolves the final destination, so a playback-driven Show never starts
+      // a Home load that is immediately invalidated.
+      if became_visible && state.images_active() && state.shell.destination == Destination::Home {
+        if let Some(full) = state.full.as_mut() {
+          if !full.home.data.has_ready_content()
+            && !full
+              .home
+              .data
+              .rows()
+              .iter()
+              .any(|row| matches!(row.items, jellypilot_core::LoadState::Loading))
+          {
+            tasks.push(home::start_load(&mut full.home, &mut state.kernel));
+          }
         }
       }
       if let Some(error) = pause_failure {
@@ -1004,7 +1010,7 @@ fn observe_image(
   priority: Option<super::artwork::ImagePriority>,
 ) -> Task<Message> {
   use super::artwork::ArtworkSurface;
-  if !state.shell.images_visible || !matches!(state.kernel.connection, ConnectionPhase::Connected) {
+  if !state.images_active() {
     return Task::none();
   }
   if surface == ArtworkSurface::PlayerQueue {
@@ -1407,6 +1413,8 @@ pub(crate) mod tests {
 
     let mut r = software_renderer().await;
     let (bounds, win) = (Size::new(1349.0, 731.0), iced::window::Id::unique());
+    s.shell.window_id = Some(win);
+    s.shell.images_visible = true;
     s.shell.window_size = bounds;
     let (cur, mut cache) = (
       mouse::Cursor::Available(Point::new(800.0, 450.0)),
@@ -1546,5 +1554,123 @@ pub(crate) mod tests {
       let stays = matches!(kind, "add-account" | "confirmation");
       assert!(s.shell.settings_open == stays && !accounts::blocking_modal(&s.accounts));
     }
+  }
+
+  #[tokio::test]
+  async fn login_before_window_admission_keeps_images_inactive_until_show_and_skips_home_retry_on_playback_show(
+  ) {
+    use crate::app::artwork::{ArtworkSurface, ImagePriority, ImageSpec};
+    use crate::app::test_support::{activate_sdk_fixture, BrowseFixture};
+    use jellypilot_media_server::artwork::{ArtworkRaster, ArtworkSizeClass, DerivedArtwork};
+    use std::sync::atomic::Ordering;
+
+    // Part A: normal cold boot before window admission keeps images inactive
+    // even after login succeeds, then activates images and retries unready Home
+    // once ShowRequested(Some(win)) admits the window.
+    let (mut s, fx) = (test_state(), BrowseFixture::new());
+    activate_sdk_fixture(&mut s.kernel, &fx);
+    s.kernel.connection = ConnectionPhase::Connected;
+    let win = iced::window::Id::unique();
+    s.shell.pending_window_id = Some(win);
+    assert!(!s.images_active());
+
+    let server_url = fx.server_url();
+    let image_id = jellypilot_media_server::image_id_for_url(
+      jellypilot_media_server::MediaServerProvider::Jellyfin,
+      server_url,
+      format!("{server_url}/Items/one/Images/Primary"),
+      jellypilot_media_server::ImageRefKind::Artwork,
+    )
+    .expect("signed image");
+    let raster = ArtworkRaster::from_raw_for_test(2, 3, vec![255; 24]);
+    s.kernel
+      .artwork_adapter
+      .seed_raster_for_test(&image_id, ArtworkSizeClass::Card, raster);
+    let spec = ImageSpec {
+      key: "home-poster".into(),
+      image_id,
+      size_class: ArtworkSizeClass::Card,
+      derived: DerivedArtwork::default(),
+    };
+    let before_epoch = s.full.as_ref().unwrap().home.artwork.epoch();
+    drop(update(
+      &mut s,
+      Message::ImageObserved {
+        surface: ArtworkSurface::Home,
+        epoch: before_epoch,
+        spec: spec.clone(),
+        priority: Some(ImagePriority::Visible),
+      },
+    ));
+    assert!(s.full.as_ref().unwrap().home.artwork.is_empty());
+
+    drop(update(
+      &mut s,
+      Message::Window(WindowMessage::ShowRequested(Some(win))),
+    ));
+    assert!(s.images_active());
+    let after_epoch = s.full.as_ref().unwrap().home.artwork.epoch();
+    assert_ne!(after_epoch, before_epoch);
+    assert!(s
+      .full
+      .as_ref()
+      .unwrap()
+      .home
+      .data
+      .rows()
+      .iter()
+      .any(|row| matches!(row.items, jellypilot_core::LoadState::Loading)));
+
+    drop(update(
+      &mut s,
+      Message::ImageObserved {
+        surface: ArtworkSurface::Home,
+        epoch: after_epoch,
+        spec: spec.clone(),
+        priority: Some(ImagePriority::Visible),
+      },
+    ));
+    assert!(s
+      .full
+      .as_ref()
+      .unwrap()
+      .home
+      .artwork
+      .get(&spec.key)
+      .is_some());
+
+    // Part B: deferred playback Show navigates to NowPlaying before the Home
+    // retry check so no invalidated Home load is spawned.
+    let mut pb = active_intro_prompt_state();
+    activate_sdk_fixture(&mut pb.kernel, &fx);
+    pb.kernel.connection = ConnectionPhase::Connected;
+    pb.shell.ui_mode = jellypilot_core::config::UiMode::Tv;
+    pb.shell.destination = Destination::Home;
+    pb.shell.window_id = None;
+    pb.shell.images_visible = false;
+    pb.playback.presentation_hold.store(true, Ordering::Release);
+    pb.playback.view.now_playing.as_mut().unwrap().paused = true;
+
+    drop(update(
+      &mut pb,
+      Message::Tray(crate::tray::TrayAction::PlayPause),
+    ));
+    assert!(playback::play_pending(&pb.playback));
+    let pb_win = iced::window::Id::unique();
+    pb.shell.pending_window_id = Some(pb_win);
+    drop(update(
+      &mut pb,
+      Message::Window(WindowMessage::ShowRequested(Some(pb_win))),
+    ));
+    assert_eq!(pb.shell.destination, Destination::NowPlaying);
+    assert!(!pb
+      .full
+      .as_ref()
+      .unwrap()
+      .home
+      .data
+      .rows()
+      .iter()
+      .any(|row| matches!(row.items, jellypilot_core::LoadState::Loading)));
   }
 }

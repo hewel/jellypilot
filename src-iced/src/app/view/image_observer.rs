@@ -855,5 +855,44 @@ mod tests {
         ..
       }]
     ));
+
+    // Pass 3: becoming inactive must clear the populated Inventory rather than
+    // leaving stale entries behind.
+    let cache = ui.into_cache();
+    let mut ui = UserInterface::build(build_page(false), size, cache, &mut renderer);
+    let mut bus = iced::advanced::shell::Bus::new();
+    ui.update(
+      &iced::window::Headless,
+      &iced::advanced::shell::Waker::noop(),
+      std::slice::from_ref(&redraw),
+      mouse::Cursor::Unavailable,
+      &mut renderer,
+      &mut bus,
+    );
+    assert!(bus.drain().next().is_none());
+
+    // Pass 4: reactivating with the same cache, key, and epoch must re-emit
+    // ImageObserved because Pass 3 cleared Inventory.
+    let cache = ui.into_cache();
+    let mut ui = UserInterface::build(build_page(true), size, cache, &mut renderer);
+    let mut bus = iced::advanced::shell::Bus::new();
+    ui.update(
+      &iced::window::Headless,
+      &iced::advanced::shell::Waker::noop(),
+      std::slice::from_ref(&redraw),
+      mouse::Cursor::Unavailable,
+      &mut renderer,
+      &mut bus,
+    );
+    let messages: Vec<_> = bus.drain().map(|(message, _)| message).collect();
+    assert!(matches!(
+      messages.as_slice(),
+      [Message::ImageObserved {
+        surface: ArtworkSurface::Home,
+        epoch: 5,
+        priority: Some(ImagePriority::Visible),
+        ..
+      }]
+    ));
   }
 }

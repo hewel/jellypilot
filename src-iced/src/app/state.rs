@@ -829,6 +829,14 @@ impl State {
     self.shell.ui_mode == jellypilot_core::config::UiMode::Tv
   }
 
+  /// True when an admitted window is visible and connected to a media server,
+  /// allowing Library Image observation and demand.
+  pub(crate) fn images_active(&self) -> bool {
+    self.shell.window_id.is_some()
+      && self.shell.images_visible
+      && self.kernel.connection == jellypilot_auth::login::ConnectionPhase::Connected
+  }
+
   /// Dismisses the kernel toast and clears the playback surface's notice;
   /// cross-surface so it stays on `State` (ADR 0029).
   pub fn dismiss_toast(&mut self, id: u64) {
