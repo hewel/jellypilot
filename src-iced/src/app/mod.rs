@@ -90,10 +90,10 @@ pub fn boot(
       state.kernel.tray.is_some(),
       smoke,
     );
+  // Keep playback artwork suspended until a native window is admitted via ShowRequested.
+  playback::suspend_artwork(&mut state.playback);
   if start_hidden {
     emit_startup_stage("window-start-hidden");
-    state.shell.images_visible = false;
-    playback::suspend_artwork(&mut state.playback);
   }
   let mut tasks = vec![
     login::load_saved_profiles(&state.login.flow, &state.kernel).map(Message::Login),
@@ -241,11 +241,9 @@ pub fn view(state: &State, window_id: iced::window::Id) -> iced::Element<'_, Mes
   } else {
     content
   };
-  let images_active = state.shell.images_visible
-    && state.kernel.connection == jellypilot_auth::login::ConnectionPhase::Connected;
   iced::widget::container(jellypilot_ui::widgets::motion::scope(
     jellypilot_ui::widgets::focus_scope::focus_scope(
-      view::image_observer::observe_images(content, images_active),
+      view::image_observer::observe_images(content, state.images_active()),
       state.shell.focus_visibility.clone(),
     ),
     enabled,

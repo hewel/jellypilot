@@ -240,7 +240,8 @@ impl Surface {
       pending_close: None,
       close_generation: 0,
       suppressed_window_id: None,
-      images_visible: true,
+      // No native window is admitted yet; ShowRequested(Some(id)) activates image demand.
+      images_visible: false,
       window_size: FULL_DEFAULT_SIZE.into(),
       full_window_size: None,
       player_fullscreen: false,
