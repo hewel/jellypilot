@@ -21,7 +21,7 @@ Command-line overrides and settings follow fixed rules:
 
 ### Embedded MPV playback
 
-Embedded MPV Playback renders inside JellyPilot's native window using the pinned host-enabled `libmpv` fork and an application-owned baseline configuration. On Windows, `tools/embedded-mpv/baseline-windows.conf` configures `hwdec=d3d11va-copy` to decode through D3D11VA and copy frames through system memory into Vulkan. Unsupported codecs or adapters fall back to software decoding inside mpv.
+Embedded MPV Playback renders inside JellyPilot's native window using the pinned host-enabled `libmpv` fork and an application-owned baseline configuration. On Windows, `clients/desktop/embedded-mpv/baseline-windows.conf` configures `hwdec=d3d11va-copy` to decode through D3D11VA and copy frames through system memory into Vulkan. Unsupported codecs or adapters fall back to software decoding inside mpv.
 
 ### External MPV playback
 

@@ -1,0 +1,35 @@
+[workspace]
+# Desktop virtual workspace: the iced frontend plus its display/Vulkan-only crates.
+# Shared display-free domain crates stay in the root workspace so shared/Android
+# builds never resolve the pinned iced vendor tree.
+members = [
+  "crates/jellypilot-iced",
+  "crates/jellypilot-ui",
+  "crates/jellypilot-mpv-host",
+  "crates/jellypilot-launcher",
+]
+resolver = "2"
+
+[workspace.dependencies]
+# Exact published fork revision: clients/desktop/iced-source.json.
+# The dispatcher materializes this repository-relative tree before invoking Cargo.
+iced = { path = "../../target/vendor/iced", features = ["advanced", "advanced-shaping", "image", "svg", "tokio"] }
+iced_runtime = { path = "../../target/vendor/iced/runtime" }
+iced_renderer = { path = "../../target/vendor/iced/renderer" }
+iced_wgpu = { path = "../../target/vendor/iced/wgpu" }
+iced_mpv_preview = { path = "../../target/vendor/iced/mpv_preview" }
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/hewel/jellypilot"
+rust-version = "1.100"
+version = "2.2.7"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+disallowed_methods = "warn"
+disallowed_types = "warn"

@@ -4,19 +4,19 @@ The Android client is an independent native Kotlin and Jetpack Compose applicati
 
 ## Module layout and toolchain
 
-The Android build contains three Gradle modules under `android/` backed by two shared Rust crates in the root Cargo workspace. The root workspace excludes desktop iced crates so Android builds never require `target/vendor/iced` or desktop MPV staging.
+The Android build contains three Gradle modules under `clients/android/` backed by two shared Rust crates in the root Cargo workspace. The root workspace excludes `clients/desktop` so Android builds never require `target/vendor/iced` or desktop MPV staging.
 
 | Module | Responsibility |
 | --- | --- |
-| `android/app` | Compose screens, navigation, ViewModels, MediaSession wiring, Coil artwork, and Android lifecycle integration. |
-| `android/core-bridge` | Kotlin SDK wrapper (`CoreBridge.kt`), generated UniFFI bindings, `libjellypilot_ffi.so`, and Keystore-backed credential storage (`KeystoreCredentialStore.kt`). |
-| `android/player-mpv` | Thin JNI bindings (`MpvJni.kt`, CMake `jellypilot_player`), `libmpv` host (`MpvPlayerHost.kt`), `SurfaceView` wrapper (`MpvSurfaceView.kt`), Media3 `SimpleBasePlayer` adapter (`MpvMedia3Player.kt`), and subtitle timing session (`SubtitleTiming.kt`). |
+| `clients/android/app` | Compose screens, navigation, ViewModels, MediaSession wiring, Coil artwork, shared `assets/ui/` fonts and icons, and Android lifecycle integration. |
+| `clients/android/core-bridge` | Kotlin SDK wrapper (`CoreBridge.kt`), generated UniFFI bindings, `libjellypilot_ffi.so`, and Keystore-backed credential storage (`KeystoreCredentialStore.kt`). |
+| `clients/android/player-mpv` | Thin JNI bindings (`MpvJni.kt`, CMake `jellypilot_player`), `libmpv` host (`MpvPlayerHost.kt`), `SurfaceView` wrapper (`MpvSurfaceView.kt`), Media3 `SimpleBasePlayer` adapter (`MpvMedia3Player.kt`), and subtitle timing session (`SubtitleTiming.kt`). |
 | `crates/jellypilot-sdk` | Shared account, browse, collection, playback, and remote business orchestration consumed directly by desktop and through FFI by Android. |
 | `crates/jellypilot-ffi` | UniFFI conversion layer, async operations, typed errors, and object lifetime management. |
 
 ### Pinned toolchain and packaging requirements
 
-Dependency versions are authoritative in `android/gradle/libs.versions.toml`, `android/app/build.gradle.kts`, `android/gradle/wrapper/gradle-wrapper.properties`, `tools/android/mpv-deps.json`, and `Cargo.lock`:
+Dependency versions are authoritative in `clients/android/gradle/libs.versions.toml`, `clients/android/app/build.gradle.kts`, `clients/android/gradle/wrapper/gradle-wrapper.properties`, `clients/android/mpv/mpv-deps.json`, and `Cargo.lock`:
 
 | Component | Pinned value |
 | --- | --- |
@@ -36,7 +36,7 @@ Dependency versions are authoritative in `android/gradle/libs.versions.toml`, `a
 | Target ABI | `arm64-v8a` only |
 | Native library packaging | Uncompressed (`useLegacyPackaging = false`), 16 KB ELF load-segment alignment, 16 KB ZIP alignment, debug symbols retained |
 
-The native `libmpv` pipeline (`tools/android/mpv-deps.json`) builds the pinned `mpv` fork as a shared library with Vulkan-first `gpu-next` and GLES fallback. Lua and curl are disabled, and the Android forced-demuxer-directory patch is applied. Transitive native pins are `ffmpeg 9.0`, `libplacebo 7.387.0`, `glslang 16.6.0`, `libass 0.17.5`, `dav1d 1.5.4`, and `mbedtls 3.6.7`. Text shaping and XML pins are `freetype2 2.14.3`, `fontconfig 2.18.2`, `fribidi 1.0.16`, `harfbuzz 14.3.1`, `libunibreak 7.0`, and `libxml2 2.15.3`.
+The native `libmpv` pipeline (`clients/android/mpv/mpv-deps.json`) builds the pinned `mpv` fork as a shared library with Vulkan-first `gpu-next` and GLES fallback. Lua and curl are disabled, and the Android forced-demuxer-directory patch is applied. Transitive native pins are `ffmpeg 9.0`, `libplacebo 7.387.0`, `glslang 16.6.0`, `libass 0.17.5`, `dav1d 1.5.4`, and `mbedtls 3.6.7`. Text shaping and XML pins are `freetype2 2.14.3`, `fontconfig 2.18.2`, `fribidi 1.0.16`, `harfbuzz 14.3.1`, `libunibreak 7.0`, and `libxml2 2.15.3`.
 
 ## Shared SDK and Kotlin ownership
 
@@ -48,8 +48,8 @@ Desktop and Android share one implementation of business rules in `jellypilot-sd
 | `BrowseSession` paging admission, superseded HTTP cancellation, stale-result rejection, and confirmed user-data reconciliation | `jellypilot-sdk` (Android supplies viewport demand and renders bounded sparse snapshots) |
 | `item_actions` per-item admission for Favorite, Played, and Watchlist writes | `jellypilot-sdk` (server flags update only after server acceptance) |
 | Playback planning, track preference resolution, reporting cadence, Intro Skipper policy, and remote command translation | `jellypilot-sdk` and domain crates |
-| `libmpv` instance, JNI event handling, Android `Surface` attachment, and foreground eligibility | `android/player-mpv` and `android/app` |
-| Media3 `SimpleBasePlayer` and `MediaSession` system media integration | `android/player-mpv` and `android/app` |
+| `libmpv` instance, JNI event handling, Android `Surface` attachment, and foreground eligibility | `clients/android/player-mpv` and `clients/android/app` |
+| Media3 `SimpleBasePlayer` and `MediaSession` system media integration | `clients/android/player-mpv` and `clients/android/app` |
 | Protected credential storage and app-private directories | Kotlin host adapter (Android Keystore keys and encrypted private files outside backup storage) |
 | Android theme, navigation, and gesture preferences | Kotlin platform storage (one authoritative copy per setting) |
 | Shared business preferences and local recovery rules | Rust SDK with platform-provided storage roots |

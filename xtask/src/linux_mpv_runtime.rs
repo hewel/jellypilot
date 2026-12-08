@@ -601,8 +601,9 @@ pub fn build(source: Option<&Path>) -> Result<()> {
     .prefix("linux-runtime-")
     .tempdir_in(&root)?
     .keep();
-  let pin: Value =
-    serde_json::from_str(include_str!("../../packaging/linux/libplacebo-source.json"))?;
+  let pin: Value = serde_json::from_str(include_str!(
+    "../../clients/desktop/packaging/linux/libplacebo-source.json"
+  ))?;
   let revision = mpv::string(&pin, "revision")?;
   let soname = mpv::string(&pin, "soname")?;
   let mut tools = BTreeMap::new();

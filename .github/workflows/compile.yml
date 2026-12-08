@@ -8,11 +8,11 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain*"
-      - "src-iced/**"
+      - "clients/desktop/**"
       - "crates/**"
       - "assets/icons/**"
+      - "assets/ui/**"
       - "xtask/**"
-      - "tools/embedded-mpv/**"
   pull_request:
     branches: ["main"]
     paths:
@@ -21,11 +21,11 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain*"
-      - "src-iced/**"
+      - "clients/desktop/**"
       - "crates/**"
       - "assets/icons/**"
+      - "assets/ui/**"
       - "xtask/**"
-      - "tools/embedded-mpv/**"
 
 jobs:
   compile:

@@ -26,11 +26,13 @@ const FORBIDDEN_CORE_DEPS: &[&str] = &[
   "zbus",
 ];
 
-const DESKTOP_ONLY_PATHS: &[&str] = &[
-  "crates/jellypilot-ui",
-  "crates/jellypilot-mpv-host",
-  "crates/jellypilot-launcher",
-  "src-iced",
+const DESKTOP_WORKSPACE_PATH: &str = "clients/desktop";
+
+const DESKTOP_PACKAGES: &[&str] = &[
+  "jellypilot-iced",
+  "jellypilot-ui",
+  "jellypilot-mpv-host",
+  "jellypilot-launcher",
 ];
 
 const UNSAFE_ALLOWLISTED_PACKAGES: &[&str] = &["jellypilot-mpv-host", "jellypilot-launcher"];
@@ -229,14 +231,14 @@ fn jellypilot_core_stays_display_and_desktop_free() {
     .collect();
   assert!(
     forbidden.is_empty(),
-    "crates/jellypilot-core must remain display-free (shared with Android via jellypilot-sdk/FFI), but depends on desktop/UI crate(s): {forbidden:?}. Move UI orchestration to src-iced or design-system code to crates/jellypilot-ui."
+    "crates/jellypilot-core must remain display-free (shared with Android via jellypilot-sdk/FFI), but depends on desktop/UI crate(s): {forbidden:?}. Move UI orchestration to clients/desktop/crates/jellypilot-iced or design-system code to clients/desktop/crates/jellypilot-ui."
   );
 }
 
 #[test]
 fn workspace_isolation_and_unsafe_boundaries_hold() {
   let root_toml = read_toml(&root().join("Cargo.toml"));
-  let desktop_toml = read_toml(&root().join("src-iced/Cargo.toml"));
+  let desktop_toml = read_toml(&root().join("clients/desktop/Cargo.toml"));
 
   let members: Vec<&str> = root_toml["workspace"]["members"]
     .as_array()
@@ -251,20 +253,45 @@ fn workspace_isolation_and_unsafe_boundaries_hold() {
     .filter_map(Value::as_str)
     .collect();
 
-  for desktop_pkg in DESKTOP_ONLY_PATHS {
+  assert!(
+    excluded.contains(&DESKTOP_WORKSPACE_PATH),
+    "Root Cargo.toml [workspace.exclude] must exclude desktop workspace {DESKTOP_WORKSPACE_PATH:?}."
+  );
+  assert!(
+    excluded.contains(&"target/vendor/iced"),
+    "Root Cargo.toml [workspace.exclude] must exclude target/vendor/iced."
+  );
+  for member in &members {
     assert!(
-      !members.contains(desktop_pkg),
-      "Root Cargo.toml [workspace.members] must exclude desktop package {desktop_pkg:?} so shared/Android builds never pull the pinned iced fork."
+      !member.starts_with("clients/")
+        && !DESKTOP_PACKAGES
+          .iter()
+          .any(|desktop_pkg| member.ends_with(desktop_pkg)),
+      "Root Cargo.toml [workspace.members] must exclude desktop package {member:?} so shared/Android builds never pull the pinned iced fork."
     );
+  }
+
+  assert!(
+    desktop_toml.get("package").is_none(),
+    "clients/desktop/Cargo.toml must remain a virtual workspace without a root [package]."
+  );
+  let desktop_members: Vec<&str> = desktop_toml["workspace"]["members"]
+    .as_array()
+    .expect("desktop workspace.members array")
+    .iter()
+    .filter_map(Value::as_str)
+    .collect();
+  for desktop_pkg in DESKTOP_PACKAGES {
+    let expected = format!("crates/{desktop_pkg}");
     assert!(
-      excluded.contains(desktop_pkg),
-      "Root Cargo.toml [workspace.exclude] must list desktop package {desktop_pkg:?}."
+      desktop_members.contains(&expected.as_str()),
+      "clients/desktop/Cargo.toml [workspace.members] must include {expected:?}."
     );
   }
 
   for (label, manifest) in [
     ("Cargo.toml", &root_toml),
-    ("src-iced/Cargo.toml", &desktop_toml),
+    ("clients/desktop/Cargo.toml", &desktop_toml),
   ] {
     let unsafe_lint = manifest["workspace"]["lints"]["rust"]["unsafe_code"].as_str();
     assert_eq!(
@@ -274,18 +301,52 @@ fn workspace_isolation_and_unsafe_boundaries_hold() {
     );
   }
 
-  let mut manifests = vec![
-    root().join("src-iced/Cargo.toml"),
-    root().join("xtask/Cargo.toml"),
-  ];
+  let mut manifests = vec![root().join("xtask/Cargo.toml")];
   for entry in fs::read_dir(root().join("crates")).expect("crates directory exists") {
     let path = entry.expect("crates entry").path();
     if path.is_dir()
       && path.file_name().and_then(|n| n.to_str()) != Some("media-server-api")
       && path.join("Cargo.toml").is_file()
     {
-      manifests.push(path.join("Cargo.toml"));
+      let manifest_path = path.join("Cargo.toml");
+      let parsed = read_toml(&manifest_path);
+      if let Some(name) = parsed
+        .get("package")
+        .and_then(|pkg| pkg.get("name"))
+        .and_then(Value::as_str)
+      {
+        assert!(
+          !DESKTOP_PACKAGES.contains(&name),
+          "Desktop-only crate {name:?} must live under clients/desktop/crates/, not root crates/."
+        );
+      }
+      manifests.push(manifest_path);
     }
+  }
+
+  let mut found_desktop = BTreeSet::new();
+  for entry in
+    fs::read_dir(root().join("clients/desktop/crates")).expect("clients/desktop/crates exists")
+  {
+    let path = entry.expect("desktop crates entry").path();
+    if path.is_dir() && path.join("Cargo.toml").is_file() {
+      let manifest_path = path.join("Cargo.toml");
+      let parsed = read_toml(&manifest_path);
+      if let Some(name) = parsed
+        .get("package")
+        .and_then(|pkg| pkg.get("name"))
+        .and_then(Value::as_str)
+      {
+        found_desktop.insert(name.to_owned());
+      }
+      manifests.push(manifest_path);
+    }
+  }
+  for desktop_pkg in DESKTOP_PACKAGES {
+    assert!(
+      found_desktop.contains(*desktop_pkg),
+      "Expected desktop crate {desktop_pkg:?} under clients/desktop/crates/."
+    );
   }
 
   for manifest_path in manifests {
@@ -339,7 +400,10 @@ fn workspace_isolation_and_unsafe_boundaries_hold() {
 #[test]
 fn iced_views_do_not_use_builtin_iced_themes() {
   let mut files = Vec::new();
-  for rel in ["src-iced/src/app/view", "src-iced/src/app/tv"] {
+  for rel in [
+    "clients/desktop/crates/jellypilot-iced/src/app/view",
+    "clients/desktop/crates/jellypilot-iced/src/app/tv",
+  ] {
     collect_rs_files(&root().join(rel), &mut files);
   }
   assert!(!files.is_empty(), "Expected desktop view source files");

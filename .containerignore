@@ -1,5 +1,7 @@
 **
 !rust-toolchain.toml
-!packaging/
-!packaging/linux/
-!packaging/linux/**
+!clients/
+!clients/desktop/
+!clients/desktop/packaging/
+!clients/desktop/packaging/linux/
+!clients/desktop/packaging/linux/**

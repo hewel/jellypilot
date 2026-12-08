@@ -45,7 +45,7 @@ Select the preview above to watch a 65-second recording of startup, library brow
 
 ## Understand what JellyPilot supports
 
-JellyPilot runs on Linux, Windows, and macOS, with a native Kotlin and Compose preview client for Android under `android/`.
+JellyPilot runs on Linux, Windows, and macOS, with a native Kotlin and Compose preview client for Android under `clients/android/`.
 
 - Connect to multiple Jellyfin and Emby servers with Saved Service Profiles, OS keychain credential storage, Quick Connect on Jellyfin, and zero-interruption Profile Switching.
 - Browse movies and series with demand-loaded poster grids, an origin-encoded disk image cache, Saved Filters, server Favorites, a device-local Watchlist, and Watch History with reversible local hiding.
@@ -55,7 +55,7 @@ JellyPilot runs on Linux, Windows, and macOS, with a native Kotlin and Compose p
 - Register on your local network as a controllable Playback Target with bidirectional progress sync, system tray Background Residency, Control-Only Mode, and a living-room PC TV mode (`--tv`).
 - Inspect local health with the in-app **Diagnostics** viewer, opt-in MPV player log capture, and the standalone `jellypilot-diagnostics` console executable.
 
-The Android preview under `android/` shares `jellypilot-sdk` and `jellypilot-ffi` for browsing, accounts, playback reporting, Local Playback Recovery Points, and Remote Controller actions. Tagged releases remain desktop-only until physical-device acceptance and signed Android release delivery complete.
+The Android preview under `clients/android/` shares `jellypilot-sdk` and `jellypilot-ffi` for browsing, accounts, playback reporting, Local Playback Recovery Points, and Remote Controller actions. Tagged releases remain desktop-only until physical-device acceptance and signed Android release delivery complete.
 
 ## Check media server compatibility
 

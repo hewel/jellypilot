@@ -6,15 +6,15 @@ JellyPilot is a native Jellyfin and Emby client with custom-drawn desktop apps f
 
 The repository uses two Cargo workspaces on Rust 1.100.0 (`rust-toolchain.toml`, edition 2021). Splitting them keeps Android and shared Rust builds independent of the pinned desktop UI fork.
 
-The root workspace (`Cargo.toml`) builds display-free domain crates, the shared business SDK, UniFFI bindings, and `xtask`. It excludes every desktop package, the generated OpenAPI crates, and `target/vendor/iced`.
+The root workspace (`Cargo.toml`) builds display-free domain crates, the shared business SDK, UniFFI bindings, and `xtask`. It excludes `clients/desktop`, the generated OpenAPI crates, and `target/vendor/iced`.
 
-The desktop workspace (`src-iced/Cargo.toml`) builds the iced application, the design system, the embedded MPV Vulkan host, and the launcher binaries. It resolves `iced`, `iced_runtime`, `iced_renderer`, `iced_wgpu`, and `iced_mpv_preview` from `target/vendor/iced`, materialized from `tools/embedded-mpv/iced-source.json`.
+The desktop virtual workspace (`clients/desktop/Cargo.toml`) builds the iced application, the design system, the embedded MPV Vulkan host, and the launcher binaries under `clients/desktop/crates/`. It resolves `iced`, `iced_runtime`, `iced_renderer`, `iced_wgpu`, and `iced_mpv_preview` from `target/vendor/iced`, materialized from `clients/desktop/iced-source.json`.
 
 Native Rust `cargo xtask` runs all maintained build, lint, test, and packaging workflows. Java is required only on demand when regenerating OpenAPI clients, and Android Gradle manages its own JDK separately.
 
 ```mermaid
 flowchart LR
-	subgraph Desktop["Desktop workspace (src-iced/Cargo.toml)"]
+	subgraph Desktop["Desktop workspace (clients/desktop/Cargo.toml)"]
 		Launcher["jellypilot-launcher"]
 		App["jellypilot-iced"]
 		UI["jellypilot-ui"]
@@ -42,7 +42,7 @@ flowchart LR
 		MS --> Api
 	end
 
-	subgraph Android["Android client (android/)"]
+	subgraph Android["Android client (clients/android/)"]
 		Compose["Kotlin and Compose UI"]
 		AndroidMpv["JNI libmpv and Media3"]
 	end
@@ -74,11 +74,11 @@ Each package in the repository has one clear boundary:
 | `jellypilot-ffi` | Shared (`Cargo.toml`) | Thin UniFFI conversion layer that exposes `jellypilot-sdk` to Kotlin |
 | `xtask` | Shared (`Cargo.toml`) | Build, check, test, fork preparation, embedded MPV staging, packaging, Android automation, monitoring, and architecture guardrails |
 | `crates/media-server-api` | Excluded generated crates | Checked-in OpenAPI client bindings for Jellyfin and Emby |
-| `jellypilot-ui` | Desktop (`src-iced/Cargo.toml`) | Design tokens, palettes, iced `Catalog` styles, custom widgets, overlay positioning, and Reicon icons |
-| `jellypilot-mpv-host` | Desktop (`src-iced/Cargo.toml`) | Audited Vulkan, libmpv host ABI, DMA-BUF and Win32 import extensions, GPU copy pool, and Linux idle inhibition |
-| `jellypilot-iced` | Desktop (`src-iced/Cargo.toml`) | Safe Rust desktop application shell, screens, tray, subscriptions, embedded compositor, and TV mode |
-| `jellypilot-launcher` | Desktop (`src-iced/Cargo.toml`) | Executable entry points (`jellypilot` and `jellypilot-diagnostics`) plus the two private unsafe graphics handoffs |
-| `android/` | Separate Gradle build | Native Kotlin and Jetpack Compose client, Android Keystore wrapper, JNI libmpv player, and Media3 `MediaSession` |
+| `jellypilot-ui` | Desktop (`clients/desktop/Cargo.toml`) | Design tokens, palettes, iced `Catalog` styles, custom widgets, overlay positioning, and desktop loaders for shared `assets/ui/` fonts, Reicon icons, and brand marks |
+| `jellypilot-mpv-host` | Desktop (`clients/desktop/Cargo.toml`) | Audited Vulkan, libmpv host ABI, DMA-BUF and Win32 import extensions, GPU copy pool, and Linux idle inhibition |
+| `jellypilot-iced` | Desktop (`clients/desktop/Cargo.toml`) | Safe Rust desktop application shell, screens, tray, subscriptions, embedded compositor, and TV mode |
+| `jellypilot-launcher` | Desktop (`clients/desktop/Cargo.toml`) | Executable entry points (`jellypilot` and `jellypilot-diagnostics`) plus the two private unsafe graphics handoffs |
+| `clients/android/` | Separate Gradle build | Native Kotlin and Jetpack Compose client, Android Keystore wrapper, JNI libmpv player, Media3 `MediaSession`, and shared `assets/ui/` fonts and icons |
 
 ### OpenAPI facades, configuration, and credentials
 
@@ -115,11 +115,11 @@ Root `clippy.toml` and `xtask/src/guardrails.rs` enforce architectural invariant
 
 ## Desktop application state and Background Residency
 
-The desktop application in `src-iced` splits state into one shared `Kernel` (`src-iced/src/app/kernel.rs`) plus focused per-module state slices. Top-level `update` routes each message enum directly to its owning module.
+The desktop application in `clients/desktop/crates/jellypilot-iced` splits state into one shared `Kernel` (`clients/desktop/crates/jellypilot-iced/src/app/kernel.rs`) plus focused per-module state slices. Top-level `update` routes each message enum directly to its owning module.
 
 `Kernel` holds cross-module runtime resources only. It owns `SettingsStore`, `Localizer`, `AuthStore`, `Arc<Sdk>`, `HandoffChannel`, and the projected connection state (`client`, `connection`, `connected_identity`, and `active_profile`). It also holds `RequestGate`, `ItemActions`, `Diagnostics`, notices and toasts, undo state, `Tray`, `artwork_adapter`, and `avatar_adapter`. State used by one screen stays private to that module's slice.
 
-Remote Playback Target ownership lives inside `src-iced/src/app/playback/remote.rs` because remote commands share `SessionView` and terminate in playback controller actions. Playback orchestration consumes accepted transitions from `jellypilot-mpv`'s `PlaybackSession` rather than predicting controller acceptance. Disconnect, profile switch, failure, and quit share one serialized remote cleanup path.
+Remote Playback Target ownership lives inside `clients/desktop/crates/jellypilot-iced/src/app/playback/remote.rs` because remote commands share `SessionView` and terminate in playback controller actions. Playback orchestration consumes accepted transitions from `jellypilot-mpv`'s `PlaybackSession` rather than predicting controller acceptance. Disconnect, profile switch, failure, and quit share one serialized remote cleanup path.
 
 ### Single-instance compositions and close lifecycle
 
@@ -145,7 +145,7 @@ All desktop styling uses `jellypilot-ui` tokens, palettes, and iced `Catalog` st
 
 ## Embedded MPV host and Vulkan rendering
 
-Linux defaults to Embedded MPV Playback using the pinned mpv fork in `tools/embedded-mpv/source.json`. Older Linux `config.json` files that recorded External migrate once to Embedded. Windows keeps External MPV as its default and supports Embedded MPV as an explicit opt-in through **Settings** or `--embedded`. macOS supports External MPV only. On Linux, `--external` or **Settings** selects External MPV without losing your external executable or arguments.
+Linux defaults to Embedded MPV Playback using the pinned mpv fork in `clients/desktop/embedded-mpv/source.json`. Older Linux `config.json` files that recorded External migrate once to Embedded. Windows keeps External MPV as its default and supports Embedded MPV as an explicit opt-in through **Settings** or `--embedded`. macOS supports External MPV only. On Linux, `--external` or **Settings** selects External MPV without losing your external executable or arguments.
 
 ### Shared Vulkan device, formats, and scene passes
 
@@ -154,7 +154,7 @@ Linux defaults to Embedded MPV Playback using the pinned mpv fork in `tools/embe
 When supported by the driver, `DeviceContext` enables platform decoder-import extensions on that shared device:
 
 - On Linux, it enables `VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf`, and `VK_EXT_image_drm_format_modifier` for direct VAAPI hardware decoding.
-- On Windows, it enables `VK_KHR_external_memory_win32` and `VK_KHR_external_semaphore_win32`. The Windows baseline (`tools/embedded-mpv/baseline-windows.conf`) requests `hwdec=d3d11va-copy`. Decoded frames copy through system memory before Vulkan upload, and unsupported codecs or GPUs fall back to software decoding.
+- On Windows, it enables `VK_KHR_external_memory_win32` and `VK_KHR_external_semaphore_win32`. The Windows baseline (`clients/desktop/embedded-mpv/baseline-windows.conf`) requests `hwdec=d3d11va-copy`. Decoded frames copy through system memory before Vulkan upload, and unsupported codecs or GPUs fall back to software decoding.
 
 Both Linux and Windows select the window presentation format in this exact order: `Rgb10a2Unorm`, then `Bgra8Unorm`, then `Rgba8Unorm`. sRGB swapchain formats are excluded because mpv outputs gamma-encoded SDR pixels and iced uses `web-colors`, so an sRGB attachment would encode colors twice. Startup logs record the selected format and warn on 8-bit fallback, which can increase visible banding. MPV producer images and the private sampled video texture remain 10-bit `Rgb10a2Unorm` on both platforms.
 
@@ -187,9 +187,9 @@ A fatal target acquire, error release, or GPU synchronization error stops that h
 
 ### Seek preview decoder and Linux software recovery
 
-Desktop embedded seek previews prefer server Trickplay atlases and fall back to independent on-demand decoding through `iced_mpv_preview`. `src-iced/src/preview.rs` binds that decoder to a revocable resolved-source capability so hovering the timeline does not change the main player's clock, pause state, or stream. The runner keeps the preview owner alive until after the iced runtime exits so its worker joins outside UI teardown.
+Desktop embedded seek previews prefer server Trickplay atlases and fall back to independent on-demand decoding through `iced_mpv_preview`. `clients/desktop/crates/jellypilot-iced/src/preview.rs` binds that decoder to a revocable resolved-source capability so hovering the timeline does not change the main player's clock, pause state, or stream. The runner keeps the preview owner alive until after the iced runtime exits so its worker joins outside UI teardown.
 
-On Linux, startup can recover if the initial Embedded window fails Vulkan adapter or surface creation. This applies only outside smoke tests and regression probes, before any compositor initializes. `src-iced/src/recovery.rs` replaces the current process in place via `exec` with `--graphics-recovery --renderer software`. Keeping the same PID keeps AppImage wrapper mounts alive. The recovered window runs the normal interface with software rendering so sign-in and browsing remain usable even with a saved Control-Only preference. Saved settings are not modified, and playback stays unavailable unless you explicitly choose External MPV for that launch.
+On Linux, startup can recover if the initial Embedded window fails Vulkan adapter or surface creation. This applies only outside smoke tests and regression probes, before any compositor initializes. `clients/desktop/crates/jellypilot-iced/src/recovery.rs` replaces the current process in place via `exec` with `--graphics-recovery --renderer software`. Keeping the same PID keeps AppImage wrapper mounts alive. The recovered window runs the normal interface with software rendering so sign-in and browsing remain usable even with a saved Control-Only preference. Saved settings are not modified, and playback stays unavailable unless you explicitly choose External MPV for that launch.
 
 ## Shared business SDK and Android boundary
 
@@ -203,7 +203,7 @@ The SDK enforces five runtime invariants:
 - Scoped requests carry an `OperationToken`. Dropping a caller future does not define business cancellation, and results from an older scope epoch resolve as `SdkError::Stale`.
 - Irreversible account cleanup (such as credential deletion) runs on a dedicated SDK-owned thread guarded by `CommittedCleanup`. Closing the caller cannot abandon teardown halfway.
 
-Desktop constructs `Sdk::with_handle` on its existing Tokio executor and bridges `SdkHooks::before_profile_handoff` to the iced update loop through `HandoffChannel`. Android accesses `jellypilot-sdk` through `jellypilot-ffi`, a thin UniFFI conversion layer that generates Kotlin bindings under `android/core-bridge/build/generated/uniffi`.
+Desktop constructs `Sdk::with_handle` on its existing Tokio executor and bridges `SdkHooks::before_profile_handoff` to the iced update loop through `HandoffChannel`. Android accesses `jellypilot-sdk` through `jellypilot-ffi`, a thin UniFFI conversion layer that generates Kotlin bindings under `clients/android/core-bridge/build/generated/uniffi`.
 
 Android uses Kotlin and Jetpack Compose for UI. Its player module runs a thin JNI bridge to ARM64 `libmpv` hosted on an Android `Surface` inside `AndroidView`. Media3 `SimpleBasePlayer` adapts observed player state into a `MediaSession` so system controls enter the same SDK business path. Video frames and Android `Surface` handles never cross Rust FFI.
 
@@ -215,7 +215,7 @@ Desktop artwork loading separates shared disk coordination, per-consumer decodin
 
 1. Shared disk owner (`ArtworkDiskCache` in `jellypilot-media-server`): application boot creates one `ArtworkDiskCache` and shares it between `artwork_adapter` (library images) and `avatar_adapter` (saved-profile photos). It caches origin-encoded response bytes and MIME types without transcoding or a localhost proxy. Entries are scoped to the media server rather than individual user profiles. Cached image bytes are non-sensitive, while browsing and playback remain permission-checked. Clearing the cache removes disk entries and invalidates disk writes started earlier, without cancelling active UI demand or discarding currently displayed images.
 2. Per-consumer `ArtworkAdapter` (`jellypilot-media-server`): `artwork_adapter` and `avatar_adapter` keep independent auth, demand registries, and memory caches. Each adapter bounds its encoded-byte LRU (32 MiB, 256 entries) and decoded RGBA raster LRU (64 MiB, 512 entries). Admission enforces 24 concurrent loads, a 384 MiB active byte reservation budget, and an 8 MiB maximum response size. Decoding and downsampling run on a blocking thread pool into three render size classes (`Card`, `Hero`, and `Backdrop`). The decoder applies EXIF orientation and rejects animated containers. Callers receive ready RGBA pixels and construct `image::Handle::from_rgba` synchronously instead of queueing through iced's single decode worker.
-3. Demand-owned UI lifecycle (`jellypilot-core::image_lifecycle` and page `ImageCollection` in `src-iced`): a root widget observer measures visible markers on each layout pass. Prefetch covers one viewport before and after along the scroll axis. Visible cold images preempt prefetch with live promotion and demotion. Prefetch warms only the adapter's raster LRU without eagerly creating display handles, and demotion drops display handles. Each consumer holds an RAII demand handle. Dropping one consumer leaves shared work active for others, while dropping the last cancels waiting or interruptible network work. Navigation, mode switches, and hidden windows revoke demand cleanly.
+3. Demand-owned UI lifecycle (`jellypilot-core::image_lifecycle` and page `ImageCollection` in `jellypilot-iced`): a root widget observer measures visible markers on each layout pass. Prefetch covers one viewport before and after along the scroll axis. Visible cold images preempt prefetch with live promotion and demotion. Prefetch warms only the adapter's raster LRU without eagerly creating display handles, and demotion drops display handles. Each consumer holds an RAII demand handle. Dropping one consumer leaves shared work active for others, while dropping the last cancels waiting or interruptible network work. Navigation, mode switches, and hidden windows revoke demand cleanly.
 
 Android runs its own HTTP image fetch, origin-byte disk cache, and bitmap decoding in Kotlin. Rust supplies signed image references, server-origin validation, and fallback selection without passing decoded pixels across FFI.
 
@@ -243,7 +243,7 @@ These core architectural tradeoffs shape the codebase:
 | Decision | Tradeoff and rationale |
 | --- | --- |
 | Custom-drawn iced desktop UI | Trades OS widget inheritance and full native accessibility for one cross-platform Rust UI and full visual control |
-| Two Cargo workspaces | Adds a second lockfile (`src-iced/Cargo.lock`) so Android and shared Rust builds never fetch or build the pinned iced fork |
+| Two Cargo workspaces | Adds a second lockfile (`clients/desktop/Cargo.lock`) so Android and shared Rust builds never fetch or build the pinned iced fork |
 | Separate Kotlin and Compose Android UI | Accepts two presentation stacks to get native Android lifecycle, Media3, and JNI `Surface` integration instead of porting iced |
 | Three-slot Vulkan copy into a private 10-bit texture | Keeps one GPU copy instead of full-chain zero-copy so mpv producer slots stay isolated from iced renderer lifetimes and resize cleanly |
 | Linux `Rgba16Float` scene attachment | Adds one full-window presentation pass in SDR mode to keep video inside iced draw order for clipping, backdrop blur, and clean HDR10 transitions |

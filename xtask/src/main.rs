@@ -13,12 +13,12 @@ mod iced;
 mod linux_mpv_runtime;
 mod monitor;
 mod mpv;
+mod package;
 mod process;
 mod regression;
 mod rust;
 mod util;
 mod windows_dependencies;
-mod windows_package;
 
 #[cfg(test)]
 mod guardrails;
@@ -52,7 +52,7 @@ enum Task {
   Mpv(mpv::Command),
   /// Create platform release packages.
   #[command(subcommand)]
-  Package(windows_package::Command),
+  Package(package::Command),
   /// Build and check the Android client and its native dependencies.
   #[command(subcommand)]
   Android(android::Command),
@@ -79,7 +79,7 @@ fn execute(cli: Cli) -> Result<()> {
     Task::Rust(task) => rust::run(task),
     Task::Iced(task) => iced::run(task),
     Task::Mpv(task) => mpv::run(task),
-    Task::Package(task) => windows_package::run(task),
+    Task::Package(task) => package::run(task),
     Task::Android(task) => android::run(task),
     Task::Api(task) => api::run(task),
     Task::Monitor(args) => monitor::run(args),

@@ -33,7 +33,7 @@ cd jellypilot
 cargo xtask mpv build
 ```
 
-This command fetches the revision pinned in `tools/embedded-mpv/source.json` and stages `target/embedded-mpv/lib/jellypilot/libmpv.so` on Linux (or `libmpv-2.dll` on Windows), `target/embedded-mpv/share/jellypilot/mpv-baseline.conf`, and `target/embedded-mpv/manifest.json`. The build records host compilers and libraries in `manifest.json` rather than producing a portable or bit-reproducible binary.
+This command fetches the revision pinned in `clients/desktop/embedded-mpv/source.json` and stages `target/embedded-mpv/lib/jellypilot/libmpv.so` on Linux (or `libmpv-2.dll` on Windows), `target/embedded-mpv/share/jellypilot/mpv-baseline.conf`, and `target/embedded-mpv/manifest.json`. The build records host compilers and libraries in `manifest.json` rather than producing a portable or bit-reproducible binary.
 
 If your Linux distribution ships an older `libplacebo`, install `libplacebo` 7.387.0 or newer into a private prefix instead of replacing system packages. Pass `PKG_CONFIG_PATH` when building mpv and `LD_LIBRARY_PATH` when running or testing, and keep that prefix on disk:
 
@@ -53,7 +53,7 @@ If you need custom Vulkan headers, pass `CFLAGS=-I/absolute/sdk/include` explici
 cargo xtask iced build --release
 ```
 
-Maintained Cargo tasks materialize `target/vendor/iced` automatically from `tools/embedded-mpv/iced-source.json`. To fetch committed contents from a clean local iced checkout without modifying it, run `cargo xtask iced prepare --source /absolute/path/to/iced` first.
+Maintained Cargo tasks materialize `target/vendor/iced` automatically from `clients/desktop/iced-source.json`. To fetch committed contents from a clean local iced checkout without modifying it, run `cargo xtask iced prepare --source /absolute/path/to/iced` first.
 
 The release build writes `target/release/jellypilot` and `target/release/jellypilot-diagnostics` (with `.exe` suffixes on Windows).
 
@@ -89,7 +89,7 @@ Valid crate selectors for `cargo xtask rust` are `auth`, `core`, `media-server`,
 
 ## Package Linux releases
 
-Linux release builds stage a private embedded runtime with `cargo xtask mpv linux-runtime` instead of `cargo xtask mpv build`. That command builds the `libplacebo` commit pinned in `packaging/linux/libplacebo-source.json` (`v7.387.0`, `libplacebo.so.387`) and compiles pinned mpv against it. It bundles `libplacebo` and required ELF dependencies with `$ORIGIN` lookup, collects provenance and license notices, and writes `manifest.json` (packaged as `share/jellypilot/mpv-manifest.json`). It then verifies library resolution with `LD_LIBRARY_PATH` unset. Host glibc and the Vulkan loader stay external.
+Linux release builds stage a private embedded runtime with `cargo xtask mpv linux-runtime` instead of `cargo xtask mpv build`. That command builds the `libplacebo` commit pinned in `clients/desktop/packaging/linux/libplacebo-source.json` (`v7.387.0`, `libplacebo.so.387`) and compiles pinned mpv against it. It bundles `libplacebo` and required ELF dependencies with `$ORIGIN` lookup, collects provenance and license notices, and writes `manifest.json` (packaged as `share/jellypilot/mpv-manifest.json`). It then verifies library resolution with `LD_LIBRARY_PATH` unset. Host glibc and the Vulkan loader stay external.
 
 Before running `cargo xtask mpv linux-runtime`, install the extra Linux runtime prerequisites: `glslang`, `shaderc`, `lcms2`, `binutils` (`readelf`), `patchelf`, and `dpkg-query` or `pacman` (plus Arch's `licenses` package).
 
@@ -107,7 +107,7 @@ cargo install cargo-packager --version 0.11.8 --locked
 
 ```bash
 cargo xtask mpv linux-runtime
-cargo packager --config Packager.toml --formats deb
+cargo xtask package desktop --format deb
 ```
 
 3. Collect the `.deb` artifact from `target/release/bundle/`.
@@ -120,7 +120,7 @@ Do not reuse a `target/` directory or staged runtime from an Ubuntu 26.04 `.deb`
 
 ```bash
 podman build -t localhost/jellypilot-appimage-build:jammy \
-	-f packaging/linux/appimage-build.Containerfile .
+	-f clients/desktop/packaging/linux/appimage-build.Containerfile .
 WORK_DIR=$(mktemp -d)
 git archive HEAD | tar -x -C "$WORK_DIR"
 ```
@@ -132,7 +132,7 @@ podman run --rm --security-opt label=disable \
 	-v "$WORK_DIR:/work" -w /work -e APPIMAGE_EXTRACT_AND_RUN=1 \
 	localhost/jellypilot-appimage-build:jammy bash -euc '
 	cargo xtask mpv linux-runtime
-	cargo packager --config Packager.toml --formats appimage
+	cargo xtask package desktop --format appimage
 	images=(/work/target/release/bundle/*.AppImage)
 	test "${#images[@]}" -eq 1
 	cd "$(mktemp -d)"
@@ -141,16 +141,16 @@ podman run --rm --security-opt label=disable \
 '
 ```
 
-`Packager.toml` excludes `libvulkan.so*` from the AppImage so the user's Vulkan loader and drivers stay paired on the host.
+`clients/desktop/packaging/Packager.toml` excludes `libvulkan.so*` from the AppImage so the user's Vulkan loader and drivers stay paired on the host.
 
-3. Verify the finished AppImage offline as a regular user against `packaging/linux/appimage-smoke.Containerfile`. Run both the `embedded` (Mesa Vulkan) and `recovery` (no Vulkan ICD or `/dev/dri`) targets:
+3. Verify the finished AppImage offline as a regular user against `clients/desktop/packaging/linux/appimage-smoke.Containerfile`. Run both the `embedded` (Mesa Vulkan) and `recovery` (no Vulkan ICD or `/dev/dri`) targets:
 
 ```bash
 IMAGE=$(realpath "$WORK_DIR"/target/release/bundle/*.AppImage)
 for scenario in embedded recovery; do
 	podman build --target "$scenario" \
 		-t "localhost/jellypilot-appimage-smoke:jammy-$scenario" \
-		-f packaging/linux/appimage-smoke.Containerfile .
+		-f clients/desktop/packaging/linux/appimage-smoke.Containerfile .
 	podman run --rm --init --timeout 90 --network none --read-only \
 		--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
 		--security-opt label=disable --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g,mode=1777 \
@@ -163,23 +163,23 @@ Both scenarios must open the normal main window within 30 seconds without extra 
 
 ### Build the Arch Linux package
 
-`packaging/arch/PKGBUILD` builds JellyPilot from source with `options=('!lto' '!strip' '!debug')`. Keeping LTO off avoids GCC fat-LTO conflicts in `aws-lc-sys`, and disabling strip preserves staged runtime hashes.
+`clients/desktop/packaging/arch/PKGBUILD` builds JellyPilot from source with `options=('!lto' '!strip' '!debug')`. Keeping LTO off avoids GCC fat-LTO conflicts in `aws-lc-sys`, and disabling strip preserves staged runtime hashes.
 
-1. Install the `makedepends` listed in `packaging/arch/PKGBUILD` along with Rust 1.100.0.
-2. Build the package inside `packaging/arch`:
+1. Install the `makedepends` listed in `clients/desktop/packaging/arch/PKGBUILD` along with Rust 1.100.0.
+2. Build the package inside `clients/desktop/packaging/arch`:
 
 ```bash
-cd packaging/arch
+cd clients/desktop/packaging/arch
 makepkg --noconfirm --cleanbuild
 ```
 
 The `build()` function runs `cargo xtask mpv linux-runtime` and `cargo xtask iced build --release`.
 
-`packaging/arch/bin/PKGBUILD` repackages the tagged release `.pkg.tar.zst` archive for the AUR `jellypilot-bin` package. Before publishing an AUR update, populate `sha256sums` in `packaging/arch/bin/PKGBUILD` from the verified release `SHA256SUMS`.
+`clients/desktop/packaging/arch/bin/PKGBUILD` repackages the tagged release `.pkg.tar.zst` archive for the AUR `jellypilot-bin` package. Before publishing an AUR update, populate `sha256sums` in `clients/desktop/packaging/arch/bin/PKGBUILD` from the verified release `SHA256SUMS`.
 
 ## Package Windows releases
 
-Windows releases bundle the pinned `libmpv-2.dll`, its MSYS2 UCRT64 runtime DLL closure, `tools/embedded-mpv/baseline-windows.conf`, and the Visual Studio x64 VC runtime DLLs alongside `jellypilot.exe` and `jellypilot-diagnostics.exe`.
+Windows releases bundle the pinned `libmpv-2.dll`, its MSYS2 UCRT64 runtime DLL closure, `clients/desktop/embedded-mpv/baseline-windows.conf`, and the Visual Studio x64 VC runtime DLLs alongside `jellypilot.exe` and `jellypilot-diagnostics.exe`.
 
 ### Build embedded MPV in MSYS2 UCRT64
 
@@ -209,11 +209,11 @@ pacman -S --needed --noconfirm \
 cargo xtask mpv build
 ```
 
-This step applies `windowsMesonOptions` (`-Dd3d-hwaccel=enabled`) from `tools/embedded-mpv/source.json` and stages `target/embedded-mpv/lib/jellypilot/libmpv-2.dll` and `tools/embedded-mpv/baseline-windows.conf` (`hwdec=d3d11va-copy`).
+This step applies `windowsMesonOptions` (`-Dd3d-hwaccel=enabled`) from `clients/desktop/embedded-mpv/source.json` and stages `target/embedded-mpv/lib/jellypilot/libmpv-2.dll` and `clients/desktop/embedded-mpv/baseline-windows.conf` (`hwdec=d3d11va-copy`).
 
 ### Build the NSIS installer
 
-Do not call `cargo packager --config Packager.toml` directly on Windows. Direct `cargo packager` skips Windows embedded resources and runtime DLL collection.
+Do not call `cargo packager --config clients/desktop/packaging/Packager.toml` directly on Windows. Direct `cargo packager` skips Windows embedded resources and runtime DLL collection and changes working directory into `clients/desktop/packaging/`.
 
 Use the exact UCRT64 `bin` directory from the environment that built MPV. From a native Windows PowerShell with Rust and MSVC on `PATH`, run:
 
@@ -230,7 +230,7 @@ Before inspecting locally, extract the NSIS installer with 7-Zip so you do not o
 Run the verification script in a separate PowerShell process:
 
 ```powershell
-./packaging/windows/verify-package.ps1 `
+./clients/desktop/packaging/windows/verify-package.ps1 `
 	-Root <extracted-or-installed-dir> `
 	-ExpectedExecutable target/release/jellypilot.exe
 ```
@@ -250,16 +250,16 @@ cargo install cargo-packager --version 0.11.8 --locked
 2. Build the DMG disk image from the repository root:
 
 ```bash
-cargo packager --config Packager.toml --formats dmg
+cargo xtask package desktop --format dmg
 ```
 
 3. Collect the `.dmg` file from `target/release/bundle/`.
 
-Before pushing a release tag `v<MAJOR.MINOR.PATCH>`, confirm matching `MAJOR.MINOR.PATCH` versions across `Cargo.toml`, `Packager.toml`, `packaging/arch/PKGBUILD`, and `packaging/arch/bin/PKGBUILD`. Add `.github/release-notes/v<MAJOR.MINOR.PATCH>.md` starting with `## v<MAJOR.MINOR.PATCH>`.
+Before pushing a release tag `v<MAJOR.MINOR.PATCH>`, confirm matching `MAJOR.MINOR.PATCH` versions across `Cargo.toml`, `clients/desktop/Cargo.toml`, `clients/desktop/packaging/Packager.toml`, `clients/desktop/packaging/arch/PKGBUILD`, and `clients/desktop/packaging/arch/bin/PKGBUILD`. Add `.github/release-notes/v<MAJOR.MINOR.PATCH>.md` starting with `## v<MAJOR.MINOR.PATCH>`.
 
 ## Build the Android client
 
-Android builds use the root Cargo workspace (`Cargo.toml`) and Gradle under `android/`. They never materialize `target/vendor/iced` or desktop embedded MPV.
+Android builds use the root Cargo workspace (`Cargo.toml`) and Gradle under `clients/android/`. They never materialize `target/vendor/iced` or desktop embedded MPV.
 
 Install these prerequisites before building Android:
 
@@ -288,7 +288,7 @@ cargo xtask android check
 cargo xtask android build
 ```
 
-Pass `--release` to `cargo xtask android build` for a release assembly. The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. You can also run individual stages with `cargo xtask android bindings`, `cargo xtask android rust [--release]`, and `cargo xtask android mpv`.
+Pass `--release` to `cargo xtask android build` for a release assembly. The debug APK is written to `clients/android/app/build/outputs/apk/debug/app-debug.apk`. You can also run individual stages with `cargo xtask android bindings`, `cargo xtask android rust [--release]`, and `cargo xtask android mpv`.
 
 ## Trigger manual test builds in GitHub Actions
 

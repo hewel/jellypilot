@@ -968,7 +968,7 @@ pub fn build() -> Result<()> {
     cfg!(target_os = "linux"),
     "The Android libmpv pipeline requires Linux and a Linux NDK toolchain."
   );
-  let pin: Pin = util::read_json(&crate::root().join("tools/android/mpv-deps.json"))?;
+  let pin: Pin = util::read_json(&crate::root().join("clients/android/mpv/mpv-deps.json"))?;
   pin.validate()?;
   let toolchain = android_toolchain::resolve()?;
   ensure!(
@@ -1143,7 +1143,7 @@ mod tests {
         clang_triple: format!("{RUST_TARGET}{MIN_API}"),
         cmake_bin_dir: unused,
       },
-      pin: serde_json::from_str(include_str!("../../tools/android/mpv-deps.json"))?,
+      pin: serde_json::from_str(include_str!("../../clients/android/mpv/mpv-deps.json"))?,
       sources,
       cache: workspace.path().join("cache"),
       build_root: workspace.path().join("build"),

@@ -14,7 +14,7 @@ Run the lowest tier that exercises every contract your change touches. When a ch
 | Focused | Single-crate behavior or `xtask` edits with no cross-crate contract change | `cargo xtask fmt --check`, `cargo xtask rust clippy <crate>`, and `cargo xtask rust test <crate>` |
 | Suite | Public API changes, cross-crate contract changes, or multi-crate refactors | Focused gates first, then `cargo xtask check` and `cargo xtask test` |
 | Native smoke | Changes crossing app startup, window or shell wiring, subscriptions, tray startup, or config persistence | Suite gates plus `xvfb-run -a cargo xtask iced run --smoke` |
-| Android | Changes under `android/`, `crates/jellypilot-ffi`, or shared Android SDK flows | `cargo xtask android check` and `./android/gradlew -p android :app:testDebugUnitTest :player-mpv:testDebugUnitTest` |
+| Android | Changes under `clients/android/`, `crates/jellypilot-ffi`, or shared Android SDK flows | `cargo xtask android check` and `./clients/android/gradlew -p clients/android :app:testDebugUnitTest :player-mpv:testDebugUnitTest` |
 
 ## Respect smoke and platform boundaries
 
@@ -26,11 +26,11 @@ The standard smoke gate proves that the desktop app compiles, renders one frame,
 
 ```bash
 xvfb-run -a env WAYLAND_DISPLAY= WINIT_UNIX_BACKEND=x11 \
-	cargo run --manifest-path src-iced/Cargo.toml --package jellypilot-launcher -- \
+	cargo run --manifest-path clients/desktop/Cargo.toml --package jellypilot-launcher -- \
 	--smoke-test --external --renderer software
 ```
 
-4. For Linux AppImage releases, test the finished AppImage offline on X11 as a non-root user in both Ubuntu 22.04 runtime images from `packaging/linux/appimage-smoke.Containerfile` (Vulkan embedded and driver-free software recovery).
+4. For Linux AppImage releases, test the finished AppImage offline on X11 as a non-root user in both Ubuntu 22.04 runtime images from `clients/desktop/packaging/linux/appimage-smoke.Containerfile` (Vulkan embedded and driver-free software recovery).
 
 For opt-in hardware regression probes (`cargo xtask iced regress`), sustained runs, resource sampling (`cargo xtask monitor`), Android instrumented tests, and manual three-way color comparison, follow [the verification and fork maintenance guide](../guides/verification-and-forks.md).
 

@@ -868,10 +868,10 @@ impl RunReport<'_> {
         "workingTree": String::from_utf8_lossy(&changes.stdout),
         "dispatcherSha256": util::sha256_file(&root.join("xtask/src/regression.rs"))?,
       },
-      "iced": util::read_json::<Value>(&root.join("tools/embedded-mpv/iced-source.json"))?,
-      "mpv": util::read_json::<Value>(&root.join("tools/embedded-mpv/source.json"))?,
+      "iced": util::read_json::<Value>(&root.join("clients/desktop/iced-source.json"))?,
+      "mpv": util::read_json::<Value>(&root.join("clients/desktop/embedded-mpv/source.json"))?,
       "cargoLockSha256": util::sha256_file(&root.join("Cargo.lock"))?,
-      "desktopCargoLockSha256": util::sha256_file(&root.join("src-iced/Cargo.lock"))?,
+      "desktopCargoLockSha256": util::sha256_file(&root.join("clients/desktop/Cargo.lock"))?,
       "nativeBuild": if manifest.try_exists()? { Some(util::read_json::<Value>(&manifest)?) } else { None },
       "actualEmbeddedAssets": assets,
     }));

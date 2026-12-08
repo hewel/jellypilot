@@ -25,7 +25,7 @@ pub struct Toolchain {
 }
 
 pub fn android_root() -> PathBuf {
-  crate::root().join("android")
+  crate::root().join("clients/android")
 }
 
 pub fn artifact_root() -> PathBuf {
@@ -233,7 +233,7 @@ pub fn resolve_build() -> Result<Toolchain> {
   )?;
   require_file(
     &gradlew(),
-    "The pinned Gradle wrapper must be checked in under android/.",
+    "The pinned Gradle wrapper must be checked in under clients/android/.",
   )?;
   crate::process::capture(crate::process::command(java()?).arg("-version"))
     .context("Install a JDK on PATH or set JAVA_HOME.")?;
