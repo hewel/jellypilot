@@ -1571,3 +1571,115 @@ async fn journey_background_residency_modes_and_orderly_quit() {
   no_tray.win(WM::CloseRequested(live));
   assert!(no_tray.s.shell.quit_requested && no_tray.s.playback.view.quit_may_proceed);
 }
+
+#[tokio::test]
+async fn journey_home_latest_season_opens_parent_series_detail() {
+  let mut app = App::connected("latest-season", false);
+  let scope = personal_lists::active_scope(&app.s.kernel).expect("active scope");
+  app.load_wl().await;
+
+  let mut reply = |req: &FixtureRequest| {
+    let t = req.target();
+    if t.starts_with("/UserItems/Resume")
+      || t.contains("/Items/Resume")
+      || t.starts_with("/Shows/NextUp")
+      || t.contains("/Similar")
+    {
+      FR::Json(r#"{"Items":[],"TotalRecordCount":0}"#.into())
+    } else if t.starts_with("/UserViews") {
+      FR::Json(format!(
+        r#"{{"Items":[{{"Id":"{SHOWS_LIB}","Name":"Shows","Type":"CollectionFolder","CollectionType":"tvshows","RecursiveItemCount":12}}],"TotalRecordCount":1}}"#
+      ))
+    } else if t.contains("/Items/Latest") {
+      FR::Json(format!(
+        r#"[
+          {{"Id":"{SEASON_2_ID}","Name":"Season 2","Type":"Season","IndexNumber":2,"ProductionYear":2024,"SeriesId":"{SHOW_ID}","SeriesName":"Orbit","ImageTags":{{"Primary":"s2-poster"}},"SeriesPrimaryImageTag":"show-poster","UserData":{{"Key":"k","UnplayedItemCount":10,"IsFavorite":false,"Played":false}}}},
+          {{"Id":"00000000000000000000000000000999","Name":"Ignored BoxSet","Type":"BoxSet"}}
+        ]"#
+      ))
+    } else if t.starts_with(&format!("/Shows/{SHOW_ID}/Seasons")) {
+      FR::Json(format!(
+        r#"{{"Items":[{{"Id":"{SEASON_1_ID}","Name":"Season 1","Type":"Season","IndexNumber":1}},{{"Id":"{SEASON_2_ID}","Name":"Season 2","Type":"Season","IndexNumber":2}}],"TotalRecordCount":2}}"#
+      ))
+    } else if t.starts_with(&format!("/Shows/{SHOW_ID}/Episodes")) {
+      let snum = if qparam(t, "seasonId") == Some(SEASON_1_ID) {
+        1
+      } else {
+        2
+      };
+      FR::Json(format!(
+        r#"{{"Items":[{{"Id":"{EP_S2E1}","Name":"S{snum} Ep 1","Type":"Episode","SeriesId":"{SHOW_ID}","SeriesName":"Orbit","ParentIndexNumber":{snum},"IndexNumber":1}}],"TotalRecordCount":1,"StartIndex":0}}"#
+      ))
+    } else if t.contains(SEASON_2_ID) && !t.contains("Items?") && !t.contains("Shows/") {
+      FR::Json(format!(
+        r#"{{"Id":"{SEASON_2_ID}","Name":"Season 2","Type":"Season","IndexNumber":2,"SeriesId":"{SHOW_ID}","SeriesName":"Orbit"}}"#
+      ))
+    } else if t.contains(SHOW_ID) && !t.contains("Items?") && !t.contains("Shows/") {
+      FR::Json(format!(
+        r#"{{"Id":"{SHOW_ID}","Name":"Orbit","Type":"Series","ProductionYear":2024,"UserData":{{"Key":"k","IsFavorite":false,"Played":false}}}}"#
+      ))
+    } else {
+      empty_home_reply(req)
+    }
+  };
+
+  // 1. Video Home loads Latest row with a Jellyfin Season entry normalized to its parent Series.
+  app
+    .p_msg(Message::Shell(Sh::RefreshCurrent), &mut reply)
+    .await;
+  let latest_items = match &app.full().home.data.rows()[2].items {
+    LS::Ready(items) => items.clone(),
+    _ => panic!("expected ready latest shows row"),
+  };
+  assert_eq!(latest_items.len(), 1);
+  assert_eq!(latest_items[0].id, SHOW_ID);
+  assert_eq!(latest_items[0].name, "Orbit");
+  assert_eq!(latest_items[0].item_type, "Series");
+  assert_eq!(latest_items[0].season_number, Some(2));
+  assert_eq!(latest_items[0].unplayed_item_count, Some(10));
+
+  // 2. Opening that Latest card loads the parent Series detail and preselects Season 2.
+  app
+    .p_msg(
+      Message::OpenDetail(Box::new(latest_items[0].clone())),
+      &mut reply,
+    )
+    .await;
+  assert_eq!(app.dest(), &D::Detail(SHOW_ID.into()));
+  assert!(matches!(
+    &app.full().detail.data.content,
+    LS::Ready(DetailContent::Show(show)) if show.id == SHOW_ID
+  ));
+  assert_eq!(
+    app.full().detail.data.selected_season_id.as_deref(),
+    Some(SEASON_2_ID)
+  );
+
+  // Adding the opened series to Watchlist persists a whole-series record without a season number.
+  app
+    .p_msg(Message::ItemActions(IA::DetailWatchlist), &mut reply)
+    .await;
+  let saved = app.wl_store().records_for(&scope);
+  assert_eq!(saved.len(), 1);
+  assert_eq!(saved[0].item_id(), SHOW_ID);
+  assert_eq!(saved[0].item_type(), "Series");
+  assert_eq!(saved[0].season_number(), None);
+
+  // 3. Defense-in-depth: even a raw Season VideoLibraryItem routes to the parent Series detail.
+  let mut raw_season = test_video_item(SEASON_2_ID, "Season 2", "Season");
+  raw_season.series_id = Some(SHOW_ID.into());
+  raw_season.series_name = Some("Orbit".into());
+  raw_season.episode_number = Some(2);
+  app
+    .p_msg(Message::OpenDetail(Box::new(raw_season)), &mut reply)
+    .await;
+  assert_eq!(app.dest(), &D::Detail(SHOW_ID.into()));
+  assert!(matches!(
+    &app.full().detail.data.content,
+    LS::Ready(DetailContent::Show(show)) if show.id == SHOW_ID
+  ));
+  assert_eq!(
+    app.full().detail.data.selected_season_id.as_deref(),
+    Some(SEASON_2_ID)
+  );
+}

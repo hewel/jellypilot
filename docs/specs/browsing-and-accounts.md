@@ -108,7 +108,7 @@ Choosing **Manage accounts** in the Account Popover closes the popover and opens
 
 ## Video Home and Hero selection
 
-Video Home loads live media-server sections for the active Profile Scope: **Continue Watching**, **Next Up**, latest movies, latest episodes, and video library shortcuts (Movies, TV Shows, and Mixed Movies and Shows libraries). Video Home is not cached offline.
+Video Home loads live media-server sections for the active Profile Scope: **Continue Watching**, **Next Up**, per-library latest video rows, and video library shortcuts (Movies, TV Shows, and Mixed Movies and Shows libraries). Video Home is not cached offline. When a server's grouped `/Items/Latest` response returns a `Season` item with a parent series ID, JellyPilot normalizes it to its parent series (preserving the season poster with series-poster fallback, parent backdrop/logo fallback, and season number so desktop detail preselects that season), deduplicates repeated IDs in server order, and omits unsupported container types such as `BoxSet`, `Folder`, or orphan `Season` entries.
 
 ### Hero, selection rail, and direct resume
 

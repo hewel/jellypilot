@@ -3202,10 +3202,14 @@ impl<'a> JellyfinLibrary<'a> {
       )
       .await;
 
+    let received_type = item
+      .r#type
+      .map(|kind| kind.to_string())
+      .unwrap_or_else(|| "missing".to_string());
     let mut detail = map_video_item_detail(&server_url, item).ok_or_else(|| {
-      JellyfinError::HttpError(
-        "Only Movie and Episode details are supported by the Library Browser".to_string(),
-      )
+      JellyfinError::HttpError(format!(
+        "Only Movie and Episode details are supported by the Library Browser (received Type: {received_type})"
+      ))
     })?;
     detail.original_language = original_language;
     Ok(detail)
@@ -3465,10 +3469,13 @@ impl<'a> JellyfinLibrary<'a> {
     let show_tmdb_id = tmdb_id_of(&show_item);
     let show_kind = show_item.r#type;
     let show_language = show_item.original_language.clone().flatten();
+    let received_type = show_kind
+      .map(|kind| kind.to_string())
+      .unwrap_or_else(|| "missing".to_string());
     let mut detail = map_video_show_detail(&server_url, show_item).ok_or_else(|| {
-      JellyfinError::HttpError(
-        "Only Series details are supported by the Show Library Browser".to_string(),
-      )
+      JellyfinError::HttpError(format!(
+        "Only Series details are supported by the Show Library Browser (received Type: {received_type})"
+      ))
     })?;
     detail.original_language = self
       .resolve_original_language(show_language, show_kind, show_tmdb_id, None)
@@ -4232,10 +4239,11 @@ impl<'a> JellyfinLibrary<'a> {
       .await?;
 
     let original_language = self.emby_resolve_original_language(&item).await;
+    let received_type = item.r#type.clone().unwrap_or_else(|| "missing".to_string());
     let mut detail = map_emby_video_item_detail(&server_url, item).ok_or_else(|| {
-      JellyfinError::HttpError(
-        "Only Movie and Episode details are supported by the Library Browser".to_string(),
-      )
+      JellyfinError::HttpError(format!(
+        "Only Movie and Episode details are supported by the Library Browser (received Type: {received_type})"
+      ))
     })?;
     detail.original_language = original_language;
     Ok(detail)
@@ -4294,10 +4302,14 @@ impl<'a> JellyfinLibrary<'a> {
 
     let show_item = show_item_result?;
     let original_language = self.emby_resolve_original_language(&show_item).await;
+    let received_type = show_item
+      .r#type
+      .clone()
+      .unwrap_or_else(|| "missing".to_string());
     let mut detail = map_emby_video_show_detail(&server_url, show_item).ok_or_else(|| {
-      JellyfinError::HttpError(
-        "Only Series details are supported by the Show Library Browser".to_string(),
-      )
+      JellyfinError::HttpError(format!(
+        "Only Series details are supported by the Show Library Browser (received Type: {received_type})"
+      ))
     })?;
 
     detail.original_language = original_language;
@@ -4578,12 +4590,67 @@ fn map_latest_video_items(
   server_url: &str,
   items: Vec<jellyfin_api::models::BaseItemDto>,
 ) -> Vec<VideoLibraryItem> {
+  normalize_latest_video_items(items.into_iter().filter_map(|item| {
+    map_video_home_item(server_url, item, jellyfin_api::models::ImageType::Primary)
+  }))
+}
+
+/// Normalizes grouped `/Items/Latest` entries to Library Browser item types.
+///
+/// With `GroupItems=true`, Jellyfin and Emby can group newly added episodes
+/// under a `Season` container (or include unsupported containers like `BoxSet`
+/// or `Folder`). Resolving `Season` to its parent `Series` preserves season
+/// artwork and season number while keeping detail routing, collections, and
+/// per-row IDs valid across Desktop, TV, and Android clients.
+fn normalize_latest_video_items(
+  items: impl IntoIterator<Item = VideoLibraryItem>,
+) -> Vec<VideoLibraryItem> {
+  let mut seen_ids = HashSet::new();
   items
     .into_iter()
-    .filter_map(|item| {
-      map_video_home_item(server_url, item, jellyfin_api::models::ImageType::Primary)
-    })
+    .filter_map(normalize_latest_video_item)
+    .filter(|item| seen_ids.insert(item.id.clone()))
     .collect()
+}
+
+fn normalize_latest_video_item(mut item: VideoLibraryItem) -> Option<VideoLibraryItem> {
+  if matches!(item.item_type.as_str(), "Movie" | "Series" | "Episode") {
+    return Some(item);
+  }
+  if !item.item_type.eq_ignore_ascii_case("Season") {
+    return None;
+  }
+  let series_id = item
+    .series_id
+    .take()
+    .map(|id| id.trim().to_owned())
+    .filter(|id| !id.is_empty())?;
+  let series_name = item
+    .series_name
+    .take()
+    .map(|name| name.trim().to_owned())
+    .filter(|name| !name.is_empty());
+  let season_poster = item.artwork_image_id.take();
+  item.id = series_id;
+  if let Some(name) = series_name {
+    item.name = name;
+  }
+  item.item_type = "Series".to_owned();
+  // Season DTOs report their season index in `IndexNumber` (`episode_number`),
+  // not `ParentIndexNumber`.
+  item.season_number = item.episode_number.take().or(item.season_number);
+  item.index_number_end = None;
+  item.artwork_image_id = season_poster
+    .clone()
+    .or_else(|| item.series_poster_image_id.clone());
+  item.season_poster_image_id = season_poster;
+  item.end_year = None;
+  item.series_continuing = false;
+  item.episode_count = None;
+  item.resume_position_seconds = None;
+  // A season's `IsFavorite` flag does not represent parent series favorite state.
+  item.favorite = false;
+  Some(item)
 }
 
 async fn video_library_shortcuts(
@@ -4867,6 +4934,7 @@ fn map_video_home_item(
   let item_kind = item.r#type?;
   let item_type = item_kind.to_string();
   let is_episode = matches!(item_kind, jellyfin_api::models::BaseItemKind::Episode);
+  let is_season = matches!(item_kind, jellyfin_api::models::BaseItemKind::Season);
   let user_data = item.user_data.flatten();
   let image_tags = item.image_tags.flatten();
   let episode_thumb_image_id = is_episode
@@ -4883,7 +4951,7 @@ fn map_video_home_item(
       )
     })
     .flatten();
-  let logo_image_id = if is_episode {
+  let parent_logo_image_id = || {
     let parent_id = item.parent_logo_item_id.flatten().map(jellyfin_id);
     let parent_tag = item.parent_logo_image_tag.flatten();
     parent_id.as_deref().and_then(|parent_id| {
@@ -4895,7 +4963,8 @@ fn map_video_home_item(
         parent_tag.as_deref(),
       )
     })
-  } else {
+  };
+  let own_logo_image_id = || {
     image_id_for_tagged_artwork(
       MediaServerProvider::Jellyfin,
       server_url,
@@ -4906,6 +4975,13 @@ fn map_video_home_item(
         .and_then(|tags| tags.get("Logo"))
         .map(String::as_str),
     )
+  };
+  let logo_image_id = if is_episode {
+    parent_logo_image_id()
+  } else if is_season {
+    own_logo_image_id().or_else(parent_logo_image_id)
+  } else {
+    own_logo_image_id()
   };
   let artwork_image_type = if is_episode {
     jellyfin_api::models::ImageType::Primary
@@ -5051,6 +5127,7 @@ fn map_video_library_item(
   let item_kind = item.r#type?;
   let item_type = item_kind.to_string();
   let is_episode = matches!(item_kind, jellyfin_api::models::BaseItemKind::Episode);
+  let is_season = matches!(item_kind, jellyfin_api::models::BaseItemKind::Season);
   let user_data = item.user_data.flatten();
   let image_tags = item.image_tags.flatten();
   let episode_thumb_image_id = is_episode
@@ -5067,7 +5144,7 @@ fn map_video_library_item(
       )
     })
     .flatten();
-  let logo_image_id = if is_episode {
+  let parent_logo_image_id = || {
     let parent_id = item.parent_logo_item_id.flatten().map(jellyfin_id);
     let parent_tag = item.parent_logo_image_tag.flatten();
     parent_id.as_deref().and_then(|parent_id| {
@@ -5079,7 +5156,8 @@ fn map_video_library_item(
         parent_tag.as_deref(),
       )
     })
-  } else {
+  };
+  let own_logo_image_id = || {
     image_id_for_tagged_artwork(
       MediaServerProvider::Jellyfin,
       server_url,
@@ -5090,6 +5168,13 @@ fn map_video_library_item(
         .and_then(|tags| tags.get("Logo"))
         .map(String::as_str),
     )
+  };
+  let logo_image_id = if is_episode {
+    parent_logo_image_id()
+  } else if is_season {
+    own_logo_image_id().or_else(parent_logo_image_id)
+  } else {
+    own_logo_image_id()
   };
   let artwork_image_id = image_id_for_remote_url(
     MediaServerProvider::Jellyfin,
@@ -6051,12 +6136,9 @@ async fn emby_latest_video_items(
     )
     .await?;
 
-  Ok(
-    items
-      .into_iter()
-      .filter_map(|item| map_emby_video_home_item(server_url, item, "Primary"))
-      .collect(),
-  )
+  Ok(normalize_latest_video_items(items.into_iter().filter_map(
+    |item| map_emby_video_home_item(server_url, item, "Primary"),
+  )))
 }
 
 fn emby_browse_items_query(query: EmbyBrowseItemsQuery) -> Vec<(&'static str, String)> {
@@ -6124,6 +6206,7 @@ fn emby_root_video_items_query(start_index: i32, limit: i32) -> Vec<(&'static st
       "Primary,Logo,Backdrop,Thumb".to_string(),
     ),
     ("EnableTotalRecordCount", "true".to_string()),
+    ("GroupItemsIntoCollections", "false".to_string()),
   ]
 }
 
@@ -6390,6 +6473,7 @@ fn map_emby_video_home_item(
   let id = item.id?;
   let item_type = item.r#type?;
   let is_episode = item_type == "Episode";
+  let is_season = item_type.eq_ignore_ascii_case("Season");
   let user_data = item.user_data.as_deref();
   let image_tags = item.image_tags;
   let episode_thumb_image_id = is_episode
@@ -6406,7 +6490,7 @@ fn map_emby_video_home_item(
       )
     })
     .flatten();
-  let logo_image_id = if is_episode {
+  let parent_logo_image_id = || {
     item.parent_logo_item_id.as_deref().and_then(|parent_id| {
       image_id_for_tagged_artwork(
         MediaServerProvider::Emby,
@@ -6416,7 +6500,8 @@ fn map_emby_video_home_item(
         item.parent_logo_image_tag.as_deref(),
       )
     })
-  } else {
+  };
+  let own_logo_image_id = || {
     image_id_for_tagged_artwork(
       MediaServerProvider::Emby,
       server_url,
@@ -6427,6 +6512,13 @@ fn map_emby_video_home_item(
         .and_then(|tags| tags.get("Logo"))
         .map(String::as_str),
     )
+  };
+  let logo_image_id = if is_episode {
+    parent_logo_image_id()
+  } else if is_season {
+    own_logo_image_id().or_else(parent_logo_image_id)
+  } else {
+    own_logo_image_id()
   };
   let season_poster_image_id = is_episode
     .then(|| {
@@ -6574,6 +6666,7 @@ fn map_emby_video_library_item(
   let id = item.id?;
   let item_type = item.r#type?;
   let is_episode = item_type == "Episode";
+  let is_season = item_type.eq_ignore_ascii_case("Season");
   let user_data = item.user_data.as_deref();
   let image_tags = item.image_tags;
   let episode_thumb_image_id = is_episode
@@ -6590,7 +6683,7 @@ fn map_emby_video_library_item(
       )
     })
     .flatten();
-  let logo_image_id = if is_episode {
+  let parent_logo_image_id = || {
     item.parent_logo_item_id.as_deref().and_then(|parent_id| {
       image_id_for_tagged_artwork(
         MediaServerProvider::Emby,
@@ -6600,7 +6693,8 @@ fn map_emby_video_library_item(
         item.parent_logo_image_tag.as_deref(),
       )
     })
-  } else {
+  };
+  let own_logo_image_id = || {
     image_id_for_tagged_artwork(
       MediaServerProvider::Emby,
       server_url,
@@ -6611,6 +6705,13 @@ fn map_emby_video_library_item(
         .and_then(|tags| tags.get("Logo"))
         .map(String::as_str),
     )
+  };
+  let logo_image_id = if is_episode {
+    parent_logo_image_id()
+  } else if is_season {
+    own_logo_image_id().or_else(parent_logo_image_id)
+  } else {
+    own_logo_image_id()
   };
   let artwork_image_id = image_id_for_remote_url(
     MediaServerProvider::Emby,
@@ -7650,6 +7751,129 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn library_latest_normalizes_seasons_deduplicates_and_filters_unsupported_types_for_both_providers(
+  ) {
+    let second_season_id = "00000000000000000000000000000062";
+    let second_series_id = "00000000000000000000000000000052";
+    let third_season_id = "00000000000000000000000000000063";
+    let orphan_season_id = "00000000000000000000000000000064";
+    let boxset_id = "00000000000000000000000000000065";
+    let folder_id = "00000000000000000000000000000066";
+    let video_id = "00000000000000000000000000000067";
+
+    for provider in BOTH {
+      let (srv, c) = FakeMediaServer::connected(provider).await;
+      let lib = c.library();
+      srv.set_override(move |req| {
+        if req.path.ends_with("/Items/Latest") {
+          let body = format!(
+            r#"[
+              {{
+                "Id":"{SEASON_ID}",
+                "Name":"第 1 季",
+                "Type":"Season",
+                "IndexNumber":1,
+                "ProductionYear":2013,
+                "SeriesId":"{SERIES_ID}",
+                "SeriesName":"穹顶之下",
+                "ImageTags":{{"Primary":"season-primary"}},
+                "SeriesPrimaryImageTag":"series-primary",
+                "ParentBackdropItemId":"{SERIES_ID}",
+                "ParentBackdropImageTags":["series-backdrop"],
+                "ParentLogoItemId":"{SERIES_ID}",
+                "ParentLogoImageTag":"series-logo",
+                "UserData":{{"Key":"k","UnplayedItemCount":13,"IsFavorite":true,"Played":false}}
+              }},
+              {{
+                "Id":"{second_season_id}",
+                "Name":"第 2 季",
+                "Type":"Season",
+                "IndexNumber":2,
+                "SeriesId":"{SERIES_ID}",
+                "SeriesName":"穹顶之下",
+                "ImageTags":{{"Primary":"season-2-primary"}}
+              }},
+              {{
+                "Id":"{third_season_id}",
+                "Name":"Season 1",
+                "Type":"Season",
+                "IndexNumber":1,
+                "SeriesId":"{second_series_id}",
+                "SeriesName":"Fallback Poster Show",
+                "SeriesPrimaryImageTag":"s2-series-primary"
+              }},
+              {{
+                "Id":"{orphan_season_id}",
+                "Name":"Orphan Season",
+                "Type":"Season",
+                "IndexNumber":1
+              }},
+              {{"Id":"{boxset_id}","Name":"Some Collection","Type":"BoxSet"}},
+              {{"Id":"{folder_id}","Name":"Some Folder","Type":"Folder"}},
+              {{"Id":"{video_id}","Name":"Loose Video","Type":"Video"}},
+              {{"Id":"{MOVIE_ID}","Name":"Latest Movie","Type":"Movie","ProductionYear":2025}}
+            ]"#
+          );
+          return Some(FakeResponse::ok(body));
+        }
+        None
+      });
+
+      let latest = lib.library_latest(SHOWS_LIB_ID.into()).await.unwrap();
+      assert_eq!(
+        strs(&latest, |i| &i.id),
+        [SERIES_ID, second_series_id, MOVIE_ID]
+      );
+      assert_eq!(
+        strs(&latest, |i| &i.item_type),
+        ["Series", "Series", "Movie"]
+      );
+
+      let dome = &latest[0];
+      assert_eq!(dome.name, "穹顶之下");
+      assert_eq!(dome.season_number, Some(1));
+      assert_eq!(dome.episode_number, None);
+      assert_eq!(dome.series_id, None);
+      assert_eq!(dome.series_name, None);
+      assert_eq!(dome.production_year, Some(2013));
+      assert_eq!(dome.unplayed_item_count, Some(13));
+      assert!(!dome.favorite);
+      assert_eq!(
+        srv.img_tail(&dome.artwork_image_id, SEASON_ID),
+        "Primary?tag=season-primary"
+      );
+      assert_eq!(
+        srv.img_tail(&dome.season_poster_image_id, SEASON_ID),
+        "Primary?tag=season-primary"
+      );
+      assert_eq!(
+        srv.img_tail(&dome.series_poster_image_id, SERIES_ID),
+        "Primary?tag=series-primary"
+      );
+      assert_eq!(
+        srv.img_tail(&dome.backdrop_image_id, SERIES_ID),
+        "Backdrop/0?tag=series-backdrop"
+      );
+      assert_eq!(
+        srv.img_tail(&dome.logo_image_id, SERIES_ID),
+        "Logo?tag=series-logo"
+      );
+
+      let fallback = &latest[1];
+      assert_eq!(fallback.name, "Fallback Poster Show");
+      assert_eq!(fallback.season_number, Some(1));
+      assert_eq!(
+        srv.img_tail(&fallback.artwork_image_id, second_series_id),
+        "Primary?tag=s2-series-primary"
+      );
+
+      // Opening the normalized Series item reaches show_detail rather than item_detail.
+      let show = lib.show_detail(dome.id.clone()).await.unwrap();
+      assert_eq!(show.id, SERIES_ID);
+    }
+  }
+
+  #[tokio::test]
   async fn browse_search_favorites_item_batches_and_similar_work_for_both_providers() {
     for provider in BOTH {
       let (srv, c) = FakeMediaServer::connected(provider).await;
@@ -7685,6 +7909,9 @@ mod tests {
       assert!(strs(&search.items, |i| &i.item_type) == ["Movie", "Series", "Episode"]);
       let sr = &srv.take_requests()[0];
       sr.assert_params("searchTerm=search text&!parentId");
+      if provider == Emby {
+        sr.assert_params("groupItemsIntoCollections=false");
+      }
       assert!(sr.q_values("includeItemTypes") == ["Movie", "Series", "Episode"]);
       assert!(lib.search_video(sq("  ", 10)).await.is_err());
 
@@ -7788,7 +8015,8 @@ mod tests {
       let streams = lib.item_streams(MOVIE_ID.into()).await.unwrap();
       assert!(streams.audio_streams.len() == 2 && streams.audio_streams[1].label == "jpn · flac");
       assert!(streams.subtitle_streams[0].is_external);
-      assert!(lib.item_detail(SERIES_ID.into()).await.is_err());
+      let series_err = lib.item_detail(SERIES_ID.into()).await.unwrap_err();
+      assert!(series_err.to_string().contains("Series"));
 
       let step = Arc::new(AtomicUsize::new(0));
       srv.set_override(move |_| {

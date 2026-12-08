@@ -27,6 +27,20 @@ pub async fn load_detail_content(
             .await
             .map(|detail| DetailContent::Show(Box::new(detail)))
             .map_err(|error| error.to_string())
+    } else if item.item_type.eq_ignore_ascii_case("season") {
+        let Some(series_id) = item
+            .series_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+        else {
+            return Err("Season item is missing parent series id".to_owned());
+        };
+        client
+            .library()
+            .show_detail(series_id)
+            .await
+            .map(|detail| DetailContent::Show(Box::new(detail)))
+            .map_err(|error| error.to_string())
     } else {
         client
             .library()

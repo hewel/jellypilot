@@ -1190,8 +1190,30 @@ fn refresh_current_page(state: &mut State) -> Task<Message> {
   }
 }
 
-pub(crate) fn open_detail(state: &mut State, item: VideoLibraryItem) -> Task<Message> {
-  open_detail_with(state, item, None)
+pub(crate) fn open_detail(state: &mut State, mut item: VideoLibraryItem) -> Task<Message> {
+  if item.item_type.eq_ignore_ascii_case("season") {
+    if let Some(series_id) = item
+      .series_id
+      .take()
+      .map(|id| id.trim().to_owned())
+      .filter(|id| !id.is_empty())
+    {
+      let series_name = item
+        .series_name
+        .take()
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| (!item.name.trim().is_empty()).then_some(item.name));
+      let season_number = item.season_number.or(item.episode_number);
+      return open_parent_series(state, series_id, series_name, season_number);
+    }
+  }
+  let pending_season = item
+    .item_type
+    .eq_ignore_ascii_case("series")
+    .then(|| item.season_number.take())
+    .flatten()
+    .map(|season_number| (item.id.clone(), season_number));
+  open_detail_with(state, item, pending_season)
 }
 
 /// Opens the parent series of the loaded episode detail, requesting the

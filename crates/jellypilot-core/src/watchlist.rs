@@ -181,10 +181,16 @@ impl WatchlistRecord {
                 ));
             }
         };
-        self.series_name = self
-            .series_name
-            .map(|name| name.trim().to_owned())
-            .filter(|name| !name.is_empty());
+        if self.item_type == "Episode" {
+            self.series_name = self
+                .series_name
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty());
+        } else {
+            self.series_name = None;
+            self.season_number = None;
+            self.episode_number = None;
+        }
         Ok(self)
     }
 
@@ -570,6 +576,12 @@ mod tests {
             ),
             (Some("Example Show"), Some(1), Some(2))
         );
+        let mut series = crate::cards::test_video_item("series", "Orbit", "Series");
+        series.season_number = Some(2);
+        let series_record = WatchlistRecord::from_item(normalized.clone(), &series, 5).unwrap();
+        assert_eq!(series_record.season_number(), None);
+        assert_eq!(series_record.episode_number(), None);
+
         clean(&path);
     }
 
