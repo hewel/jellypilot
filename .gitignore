@@ -7,11 +7,11 @@
 !.env.example
 
 # Android build output and local signing material
-/android/.gradle/
-/android/.kotlin/
-/android/local.properties
-/android/**/build/
-/android/**/.cxx/
+/clients/android/.gradle/
+/clients/android/.kotlin/
+/clients/android/local.properties
+/clients/android/**/build/
+/clients/android/**/.cxx/
 *.jks
 *.keystore
 

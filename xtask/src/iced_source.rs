@@ -192,7 +192,7 @@ pub fn prepare(source: Option<&Path>) -> Result<()> {
 }
 
 fn prepare_in(root: &Path, source: Option<&Path>) -> Result<()> {
-  let pin: Pin = util::read_json(&root.join("tools/embedded-mpv/iced-source.json"))?;
+  let pin: Pin = util::read_json(&root.join("clients/desktop/iced-source.json"))?;
   pin.validate()?;
   let vendor = root.join("target/vendor");
   for directory in [root.join("target"), vendor.clone()] {
@@ -342,9 +342,9 @@ mod tests {
     let revision = git_output(&source, &["rev-parse", "HEAD"]).unwrap();
     fs::write(source.join("tracked"), "user edit").unwrap();
     fs::write(source.join("untracked"), "user work").unwrap();
-    fs::create_dir_all(root.join("tools/embedded-mpv")).unwrap();
+    fs::create_dir_all(root.join("clients/desktop")).unwrap();
     util::write_json(
-      &root.join("tools/embedded-mpv/iced-source.json"),
+      &root.join("clients/desktop/iced-source.json"),
       &serde_json::json!({
         "remote": "https://github.com/hewel/iced.git",
         "revision": revision

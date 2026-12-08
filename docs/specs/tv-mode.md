@@ -4,7 +4,7 @@ TV mode (`UiMode::Tv`) is the living-room PC presentation of JellyPilot's deskto
 
 ## Ownership, entry, and backend boundaries
 
-`src-iced/src/app/tv` owns TV layout, input handling, navigation focus, and TV player chrome. Display-free focus and TV player rules live in `jellypilot-core`, and scoped TV tokens live in `jellypilot-ui` (`jellypilot_ui::tv`). Root application wiring runs one presentation and one keyboard subscription at a time.
+`clients/desktop/crates/jellypilot-iced/src/app/tv` owns TV layout, input handling, navigation focus, and TV player chrome. Display-free focus and TV player rules live in `jellypilot-core`, and scoped TV tokens live in `jellypilot-ui` (`jellypilot_ui::tv`). Root application wiring runs one presentation and one keyboard subscription at a time.
 
 Presentation state is independent of App Mode and Playback Backend. Entry and exit obey these rules:
 

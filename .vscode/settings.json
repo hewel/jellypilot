@@ -8,5 +8,5 @@
   "search.exclude": {
     "**/routeTree.gen.ts": true
   },
-  "rust-analyzer.linkedProjects": ["Cargo.toml", "src-iced/Cargo.toml"]
+  "rust-analyzer.linkedProjects": ["Cargo.toml", "clients/desktop/Cargo.toml"]
 }

@@ -16,13 +16,14 @@ The codebase is split into two Cargo workspaces and one Android Gradle project s
 | Area | Path | Responsibility |
 |---|---|---|
 | Shared workspace | `Cargo.toml` | Display-free Rust crates (`jellypilot-core`, `jellypilot-auth`, `jellypilot-media-server`, `jellypilot-mpv`, `jellypilot-session`, `jellypilot-sdk`, `jellypilot-ffi`, `xtask`) |
-| Desktop workspace | `src-iced/Cargo.toml` | Desktop crates (`jellypilot-iced`, `jellypilot-ui`, `jellypilot-mpv-host`, `jellypilot-launcher`) |
-| Desktop screens and orchestration | `src-iced/src/app/` | Application state, messages, update handlers, subscriptions, desktop views, and TV views |
-| Embedded compositor | `src-iced/src/embedded/` | Closed Vulkan video compositor and presentation state for embedded playback |
-| Trusted FFI and launcher | `crates/jellypilot-mpv-host/`, `crates/jellypilot-launcher/` | Audited Vulkan and libmpv FFI, plus the `jellypilot` and `jellypilot-diagnostics` executables |
-| Design system | `crates/jellypilot-ui/` | Color and layout tokens, themes, widgets, overlays, Reicon SVGs, and bundled fonts |
+| Desktop workspace | `clients/desktop/Cargo.toml` | Virtual workspace for desktop crates (`jellypilot-iced`, `jellypilot-ui`, `jellypilot-mpv-host`, `jellypilot-launcher`) |
+| Desktop screens and orchestration | `clients/desktop/crates/jellypilot-iced/src/app/` | Application state, messages, update handlers, subscriptions, desktop views, and TV views |
+| Embedded compositor | `clients/desktop/crates/jellypilot-iced/src/embedded/` | Closed Vulkan video compositor and presentation state for embedded playback |
+| Trusted FFI and launcher | `clients/desktop/crates/jellypilot-mpv-host/`, `clients/desktop/crates/jellypilot-launcher/` | Audited Vulkan and libmpv FFI, plus the `jellypilot` and `jellypilot-diagnostics` executables |
+| Design system and shared UI assets | `clients/desktop/crates/jellypilot-ui/`, `assets/ui/` | Color and layout tokens, themes, widgets, overlays, and cross-client fonts, Reicon SVGs, and brand marks |
+| Desktop native pins and packaging | `clients/desktop/iced-source.json`, `clients/desktop/embedded-mpv/`, `clients/desktop/packaging/` | Pinned iced and mpv fork manifests, `Packager.toml`, Linux/Arch/Windows packaging recipes |
 | Generated API clients | `crates/media-server-api/{jellyfin,emby}` | Checked-in OpenAPI clients regenerated only on demand |
-| Android client | `android/` | Native Kotlin and Compose phone and tablet app (`app`, `core-bridge`, `player-mpv`) |
+| Android client | `clients/android/` | Native Kotlin and Compose phone and tablet app (`app`, `core-bridge`, `player-mpv`, `mpv`) |
 | Task dispatcher | `xtask/src/` | Native Rust build, lint, test, packaging, regression, and guardrail CLI |
 
 ## Run maintained commands through `cargo xtask`
@@ -40,6 +41,7 @@ cargo xtask iced build [--release]                   # Prepare vendored iced and
 cargo xtask iced run [--smoke] [--release] [--tv]    # Run the desktop app
 cargo xtask iced hot                                 # Hot-reload desktop dev run
 cargo xtask mpv build                                # Build staged embedded libmpv
+cargo xtask package desktop --format <dmg|deb|appimage> # Build macOS/Linux package via Packager.toml
 cargo xtask android check                            # Check Android Rust, FFI, and Kotlin
 cargo xtask api generate <jellyfin|emby>             # Regenerate OpenAPI client (needs Java)
 cargo xtask api update <jellyfin|emby>               # Update OpenAPI schema and client (needs Java)
@@ -55,7 +57,7 @@ These rules apply to every code or documentation change.
 
 1. Keep Rust formatting at two spaces (`rustfmt.toml`) and keep Clippy warning-free. Both workspaces set `unsafe_code = "forbid"`. Only `jellypilot-mpv-host` and `jellypilot-launcher` may opt out with `unsafe_op_in_unsafe_fn = "deny"`.
 2. Respect the banned APIs in `clippy.toml` and the architecture checks in `xtask/src/guardrails.rs`.
-3. Put display-free domain logic in `jellypilot-core` or `jellypilot-sdk`. Keep `src-iced` focused on iced orchestration, views, and subscriptions.
+3. Put display-free domain logic in `jellypilot-core` or `jellypilot-sdk`. Keep `jellypilot-iced` focused on iced orchestration, views, and subscriptions.
 4. Style desktop UI only through `jellypilot-ui` tokens and theme catalog styles. Never add raw `iced_core::Color::from_rgb*` values, built-in `iced::Theme` variants, CSS frameworks, or a second theme system. Update [the design system specification](docs/design-system.md) in the same change if a visual decision changes.
 5. Use the exact domain terms from [the glossary](GLOSSARY.md) in code, tests, docs, and issues. Read the relevant end-state specification before editing a subsystem, and update it in the same change when behavior changes.
 6. Scale test runs to blast radius according to [the validation policy](docs/agents/validation.md). Never skip verification.

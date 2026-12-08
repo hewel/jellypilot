@@ -46,8 +46,10 @@ pub fn artifact_root() -> PathBuf {
 }
 
 pub fn source_pin() -> Result<Value> {
-  serde_json::from_str(include_str!("../../tools/embedded-mpv/source.json"))
-    .context("Invalid pinned mpv source manifest")
+  serde_json::from_str(include_str!(
+    "../../clients/desktop/embedded-mpv/source.json"
+  ))
+  .context("Invalid pinned mpv source manifest")
 }
 
 pub fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
@@ -197,7 +199,7 @@ pub fn build(source: Option<&Path>, environment: &BTreeMap<String, String>) -> R
   )?;
   verify_source(&checkout, revision, false)?;
   let baseline = if cfg!(windows) {
-    fs::read(crate::root().join("tools/embedded-mpv/baseline-windows.conf"))?
+    fs::read(crate::root().join("clients/desktop/embedded-mpv/baseline-windows.conf"))?
   } else {
     process::capture(
       process::command("git")

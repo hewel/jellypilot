@@ -1,9 +1,10 @@
 [workspace]
 # Display-free shared workspace: domain crates plus the SDK/FFI surface consumed
-# by both the iced desktop frontend and the Android client. Desktop packages
+# by both the desktop frontend and the Android client. Desktop packages
 # (jellypilot-ui, jellypilot-mpv-host, jellypilot-launcher, jellypilot-iced)
-# live in the separate workspace rooted at src-iced/Cargo.toml and are excluded
-# here so shared/Android builds never resolve the pinned iced vendor tree.
+# live in the separate virtual workspace rooted at clients/desktop/Cargo.toml
+# and are excluded here so shared/Android builds never resolve the pinned iced
+# vendor tree.
 members = [
   "crates/jellypilot-core",
   "crates/jellypilot-auth",
@@ -15,10 +16,7 @@ members = [
   "xtask",
 ]
 exclude = [
-  "crates/jellypilot-ui",
-  "crates/jellypilot-mpv-host",
-  "crates/jellypilot-launcher",
-  "src-iced",
+  "clients/desktop",
   "crates/media-server-api/emby",
   "crates/media-server-api/jellyfin",
   "target/vendor/iced",

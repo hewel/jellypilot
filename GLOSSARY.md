@@ -242,6 +242,12 @@ The low-overhead desktop media-controller App Mode. It displays a fixed-size win
 
 Avoid: mini player, compact view, floating widget.
 
+### TV Mode
+
+The living-room PC presentation of the desktop client, separate from Android TV. TV Mode is independent of App Mode and Playback Backend: entering it activates fullscreen Full-mode capability without overwriting the saved App Mode, and exiting it restores the prior desktop window geometry and active Playback Session.
+
+Avoid: Android TV, big picture mode, separate TV app, TV App Mode.
+
 ### Background Residency
 
 The desktop state where the main window is closed while the system tray and remote Playback Target stay alive. Background Residency is distinct from App Mode and from Quit Application.
@@ -411,6 +417,7 @@ These question-and-answer pairs clarify common term boundaries.
 - **Can Quick Connect find a Jellyfin server?** No. The user enters the Server URL first, then starts a Quick Connect Request against that server.
 - **Does a failed Profile Switch stop the active movie?** No. JellyPilot validates the target profile first and leaves the active connection and Playback Session running if validation fails.
 - **Does switching to Control-Only Mode change the active account?** No. App Mode switches keep the active profile and Playback Session.
+- **Is TV Mode a separate client or an App Mode?** Neither. TV Mode is a living-room presentation of the desktop client that leaves the saved App Mode unchanged and is separate from Android TV.
 - **Does finishing a movie remove it from Watchlist?** No. Watchlist stays under manual control until the user removes the entry.
 - **Does Credit Skip launch the next episode directly?** No. Credit Skip seeks to the end of the credit range so normal end-of-file progression handles the next episode.
 - **Does the Library Image Cache save decoded RGBA rasters?** No. The disk cache stores only origin-encoded response bytes. Decoded Library Image Rasters live only in memory.

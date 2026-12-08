@@ -8,7 +8,7 @@ use crate::process;
 #[path = "iced_source.rs"]
 mod source;
 
-const MANIFEST: &str = "src-iced/Cargo.toml";
+const MANIFEST: &str = "clients/desktop/Cargo.toml";
 const LAUNCHER: &str = "jellypilot-launcher";
 
 #[derive(Debug, Subcommand)]

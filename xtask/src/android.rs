@@ -185,7 +185,7 @@ fn gradle(toolchain: &toolchain::Toolchain, task: &str) -> Result<()> {
     process::command(&wrapper)
   };
   command
-    .args(["-p", "android", task])
+    .args(["-p", "clients/android", task])
     .env("ANDROID_HOME", &toolchain.sdk_root)
     .env("ANDROID_SDK_ROOT", &toolchain.sdk_root)
     .env("ANDROID_NDK_HOME", &toolchain.ndk_root);
@@ -326,7 +326,7 @@ fn doctor() -> Result<()> {
     path_detail(
       &toolchain::gradlew(),
       false,
-      "The pinned Gradle wrapper must be checked in under android/.",
+      "The pinned Gradle wrapper must be checked in under clients/android/.",
     ),
   );
   probe(

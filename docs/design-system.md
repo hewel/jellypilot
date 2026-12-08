@@ -1,6 +1,6 @@
 # JellyPilot design system
 
-JellyPilot uses a desktop-first native design system built for iced in `crates/jellypilot-ui`. Design tokens live in `crates/jellypilot-ui/src/tokens.rs` (`TOKENS`, `DARK_PALETTE`, and `LIGHT_PALETTE`), variant enums live in `crates/jellypilot-ui/src/variants.rs`, and widget styles live under `crates/jellypilot-ui/src/widgets/` and `crates/jellypilot-ui/src/overlay/`. Views in `src-iced/src/app/view/` compose those pieces and never construct ad-hoc `Color` values outside `jellypilot-ui`.
+JellyPilot uses a desktop-first native design system built for iced in `clients/desktop/crates/jellypilot-ui`. Design tokens live in `clients/desktop/crates/jellypilot-ui/src/tokens.rs` (`TOKENS`, `DARK_PALETTE`, and `LIGHT_PALETTE`), variant enums live in `clients/desktop/crates/jellypilot-ui/src/variants.rs`, and widget styles live under `clients/desktop/crates/jellypilot-ui/src/widgets/` and `clients/desktop/crates/jellypilot-ui/src/overlay/`. Views in `clients/desktop/crates/jellypilot-iced/src/app/view/` compose those pieces and never construct ad-hoc `Color` values outside `jellypilot-ui`.
 
 Related reference documents cover domain terms in [GLOSSARY.md](../GLOSSARY.md) and account behavior in [browsing and accounts](specs/browsing-and-accounts.md). Playback contracts live in [playback and engine](specs/playback-and-engine.md), television rules in [TV mode](specs/tv-mode.md), and mobile rules in [Android](specs/android.md).
 
@@ -25,7 +25,7 @@ Dark mode uses bright 400-series status colors. Light mode drops status colors t
 
 ### Semantic colors
 
-`SemanticColors` in `crates/jellypilot-ui/src/tokens.rs` defines the complete color token contract:
+`SemanticColors` in `clients/desktop/crates/jellypilot-ui/src/tokens.rs` defines the complete color token contract:
 
 | Token | Dark mode | Light mode | Role |
 | --- | --- | --- | --- |
@@ -99,7 +99,7 @@ Image-local playback strips keep fixed white tracks in both themes paired with `
 
 ## Surface roles, borders, and shadows
 
-Every container resolves through `SurfaceVariant` in `crates/jellypilot-ui/src/widgets/container.rs`. All five base roles are 100% opaque. Rounded containers apply `SURFACE_SMOOTHING` (`0.6`), while square containers (`Canvas` and `Block`) use `0.0`.
+Every container resolves through `SurfaceVariant` in `clients/desktop/crates/jellypilot-ui/src/widgets/container.rs`. All five base roles are 100% opaque. Rounded containers apply `SURFACE_SMOOTHING` (`0.6`), while square containers (`Canvas` and `Block`) use `0.0`.
 
 ### Surface roles
 
@@ -115,7 +115,7 @@ Inline content such as Home sections, episode rows, Settings groups, and saved l
 
 ### Shell hairlines and border widths
 
-`src-iced/src/app/view/shell.rs` draws two explicit 1 px `outlineVariant` divider containers:
+`clients/desktop/crates/jellypilot-iced/src/app/view/shell.rs` draws two explicit 1 px `outlineVariant` divider containers:
 
 1. A vertical hairline separating the Sidebar from the main content region.
 2. A horizontal hairline above the docked footer player bar.
@@ -141,7 +141,7 @@ Known deferred visual issue: removing decorative borders from Hero glass buttons
 
 ### Shadows
 
-`Shadows` in `crates/jellypilot-ui/src/tokens.rs` defines two non-zero elevation tiers:
+`Shadows` in `clients/desktop/crates/jellypilot-ui/src/tokens.rs` defines two non-zero elevation tiers:
 
 | Token | Offset | Blur radius | Black alpha (dark) | Black alpha (light) | Use |
 | --- | --- | --- | --- | --- | --- |
@@ -173,7 +173,7 @@ Nested rounding follows the concentric rule: `inner_radius = max(0, outer_radius
 
 ### Size classes and window bounds
 
-`SizeClass` in `crates/jellypilot-ui/src/layout.rs` classifies window width into three ranges:
+`SizeClass` in `clients/desktop/crates/jellypilot-ui/src/layout.rs` classifies window width into three ranges:
 
 | Class | Window width | Layout effect |
 | --- | --- | --- |
@@ -189,7 +189,7 @@ Window sizing (`crates/jellypilot-core/src/window_geometry.rs`) distinguishes th
 
 ## Typography
 
-JellyPilot bundles complete, unmodified local variable TrueType fonts under `crates/jellypilot-ui/assets/fonts/` and forbids network font imports.
+JellyPilot bundles complete, unmodified local variable TrueType fonts under `assets/ui/fonts/` (shared by desktop and Android) and forbids network font imports.
 
 ### Bundled typefaces
 
@@ -202,7 +202,7 @@ JellyPilot bundles complete, unmodified local variable TrueType fonts under `cra
 
 ### Semantic font constants and initialization
 
-`crates/jellypilot-ui/src/fonts.rs` exposes the runtime typography constants:
+`clients/desktop/crates/jellypilot-ui/src/fonts.rs` exposes the runtime typography constants:
 
 - `BODY_FONT` selects `Manrope V5` at weight 300 (`Weight::Light`).
 - `DISPLAY_FONT` selects `Manrope V5` at weight 400 (`Weight::Normal`) for page-level and hero titles.
@@ -221,7 +221,7 @@ Neither bundled font uses the SIL Open Font License. Both TTF files must stay un
 
 ## Icons
 
-All UI icons come from the Reicon set (MIT license, 24 x 24 grid) vendored in `crates/jellypilot-ui/assets/icons/` with license text in `crates/jellypilot-ui/assets/icons/LICENSE`. Views consume icons exclusively through the semantic `Icon` enum and `icon*` helpers in `crates/jellypilot-ui/src/icons.rs`.
+All UI icons come from the Reicon set (MIT license, 24 x 24 grid) vendored in `assets/ui/icons/` (shared by desktop and Android) with license text in `assets/ui/icons/LICENSE`. Desktop views consume icons exclusively through the semantic `Icon` enum and `icon*` helpers in `clients/desktop/crates/jellypilot-ui/src/icons.rs`.
 
 `IconSize` defines six named logical pixel sizes:
 
@@ -245,7 +245,7 @@ Icon rules enforce visual and theme consistency:
 
 ### Button variants and control_button
 
-`ButtonVariant` in `crates/jellypilot-ui/src/widgets/button.rs` defines eight variants. All variants cast no shadow and use `control` fill, `text.muted` content, and no border when disabled.
+`ButtonVariant` in `clients/desktop/crates/jellypilot-ui/src/widgets/button.rs` defines eight variants. All variants cast no shadow and use `control` fill, `text.muted` content, and no border when disabled.
 
 | Variant | Rest fill and content | Hover fill and content | Pressed fill and content | Border | Radius | Use |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -258,7 +258,7 @@ Icon rules enforce visual and theme consistency:
 | `Pill` | `surfaceContainerHigh`, `onControl` | `controlHover`, `onControlHover` | `surfaceContainer`, `onControl` | 1 px `borderSubtle` | `lg` (8 px) | Filter, sort, and Season pills at rest |
 | `PillActive` | `primaryContainer`, `secondary` | Unchanged | Unchanged | None | `lg` (8 px) | Active filter or selected Season pill |
 
-Simple icon and label controls use `control_button` (`crates/jellypilot-ui/src/widgets/control_button.rs`) so whole-control hover, press, disabled, and keyboard focus states drive both icon and label colors together. Composite Sidebar and account rows use `control_button_content`.
+Simple icon and label controls use `control_button` (`clients/desktop/crates/jellypilot-ui/src/widgets/control_button.rs`) so whole-control hover, press, disabled, and keyboard focus states drive both icon and label colors together. Composite Sidebar and account rows use `control_button_content`.
 
 The control size ladder defines visual proportions:
 
@@ -290,7 +290,7 @@ When keyboard focus is visible on a `ControlButton`, it draws a 2 px border usin
 
 ### Toggle switches
 
-Boolean preferences use `widgets::switch::switch` (`crates/jellypilot-ui/src/widgets/switch.rs`) rather than text toggle buttons:
+Boolean preferences use `widgets::switch::switch` (`clients/desktop/crates/jellypilot-ui/src/widgets/switch.rs`) rather than text toggle buttons:
 
 - Track dimensions are 40 x 22 px (`full` radius, borderless) centered inside a 40 px minimum height hit target.
 - The circular knob is 18 px with a 2 px inset.

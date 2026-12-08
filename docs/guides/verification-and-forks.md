@@ -4,7 +4,7 @@ This guide covers pinned fork maintenance, Linux native regression probes, resou
 
 ## Maintain pinned forks and roll back
 
-One locked combination consists of the JellyPilot commit and working tree, `Cargo.lock`, `src-iced/Cargo.lock`, `tools/embedded-mpv/iced-source.json`, and `tools/embedded-mpv/source.json`. Linux release runtimes also pin `packaging/linux/libplacebo-source.json`. Keep `target/embedded-mpv/manifest.json` and its binary and baseline hashes with each build. These files are the single authority for versions.
+One locked combination consists of the JellyPilot commit and working tree, `Cargo.lock`, `clients/desktop/Cargo.lock`, `clients/desktop/iced-source.json`, and `clients/desktop/embedded-mpv/source.json`. Linux release runtimes also pin `clients/desktop/packaging/linux/libplacebo-source.json`. Keep `target/embedded-mpv/manifest.json` and its binary and baseline hashes with each build. These files are the single authority for versions.
 
 ### Sync a pinned fork
 
@@ -159,7 +159,7 @@ If Xvfb lacks a Vulkan presentation adapter, keep that default failure visible. 
 
 ```bash
 xvfb-run -a env WAYLAND_DISPLAY= WINIT_UNIX_BACKEND=x11 \
-	cargo run --manifest-path src-iced/Cargo.toml --package jellypilot-launcher -- \
+	cargo run --manifest-path clients/desktop/Cargo.toml --package jellypilot-launcher -- \
 	--smoke-test --external --renderer software
 ```
 
@@ -280,13 +280,13 @@ Robolectric host tests cover selection, failure handling, undo, and track contro
 Connect an ARM64 Android device or an emulator with working ARM64 translation, then run the instrumentation suite:
 
 ```bash
-ANDROID_SERIAL=<device> android/gradlew -p android :app:connectedDebugAndroidTest --no-daemon
+ANDROID_SERIAL=<device> clients/android/gradlew -p clients/android :app:connectedDebugAndroidTest --no-daemon
 ```
 
 For startup, theme, and navigation changes, run `AppStartupTest` directly:
 
 ```bash
-ANDROID_SERIAL=<device> android/gradlew -p android :app:connectedDebugAndroidTest --no-daemon \
+ANDROID_SERIAL=<device> clients/android/gradlew -p clients/android :app:connectedDebugAndroidTest --no-daemon \
 	-Pandroid.testInstrumentationRunnerArguments.class=io.github.hewel.jellypilot.AppStartupTest
 ```
 

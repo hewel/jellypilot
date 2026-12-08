@@ -50,7 +50,7 @@ impl Workspace {
   fn manifest(self) -> &'static str {
     match self {
       Self::Shared => "Cargo.toml",
-      Self::Desktop => "src-iced/Cargo.toml",
+      Self::Desktop => "clients/desktop/Cargo.toml",
     }
   }
 }

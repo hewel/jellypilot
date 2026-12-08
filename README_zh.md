@@ -52,7 +52,7 @@ JellyPilot 覆盖桌面端、客厅电视模式与预览版 Android 客户端。
 - **双模式 MPV 播放引擎**：Linux 默认使用固定版本内嵌 MPV（10-bit 内部视频纹理、8-bit SDR 回退、VAAPI 硬解、实验性 Wayland HDR10 输出）；Windows 支持手动开启内嵌 MPV（`d3d11va-copy`），默认使用外部 MPV；macOS 使用外部 MPV。外部模式通过 JSON IPC 驱动独立 `mpv`，保留用户自己的 `mpv.conf`、脚本与着色器。
 - **播放辅助工具**：支持服务端 Trickplay 与本地按需解码的进度条缩略图预览、临时播放队列、双文本字幕、A-B 循环、服务端原生片头片尾跳过（含按剧集覆盖）、桌面画中画（Linux 与 Windows 内嵌模式）以及 Linux MPRIS 媒体控制。
 - **投屏接收与后台驻留**：作为 Jellyfin 与 Emby 原生投屏目标在局域网内接收控制，支持系统托盘后台驻留、精简控制模式以及客厅 10-foot 电视模式（`--tv`）。
-- **Android 预览客户端**：`android/` 下提供原生 Kotlin 与 Compose 客户端，复用 `jellypilot-sdk` 与 `jellypilot-ffi`，支持前台播放、本地中断恢复与远程控制器。当前发布包仍仅面向桌面端。
+- **Android 预览客户端**：`clients/android/` 下提供原生 Kotlin 与 Compose 客户端，复用 `jellypilot-sdk` 与 `jellypilot-ffi`，支持前台播放、本地中断恢复与远程控制器。当前发布包仍仅面向桌面端。
 
 ## 服务端支持
 
