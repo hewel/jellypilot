@@ -70,7 +70,6 @@ internal data class BottomNavColors(
   val active: Color,
   val inactive: Color,
   val rim: Color,
-  val highlight: Color,
   val shadow: Color,
 )
 
@@ -97,10 +96,10 @@ private val DarkPilot = PilotColors(
   switchOff = Color(0xFF686B77), accountSurface = DarkColors.surfaceContainer, settingsSurface = DarkColors.surfaceContainerLow,
   trackSelection = Color.White.copy(alpha = 0.06f),
   navigation = BottomNavColors(
-    tint = Color(0xFF14161E).copy(alpha = 0.62f), solid = DarkColors.surfaceContainerHigh,
+    tint = Color(0xFF14161E).copy(alpha = 0.88f), solid = DarkColors.surfaceContainerHigh,
     active = Color(0xFFADB4FF), inactive = Color(0xFFC8CAD4),
-    rim = Color.White.copy(alpha = 0.15f), highlight = Color.White.copy(alpha = 0.35f),
-    shadow = Color.Black.copy(alpha = 0.35f),
+    rim = DarkColors.onSurface.copy(alpha = 0.06f),
+    shadow = Color.Black.copy(alpha = 0.20f),
   ),
 )
 private val LightPilot = PilotColors(
@@ -109,10 +108,10 @@ private val LightPilot = PilotColors(
   switchOff = LightColors.onSurfaceVariant, accountSurface = LightColors.surface, settingsSurface = LightColors.surface,
   trackSelection = LightColors.surfaceContainerHigh,
   navigation = BottomNavColors(
-    tint = Color.White.copy(alpha = 0.72f), solid = Color.White,
+    tint = LightColors.background.copy(alpha = 0.92f), solid = LightColors.surface,
     active = Color(0xFF4338CA), inactive = Color(0xFF344259),
-    rim = Color.White.copy(alpha = 0.56f), highlight = Color.White.copy(alpha = 0.92f),
-    shadow = LightColors.onSurface.copy(alpha = 0.10f),
+    rim = LightColors.onSurface.copy(alpha = 0.06f),
+    shadow = LightColors.onSurface.copy(alpha = 0.08f),
   ),
 )
 internal val LocalPilotColors = staticCompositionLocalOf { LightPilot }

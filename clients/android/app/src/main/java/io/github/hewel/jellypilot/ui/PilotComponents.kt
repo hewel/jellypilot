@@ -1,6 +1,7 @@
 package io.github.hewel.jellypilot.ui
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -23,7 +25,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
 import coil3.request.ImageRequest
+import dev.chrisbanes.haze.HazeProgressive
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import io.github.hewel.jellypilot.R
 import kotlin.math.ceil
 
@@ -33,7 +41,7 @@ internal fun PilotIcon(@DrawableRes icon: Int, description: String? = null, modi
 }
 
 @Composable
-internal fun Artwork(artwork: ArtworkUi?, title: String?, modifier: Modifier, rounded: Boolean = true) {
+internal fun Artwork(artwork: ArtworkUi?, title: String?, modifier: Modifier, rounded: Boolean = true, hero: Boolean = false) {
   val context = LocalContext.current
   val request = remember(context, artwork) {
     artwork?.let { ImageRequest.Builder(context).data(it).diskCacheKey(it.cacheKey).memoryCacheKey(it.cacheKey).build() }
@@ -41,7 +49,31 @@ internal fun Artwork(artwork: ArtworkUi?, title: String?, modifier: Modifier, ro
   val shape = if (rounded) Modifier.clip(MaterialTheme.shapes.medium) else Modifier
   Box(modifier.then(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
     PilotIcon(R.drawable.ic_movie, if (request == null) title else null, tint = LocalPilotColors.current.metadata)
-    if (request != null) AsyncImage(request, title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    if (request != null) ArtworkImage(request, title, hero)
+  }
+}
+
+private val HeroBlur = HazeBlurStyle {
+  blurRadius(12.dp)
+  noiseFactor(0f)
+  progressive(HazeProgressive.verticalGradient(easing = LinearEasing))
+}
+
+@Composable
+internal fun BoxScope.ArtworkImage(
+  request: ImageRequest,
+  title: String?,
+  hero: Boolean,
+  onError: ((AsyncImagePainter.State.Error) -> Unit)? = null,
+) {
+  // Each hero samples only its own image, never the next pager page, title or controls.
+  val source = if (hero && LocalBrowseBlurEnabled.current) rememberHazeState() else null
+  val image = Modifier.fillMaxSize()
+  AsyncImage(request, title, if (source == null) image else image.hazeSource(source),
+    contentScale = ContentScale.Crop, onError = onError)
+  if (source != null) {
+    Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.55f).clipToBounds()
+      .hazeBlur(input = source.browseInput(), style = HeroBlur))
   }
 }
 

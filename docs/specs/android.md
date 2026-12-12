@@ -29,7 +29,7 @@ Dependency versions are authoritative in `clients/android/gradle/libs.versions.t
 | Android Gradle Plugin (AGP) | `9.4.0` |
 | Kotlin and Compose compiler | `2.4.0` |
 | Jetpack Compose BOM | `2026.09.00` |
-| Android Backdrop (`io.github.kyant0:backdrop`) | `1.0.6` |
+| Haze (`dev.chrisbanes.haze:haze` and `haze-blur`) | `2.2.0` |
 | AndroidX Media3 (`common` and `session`) | `1.11.1` |
 | Coil (`coil-compose` and `coil-network-okhttp`) | `3.6.2` |
 | UniFFI | `0.32.1` (Cargo spec `0.32.0`) |
@@ -92,7 +92,7 @@ These items are explicit non-goals for the Android client:
 
 Below 600 dp of available width, **Home**, **Personal Lists**, **Library**, and **Account** share a floating bottom bar. The page scrolls behind it, but the last item can scroll fully above it. Batch actions, **Undo**, and notices clear the bar and the system navigation area. Search, Detail, Account subpages, login, the Remote Controller, and playback do not show this bar. Wider layouts use the navigation rail.
 
-On hardware-accelerated Android 12 and later, the bar blurs the page underneath. Android 13 and later add slight refraction at the edges. Older devices, software rendering, **Reduce motion**, and Android 16 or later with high-contrast text enabled use an opaque surface. Both appearances keep the same labels, selected state, and touch targets. See the [mobile design rules](../design-system.md#android-phone-surfaces).
+On hardware-accelerated Android 12 and later, the matte bar softly blurs the page underneath without distorting artwork at its edges. Home and Detail artwork softens toward the bottom, leaving titles, actions and ordinary cards sharp. Older devices, software rendering, **Reduce motion**, predictive Back previews and Android 16 or later with high-contrast text enabled use an opaque bar and contrast gradients without blur. Both appearances keep the same labels, selected state and touch targets. See the [mobile design rules](../design-system.md#android-phone-surfaces).
 
 - **Home** pairs the Featured Item with its playback action and Watchlist control. Continue Watching cards show available episode and remaining-time information. Missing artwork falls back to the title or a media icon.
 - **Detail** distinguishes media facts from the selectable audio and subtitle rows. The play action refers to the actual movie or resolved episode. **Play on another device** opens the Remote Controller without issuing a command. Reading the complete synopsis, changing seasons, and marking an item watched do not start playback.
@@ -215,7 +215,7 @@ Android retains a three-state global Intro Skipper preference (**Automatic**, **
 
 ### Tablet two-pane detail
 
-Wide tablet Home uses a docked navigation rail, 24 dp content insets, a 400 dp rounded Hero, and shelves whose card widths derive from available space. Detail displays a static episode preview and an explicit **Play** button so tapping an episode updates the preview without autoplaying.
+Wide tablet Home uses a docked navigation rail, 24 dp content insets, a 400 dp rounded Hero, and shelves whose card widths derive from available space. Detail displays a static episode preview and an explicit **Play** button so tapping an episode updates the preview without autoplaying. The Hero and static preview use the same progressive artwork blur and fallbacks as phones, never the navigation rail or episode rows.
 
 Detail activates its two-pane layout only when `contentWidth - 48 dp >= 960 dp * max(fontScale, 1.0)`. Narrower windows or enlarged text fall back to a single column. Selected episode ID and all three pane scroll anchors survive layout transitions. Restored selections beyond the loaded episode page are validated against the current series and season before playback or item actions enable.
 

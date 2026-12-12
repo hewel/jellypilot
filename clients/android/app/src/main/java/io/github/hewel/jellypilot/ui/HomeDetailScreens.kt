@@ -179,6 +179,7 @@ internal fun CinemaHero(
 ) {
   val background = MaterialTheme.colorScheme.background
   val cinema = PilotPlayerTokens.back.copy(alpha = 1f)
+  val textScrim = cinema.copy(alpha = if (LocalBrowseBlurEnabled.current) 0.66f else 0.78f)
   Box(Modifier.fillMaxWidth()) {
     val artworkModifier = if (openDetail == null) Modifier else {
       val label = stringResource(R.string.detail_open, item.title)
@@ -195,7 +196,7 @@ internal fun CinemaHero(
         Modifier.fillMaxWidth().padding(top = 44.dp).drawWithCache {
           val fade = 76.dp.toPx()
           val scrim = Brush.verticalGradient(
-            0f to cinema.copy(alpha = 0f), fade / (size.height + fade) to cinema.copy(alpha = 0.78f),
+            0f to cinema.copy(alpha = 0f), fade / (size.height + fade) to textScrim,
             1f to cinema, startY = -fade, endY = size.height,
           )
           onDrawBehind { drawRect(scrim, Offset(0f, -fade), Size(size.width, size.height + fade)) }
@@ -203,7 +204,7 @@ internal fun CinemaHero(
         verticalArrangement = Arrangement.spacedBy(gap), content = content,
       )
     }
-    if (background != cinema) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(10.dp)
+    if (background != cinema) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(bottomPadding)
       .background(Brush.verticalGradient(listOf(cinema, background))))
   }
 }

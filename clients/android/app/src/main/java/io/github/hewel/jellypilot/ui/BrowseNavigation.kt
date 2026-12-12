@@ -19,7 +19,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -30,16 +29,19 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawPlainBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazeSourceRetention
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import io.github.hewel.jellypilot.R
 
 /** End padding for a scrollable's content, not its viewport. Includes the system gesture area. */
 internal val LocalBottomNavInset = compositionLocalOf { 0.dp }
+internal val LocalBrowseBlurEnabled = compositionLocalOf { false }
 
 private val destinations = listOf(
   Destination.Home to R.drawable.ic_home_filled,
@@ -56,8 +58,10 @@ internal fun BrowseViewport(
   modifier: Modifier = Modifier,
   content: @Composable BoxScope.() -> Unit,
 ) {
+  val useBlur = !reducedMotion && !LocalBackPreview.current && Build.VERSION.SDK_INT >= 31 &&
+    LocalView.current.isHardwareAccelerated && !(Build.VERSION.SDK_INT >= 36 && highContrastTextEnabled())
   if (dock == null) {
-    Box(modifier, content = content)
+    CompositionLocalProvider(LocalBrowseBlurEnabled provides useBlur) { Box(modifier, content = content) }
     return
   }
   val density = LocalDensity.current
@@ -68,19 +72,21 @@ internal fun BrowseViewport(
   var height by remember(minHeight, density) { mutableStateOf(minHeight) }
   val inset = height + safe
   val background = MaterialTheme.colorScheme.background
-  val glass = Build.VERSION.SDK_INT >= 31 && LocalView.current.isHardwareAccelerated && !reducedMotion &&
-    !(Build.VERSION.SDK_INT >= 36 && highContrastTextEnabled())
-  val backdrop = if (glass) rememberLayerBackdrop() else null
+  val bottomFade = remember(background) {
+    Brush.verticalGradient(
+      0f to background.copy(alpha = 0f),
+      0.68f to background.copy(alpha = 0.35f),
+      1f to background,
+    )
+  }
+  val backdrop = if (useBlur) rememberHazeState() else null
   BoxWithConstraints(modifier) {
-    // Only the scrolled page is a source. Cache its display list so recording the backdrop
-    // doesn't draw the entire grid twice. The dock, its ink and touch feedback are siblings.
-    val page = if (backdrop == null) Modifier else Modifier.layerBackdrop(backdrop).graphicsLayer().background(background)
-    CompositionLocalProvider(LocalBottomNavInset provides inset) {
+    // The dock is a sibling of its source so its labels and touch feedback stay sharp.
+    val page = if (backdrop == null) Modifier else Modifier.hazeSource(backdrop).background(background)
+    CompositionLocalProvider(LocalBottomNavInset provides inset, LocalBrowseBlurEnabled provides useBlur) {
       Box(Modifier.fillMaxSize().then(page)) {
         content()
-        Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(inset).background(
-          Brush.verticalGradient(0f to Color.Transparent, 0.68f to background, 1f to background),
-        ))
+        Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(inset).background(bottomFade))
       }
     }
     val margin = if (maxWidth < 360.dp || enlarged) 12.dp else 16.dp
@@ -111,24 +117,27 @@ internal fun BrowseViewport(
   }
 }
 
-private val sheen = Brush.linearGradient(
-  0f to Color.White.copy(alpha = 0.13f), 0.30f to Color.White.copy(alpha = 0.05f),
-  0.65f to Color.White.copy(alpha = 0.02f), 1f to Color.White.copy(alpha = 0.09f),
-)
+@Composable
+private fun Modifier.navigationSurface(colors: BottomNavColors, backdrop: HazeState?): Modifier {
+  val shell = dropShadow(CircleShape, Shadow(10.dp, colors.shadow, offset = DpOffset(0.dp, 3.dp)))
+    .border(1.dp, colors.rim, CircleShape).clip(CircleShape)
+  if (backdrop == null) return shell.background(colors.solid)
 
-private fun Modifier.navigationSurface(colors: BottomNavColors, backdrop: LayerBackdrop?): Modifier {
-  val shell = dropShadow(CircleShape, Shadow(16.dp, colors.shadow, offset = DpOffset(0.dp, 5.dp)))
-    .border(1.dp, Brush.verticalGradient(0f to colors.highlight, 0.36f to colors.rim), CircleShape)
-  if (backdrop == null) return shell.clip(CircleShape).background(colors.solid)
-  return shell.drawPlainBackdrop(
-    backdrop = backdrop,
-    shape = { CircleShape },
-    effects = {
-      blur(16.dp.toPx())
-      if (Build.VERSION.SDK_INT >= 33) lens(refractionHeight = 6.dp.toPx(), refractionAmount = 3.dp.toPx())
-    },
-    onDrawSurface = { drawRect(colors.tint); drawRect(sheen) },
-  )
+  val style = remember(colors) {
+    HazeBlurStyle {
+      blurRadius(8.dp)
+      noiseFactor(0.025f)
+      backgroundColor(colors.solid)
+      colorEffects(listOf(HazeColorEffect.tint(colors.tint)))
+      fallbackColorEffect(HazeColorEffect.tint(colors.solid))
+    }
+  }
+  return shell.hazeBlur(input = backdrop.browseInput(), style = style)
+}
+
+@Composable
+internal fun HazeState.browseInput() = remember(this) {
+  HazeInput.Sources(this, retention = HazeSourceRetention.ClearWhenUnavailable)
 }
 
 @RequiresApi(36)

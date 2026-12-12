@@ -26,7 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -34,7 +33,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import io.github.hewel.jellypilot.AppViewModel
 import io.github.hewel.jellypilot.R
@@ -253,7 +251,8 @@ internal fun LandscapeArtwork(item: MediaUi, modifier: Modifier, onCinema: Boole
   val canvas = if (onCinema) PilotPlayerTokens.back.copy(alpha = 1f) else MaterialTheme.colorScheme.surfaceContainerHigh
   Box(modifier.background(canvas), contentAlignment = Alignment.Center) {
     PilotIcon(R.drawable.ic_movie, tint = if (onCinema) PilotPlayerTokens.secondary else LocalPilotColors.current.metadata)
-    if (request != null) AsyncImage(request, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
-      onError = { if (candidates.getOrNull(index) == candidate) index++ })
+    if (request != null) ArtworkImage(request, null, hero = onCinema) {
+      if (candidates.getOrNull(index) == candidate) index++
+    }
   }
 }

@@ -203,7 +203,7 @@ private fun LazyListScope.tabletEpisodes(state: AppUiState, selectedId: String?,
 private fun TabletEpisodePreview(item: MediaUi, selectionResolved: Boolean, tracks: DetailTracksUi?, busy: Boolean, failed: Boolean, retry: () -> Unit, openTracks: (Boolean) -> Unit, actions: TabletDetailActions) {
   Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(MaterialTheme.shapes.medium).testTag("tablet-static-preview")) {
-      Artwork(item.backdrop ?: item.artwork, null, Modifier.matchParentSize(), rounded = false)
+      Artwork(item.backdrop ?: item.artwork, null, Modifier.matchParentSize(), rounded = false, hero = true)
       if (item.progress > 0f) {
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent, LocalPilotColors.current.playerScrim))))
         Text(mediaCaption(item), Modifier.align(Alignment.BottomStart).padding(16.dp), color = Color.White, style = MaterialTheme.typography.bodySmall)

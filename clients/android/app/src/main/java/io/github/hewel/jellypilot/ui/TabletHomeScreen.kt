@@ -101,7 +101,7 @@ internal fun TabletHomeScreen(state: AppUiState, model: AppViewModel, scroll: La
 @Composable
 internal fun TabletFeaturedHero(item: MediaUi, page: Int, pages: Int, search: () -> Unit, open: () -> Unit, play: () -> Unit, watchlist: () -> Unit) {
   Box(Modifier.fillMaxWidth().heightIn(min = 400.dp).clip(MaterialTheme.shapes.large).testTag("tablet-featured")) {
-    Artwork(item.backdrop ?: item.artwork, null, Modifier.matchParentSize().clickable(onClick = open), rounded = false)
+    Artwork(item.backdrop ?: item.artwork, null, Modifier.matchParentSize().clickable(onClick = open), rounded = false, hero = true)
     Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent, LocalPilotColors.current.playerScrim))))
     Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 24.dp, vertical = 20.dp).widthIn(max = 480.dp).padding(top = 112.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
       if (item.logo != null) MediaLogo(item.logo, item.title, width = 180.dp, height = 58.dp, maxTitleLines = 2)
