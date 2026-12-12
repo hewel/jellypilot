@@ -28,7 +28,7 @@ impl RenderBackend {
         }
     }
 
-    /// Parses canonical identifiers and the established GL/tiny-skia aliases.
+    /// Parses canonical identifiers and the established GL/vello-cpu aliases.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "auto" => Some(Self::Auto),
@@ -36,7 +36,7 @@ impl RenderBackend {
             "vulkan" => Some(Self::Vulkan),
             "metal" => Some(Self::Metal),
             "open-gl" | "gl" | "opengl" => Some(Self::OpenGl),
-            "software" | "tiny-skia" => Some(Self::Software),
+            "software" | "vello-cpu" | "vello_cpu" => Some(Self::Software),
             _ => None,
         }
     }
@@ -179,6 +179,13 @@ mod tests {
             parse_renderer_override(&["--".to_owned(), "--renderer".to_owned()]),
             Ok(None)
         );
+        for value in ["software", "vello-cpu", "vello_cpu"] {
+            assert_eq!(
+                parse_renderer_override(&["--renderer".to_owned(), value.to_owned()]),
+                Ok(Some(RenderBackend::Software))
+            );
+        }
+        assert!(parse_renderer_override(&["--renderer=tiny-skia".to_owned()]).is_err());
     }
 
     #[test]

@@ -810,7 +810,7 @@ mod tests {
       )
     };
 
-    let mut renderer = iced::Renderer::new(renderer::Settings::default(), Some("tiny-skia"))
+    let mut renderer = iced::Renderer::new(renderer::Settings::default(), Some("software"))
       .await
       .expect("renderer");
     let size = Size::new(200.0, 200.0);

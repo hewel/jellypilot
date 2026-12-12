@@ -145,7 +145,7 @@ mod tests {
         line_height: DEFAULT_LINE_HEIGHT,
         metrics_hinting: false,
       },
-      Some("tiny-skia"),
+      Some("software"),
     ))
     .expect("software renderer");
     let view = |visible| {

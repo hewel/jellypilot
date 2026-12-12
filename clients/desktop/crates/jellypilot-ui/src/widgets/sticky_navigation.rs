@@ -601,16 +601,18 @@ mod tests {
     }
 
     fn software_renderer() -> iced::Renderer {
-        iced::futures::executor::block_on(iced::Renderer::new(
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             renderer::Settings {
                 font: Font::DEFAULT,
                 text_size: 14.0.into(),
                 line_height: crate::fonts::DEFAULT_LINE_HEIGHT,
                 metrics_hinting: false,
             },
-            Some("tiny-skia"),
+            Some("software"),
         ))
-        .expect("software renderer")
+        .expect("software renderer");
+        assert_eq!(renderer.name(), "vello_cpu");
+        renderer
     }
 
     fn page(open: bool) -> Element<'static, Message> {

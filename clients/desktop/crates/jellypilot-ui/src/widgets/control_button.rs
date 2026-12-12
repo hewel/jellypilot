@@ -1187,7 +1187,7 @@ mod tests {
     fn minimum_height_keeps_wrapped_labels_inside_the_clickable_bounds() {
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             RendererSettings::default(),
-            Some("tiny-skia"),
+            Some("software"),
         ))
         .expect("software layout renderer");
         let label = "English_DTS-HD_Master_Audio_7.1_Original_Uncut_Extended_Commentary_Track";

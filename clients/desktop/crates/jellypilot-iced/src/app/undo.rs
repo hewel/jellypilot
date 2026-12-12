@@ -840,7 +840,7 @@ mod focus_tests {
     use iced_runtime::user_interface::{Cache, UserInterface};
     let mut renderer = iced::Renderer::new(
       iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
+      Some("software"),
     )
     .await
     .expect("software renderer");

@@ -541,7 +541,7 @@ mod tests {
 
         let mut renderer = iced::futures::executor::block_on(iced::Renderer::new(
             Settings::default(),
-            Some("tiny-skia"),
+            Some("software"),
         ))
         .expect("software renderer");
         let bounds = Size::new(400.0, 300.0);
@@ -591,7 +591,7 @@ mod tests {
 
         let mut renderer = iced::futures::executor::block_on(iced::Renderer::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("software"),
         ))
         .expect("software renderer");
         let action = crate::control_button(
@@ -777,7 +777,7 @@ mod tests {
                 line_height: DEFAULT_LINE_HEIGHT,
                 metrics_hinting: false,
             },
-            Some("tiny-skia"),
+            Some("software"),
         ))
         .expect("software renderer");
         let bounds = Size::new(400.0, 300.0);
@@ -888,7 +888,7 @@ mod tests {
                 line_height: crate::fonts::DEFAULT_LINE_HEIGHT,
                 metrics_hinting: false,
             },
-            Some("tiny-skia"),
+            Some("software"),
         ))
         .expect("software renderer");
         let panel = |visible| {

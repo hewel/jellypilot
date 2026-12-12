@@ -230,7 +230,7 @@ mod tests {
     fn observes_focus_and_hover_without_stealing_focus_or_child_activation() {
         let mut renderer = iced::futures::executor::block_on(iced::Renderer::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("software"),
         ))
         .expect("software renderer");
         let content = focus_scope(

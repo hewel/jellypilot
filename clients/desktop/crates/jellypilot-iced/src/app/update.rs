@@ -1164,9 +1164,11 @@ pub(crate) mod tests {
       line_height: fonts::DEFAULT_LINE_HEIGHT,
       metrics_hinting: false,
     };
-    iced::Renderer::new(cfg, Some("tiny-skia"))
+    let renderer = iced::Renderer::new(cfg, Some("software"))
       .await
-      .expect("software renderer")
+      .expect("software renderer");
+    assert_eq!(renderer.name(), "vello_cpu");
+    renderer
   }
 
   fn drive_events(

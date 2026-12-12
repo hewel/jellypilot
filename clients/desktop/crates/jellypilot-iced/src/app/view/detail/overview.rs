@@ -254,7 +254,7 @@ mod tests {
           line_height: jellypilot_ui::fonts::DEFAULT_LINE_HEIGHT,
           metrics_hinting: false,
         },
-        Some("tiny-skia"),
+        Some("software"),
       ))
       .expect("headless renderer");
       let mut element = overview_layout(content, inset, size, 24.0, |_, height| {

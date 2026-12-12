@@ -480,7 +480,7 @@ mod tests {
                 line_height: crate::fonts::DEFAULT_LINE_HEIGHT,
                 metrics_hinting: false,
             },
-            Some("tiny-skia"),
+            Some("software"),
         ))
         .expect("software renderer");
         for nested in [false, true] {
@@ -570,7 +570,7 @@ mod tests {
                 line_height: crate::fonts::DEFAULT_LINE_HEIGHT,
                 metrics_hinting: false,
             },
-            Some("tiny-skia"),
+            Some("software"),
         ))
         .expect("software renderer");
         let visibility = FocusVisibility::default();

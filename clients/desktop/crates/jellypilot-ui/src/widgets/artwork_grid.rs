@@ -706,7 +706,7 @@ mod tests {
     fn tv_focus_growth_accepts_visible_edges_without_stealing_neighbor_or_clipped_input() {
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("software"),
         ))
         .expect("software renderer");
         let metrics = ArtworkGridMetrics {

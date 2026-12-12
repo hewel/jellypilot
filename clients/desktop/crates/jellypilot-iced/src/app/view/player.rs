@@ -2638,7 +2638,7 @@ mod tests {
   async fn renderer() -> iced::Renderer {
     iced::Renderer::new(
       iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
+      Some("software"),
     )
     .await
     .expect("renderer")

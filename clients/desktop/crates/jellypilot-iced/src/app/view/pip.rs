@@ -314,7 +314,7 @@ mod tests {
   async fn small_window_controls_do_not_drag_or_resize_and_hidden_controls_release_hit_targets() {
     let mut renderer = iced::Renderer::new(
       iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
+      Some("software"),
     )
     .await
     .expect("software renderer");

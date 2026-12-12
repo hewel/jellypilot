@@ -46,8 +46,8 @@ Embedded MPV Playback accepts only `auto` and `vulkan`. Combining Embedded MPV w
 
 At startup, JellyPilot resolves the renderer in this priority order:
 
-1. Command-line override via `--renderer <value>` or `--renderer=<value>`. Accepted values are `auto`, `dx12`, `vulkan`, `metal`, `open-gl`, `gl`, `opengl`, `software`, and `tiny-skia`. Option parsing stops at `--`. Duplicate or invalid values fail without echoing raw argument text.
-2. Environment variables `ICED_BACKEND` and `WGPU_BACKEND`. `ICED_BACKEND` accepts `wgpu`, `tiny-skia`, or `tiny_skia`. Setting `ICED_BACKEND=tiny-skia` selects `software` and ignores `WGPU_BACKEND`. Otherwise `WGPU_BACKEND` accepts a comma-separated list of `dx12`, `d3d12`, `vulkan`, `vk`, `metal`, `mtl`, `gl`, `gles`, and `opengl`. Every listed backend is validated against platform and embedded rules.
+1. Command-line override via `--renderer <value>` or `--renderer=<value>`. Accepted values are `auto`, `dx12`, `vulkan`, `metal`, `open-gl`, `gl`, `opengl`, `software`, `vello-cpu`, and `vello_cpu`. Option parsing stops at `--`. Duplicate or invalid values fail without echoing raw argument text.
+2. Environment variables `ICED_BACKEND` and `WGPU_BACKEND`. `ICED_BACKEND` accepts `wgpu`, `vello-cpu`, or `vello_cpu`. Setting `ICED_BACKEND=vello-cpu` selects `software` and ignores `WGPU_BACKEND`. Otherwise `WGPU_BACKEND` accepts a comma-separated list of `dx12`, `d3d12`, `vulkan`, `vk`, `metal`, `mtl`, `gl`, `gles`, and `opengl`. Every listed backend is validated against platform and embedded rules.
 3. Saved `render_backend` preference in `config.json`. If settings fail to load, resolution falls back to `auto`.
 
 ### Linux Vulkan startup recovery

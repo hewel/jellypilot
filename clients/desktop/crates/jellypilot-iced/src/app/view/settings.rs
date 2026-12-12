@@ -1444,7 +1444,7 @@ mod tests {
     state.settings.view.active_section = SettingsSection::Mpv;
     let mut renderer = iced::Renderer::new(
       iced::advanced::renderer::Settings::default(),
-      Some("tiny-skia"),
+      Some("software"),
     )
     .await
     .expect("software renderer");

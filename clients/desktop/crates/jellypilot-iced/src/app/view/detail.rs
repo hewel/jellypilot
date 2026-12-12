@@ -2573,7 +2573,7 @@ mod tests {
       display_title: Some(title.into()),
     };
 
-    let renderer = iced::Renderer::new(renderer::Settings::default(), Some("tiny-skia"))
+    let renderer = iced::Renderer::new(renderer::Settings::default(), Some("software"))
       .await
       .expect("renderer");
     let mut state = crate::app::update::tests::test_state();

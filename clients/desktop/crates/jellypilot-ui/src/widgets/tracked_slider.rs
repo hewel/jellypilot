@@ -253,7 +253,7 @@ mod tests {
                     line_height: crate::fonts::DEFAULT_LINE_HEIGHT,
                     metrics_hinting: false,
                 },
-                Some("tiny-skia"),
+                Some("software"),
             ))
             .expect("software renderer");
             let mut slider = Self::view(50.0, false);
@@ -344,7 +344,7 @@ mod tests {
         fn new() -> Self {
             let mut renderer = iced::futures::executor::block_on(iced::Renderer::new(
                 renderer::Settings::default(),
-                Some("tiny-skia"),
+                Some("software"),
             ))
             .expect("software renderer");
             let ui = iced_runtime::UserInterface::build(

@@ -78,9 +78,9 @@ fn resolve(
     let software = match iced_backend {
       None => false,
       Some(value) if value == "wgpu" => false,
-      Some(value) if value == "tiny-skia" || value == "tiny_skia" => true,
+      Some(value) if value == "vello-cpu" || value == "vello_cpu" => true,
       Some(_) => {
-        return Err("ICED_BACKEND must be wgpu or tiny-skia; use --renderer auto to override it")
+        return Err("ICED_BACKEND must be wgpu or vello-cpu; use --renderer auto to override it")
       }
     };
     if software {
@@ -184,15 +184,7 @@ pub(crate) async fn create_compositor(
 }
 
 pub(crate) fn observe(information: compositor::Information) {
-  let actual = match information.backend.as_str() {
-    "Vulkan" => Some(RenderBackend::Vulkan),
-    "Dx12" => Some(RenderBackend::Dx12),
-    "Metal" => Some(RenderBackend::Metal),
-    "Gl" => Some(RenderBackend::OpenGl),
-    "tiny-skia" => Some(RenderBackend::Software),
-    name if name.starts_with("Vulkan · embedded MPV ABI ") => Some(RenderBackend::Vulkan),
-    _ => None,
-  };
+  let actual = observe_backend(information.backend.as_str());
   *ACTUAL
     .write()
     .unwrap_or_else(std::sync::PoisonError::into_inner) = actual;
@@ -200,6 +192,18 @@ pub(crate) fn observe(information: compositor::Information) {
   tracing::info!(actual = label, "Interface renderer initialized");
   if let Some(selected) = selection() {
     emit_capture(selected, label);
+  }
+}
+
+fn observe_backend(backend: &str) -> Option<RenderBackend> {
+  match backend {
+    "Vulkan" => Some(RenderBackend::Vulkan),
+    "Dx12" => Some(RenderBackend::Dx12),
+    "Metal" => Some(RenderBackend::Metal),
+    "Gl" => Some(RenderBackend::OpenGl),
+    "vello-cpu" | "vello_cpu" => Some(RenderBackend::Software),
+    name if name.starts_with("Vulkan · embedded MPV ABI ") => Some(RenderBackend::Vulkan),
+    _ => None,
   }
 }
 
@@ -265,17 +269,28 @@ mod tests {
 
   #[test]
   fn software_override_ignores_hardware_environment_without_changing_settings() {
-    let selected = resolve(
+    for value in ["vello-cpu", "vello_cpu"] {
+      let selected = resolve(
+        RenderBackend::Vulkan,
+        None,
+        Some(OsStr::new(value)),
+        Some(OsStr::new("invalid")),
+        "linux",
+        false,
+      )
+      .unwrap();
+      assert_eq!(selected.requested, RenderBackend::Software);
+      assert!(selected.backends.is_empty());
+    }
+    assert!(resolve(
       RenderBackend::Vulkan,
       None,
       Some(OsStr::new("tiny-skia")),
-      Some(OsStr::new("invalid")),
+      None,
       "linux",
       false,
     )
-    .unwrap();
-    assert_eq!(selected.requested, RenderBackend::Software);
-    assert!(selected.backends.is_empty());
+    .is_err());
     assert!(resolve(
       RenderBackend::Auto,
       Some(RenderBackend::Software),
@@ -285,5 +300,8 @@ mod tests {
       true
     )
     .is_err());
+    assert_eq!(observe_backend("vello-cpu"), Some(RenderBackend::Software));
+    assert_eq!(observe_backend("vello_cpu"), Some(RenderBackend::Software));
+    assert_eq!(observe_backend("tiny-skia"), None);
   }
 }

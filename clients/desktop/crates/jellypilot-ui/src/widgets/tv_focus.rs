@@ -253,7 +253,7 @@ mod tests {
 
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("software"),
         ))
         .expect("software layout renderer");
         for slot in [Size::new(80.0, 80.0), Size::new(278.0, 417.0)] {

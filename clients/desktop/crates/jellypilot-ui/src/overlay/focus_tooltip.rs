@@ -349,7 +349,7 @@ mod tests {
     fn rich_hover_and_focus_share_one_hint_and_disabling_keeps_focus() {
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             RendererSettings::default(),
-            Some("tiny-skia"),
+            Some("software"),
         ))
         .expect("software layout renderer");
         let build = |enabled| {
@@ -467,7 +467,7 @@ mod tests {
                 line_height: DEFAULT_LINE_HEIGHT,
                 metrics_hinting: false,
             },
-            Some("tiny-skia"),
+            Some("software"),
         ))
         .expect("software layout renderer");
         let mut control = focus_tooltip(
