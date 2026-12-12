@@ -6,21 +6,22 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.hewel.jellypilot.R
-import androidx.compose.ui.res.stringResource
 
 internal data class AccountActions(
   val openPage: (AccountPage) -> Unit,
@@ -32,81 +33,83 @@ internal data class AccountActions(
   val retryCleanup: () -> Unit,
   val retryWatchlistCleanup: (String) -> Unit,
   val retryConnectionCheck: () -> Unit,
-  val remoteControl: () -> Unit = {},
+  val remoteControl: () -> Unit,
+  val personalLists: () -> Unit,
 )
 
-internal fun AppUiState.currentSavedConnection(): ProfileUi? = profiles.firstOrNull { it.active }
+private fun AppUiState.currentSavedConnection(): ProfileUi? = profiles.firstOrNull { it.active }
   ?: if (activeName == null) profiles.firstOrNull { it.key == selectedProfileKey } else null
+
+private val AppUiState.accountActionsEnabled: Boolean
+  get() = !loginBusy && !signOutCleanupPending
 
 @Composable
 internal fun AccountOverview(state: AppUiState, actions: AccountActions, connectionsOnly: Boolean = false) {
-  var remove by remember { mutableStateOf<ProfileUi?>(null) }
+  var signOutKey by rememberSaveable { mutableStateOf<String?>(null) }
   val current = state.currentSavedConnection()
-  LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-    if (!connectionsOnly) {
-      item(key = "identity") {
-        AccountGroup {
-          AccountIdentity(state, Modifier.clickable(role = Role.Button) { actions.openPage(AccountPage.CurrentAccount) }, showChevron = true)
-        }
+  val active = state.activeName != null
+  val inset = if (connectionsOnly) 0.dp else LocalBottomNavInset.current
+  LazyColumn(
+    modifier = Modifier.fillMaxWidth(),
+    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp + inset),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    if (!connectionsOnly) item(key = "identity") {
+      AccountGroup {
+        AccountIdentity(state, current, Modifier.clickable(role = Role.Button) { actions.openPage(AccountPage.CurrentAccount) }, showChevron = true)
       }
-      item(key = "destinations") {
-        AccountGroup {
-          AccountLink(stringResource(R.string.settings), R.drawable.ic_settings) { actions.openPage(AccountPage.Settings) }
+    }
+    if (state.signOutCleanupPending) item(key = "sign-out-cleanup") {
+      AccountCleanupNotice(R.string.sdk_sign_out_cleanup_pending, !state.loginBusy, actions.retryCleanup)
+    } else if ((active && state.connectionHealth != ConnectionHealth.Connected) || (!active && current != null)) {
+      item(key = "connection-check") { AccountConnectionStatus(state, current, actions) }
+    }
+    items(state.watchlistCleanupKeys, key = { "watchlist-cleanup:$it" }) { key ->
+      AccountCleanupNotice(R.string.watchlist_cleanup_pending, !state.loginBusy) { actions.retryWatchlistCleanup(key) }
+    }
+    if (state.loginBusy) item(key = "operation") { AccountOperationProgress(state.preferences.reducedMotion) }
+    if (!connectionsOnly) item(key = "destinations") {
+      AccountGroup {
+        if (state.connectionHealth.failed || (!active && current != null)) {
+          AccountLink(stringResource(R.string.personal_lists), R.drawable.ic_bookmark, open = actions.personalLists)
           AccountDivider()
-          AccountLink(stringResource(R.string.remote_control), R.drawable.ic_device_tv,
-            enabled = state.activeName != null && !state.loginBusy && !state.signOutCleanupPending,
-            open = actions.remoteControl)
         }
+        AccountLink(stringResource(R.string.settings), R.drawable.ic_settings) { actions.openPage(AccountPage.Settings) }
+        AccountDivider()
+        AccountLink(stringResource(R.string.remote_control), R.drawable.ic_device_tv,
+          subtitle = stringResource(R.string.account_remote_playback_hint), enabled = active && state.accountActionsEnabled,
+          open = actions.remoteControl)
       }
-    }
-    if (state.signOutCleanupPending) item(key = "cleanup") {
-      Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium) {
-        Column(Modifier.padding(16.dp)) {
-          Text(stringResource(R.string.sdk_sign_out_cleanup_pending), color = MaterialTheme.colorScheme.onErrorContainer)
-          TextButton(onClick = actions.retryCleanup, enabled = !state.loginBusy) { Text(stringResource(R.string.retry_cleanup)) }
-        }
-      }
-    }
-    if (state.activeName != null && state.connectionHealth != ConnectionHealth.Connected) item(key = "connection-check") {
-      ConnectionCheckControls(state, actions.retryConnectionCheck)
     }
     item(key = "connections") {
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (!connectionsOnly) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (!connectionsOnly) Row(
+          Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
           Text(stringResource(R.string.saved_connections), Modifier.weight(1f).semantics { heading() },
             color = LocalPilotColors.current.metadata, style = MaterialTheme.typography.bodySmall)
-          TextButton(onClick = { actions.openPage(AccountPage.Connections) }) { Text(stringResource(R.string.manage)) }
+          if (state.profiles.isNotEmpty()) TextButton(
+            onClick = { actions.openPage(AccountPage.Connections) },
+            modifier = Modifier.heightIn(min = 48.dp),
+            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.secondary),
+          ) { Text(stringResource(R.string.manage)) }
         }
-        if (state.profiles.isEmpty()) {
-          Text(stringResource(R.string.no_saved_accounts), Modifier.padding(vertical = 12.dp), color = LocalPilotColors.current.metadata)
-        } else AccountGroup {
-          state.profiles.sortedByDescending { it.active || (state.activeName == null && it.key == state.selectedProfileKey) }
-            .forEachIndexed { index, profile ->
-              if (index > 0) AccountDivider()
-              SavedConnectionRow(profile, selected = profile.active || (state.activeName == null && profile.key == state.selectedProfileKey),
-                enabled = !state.loginBusy, health = state.connectionHealth, onClick = {
-                  if (profile.active) actions.openPage(AccountPage.CurrentAccount) else actions.activate(profile.key)
-                })
-              if (connectionsOnly) {
-                TextButton(onClick = { remove = profile }, enabled = !state.loginBusy, modifier = Modifier.padding(horizontal = 12.dp)) {
-                  Text(stringResource(R.string.account_signout, profile.name), color = MaterialTheme.colorScheme.error)
-                }
-              }
+        AccountGroup {
+          if (state.profiles.isEmpty()) {
+            Text(stringResource(R.string.no_saved_accounts), Modifier.padding(16.dp),
+              style = MaterialTheme.typography.bodyMedium, color = LocalPilotColors.current.metadata)
+          } else {
+            if (current != null) SavedProfileEntry(current, true, state, connectionsOnly, actions) { signOutKey = current.key }
+            var needsDivider = current != null
+            for (profile in state.profiles) {
+              if (profile.key == current?.key) continue
+              if (needsDivider) AccountDivider()
+              SavedProfileEntry(profile, false, state, connectionsOnly, actions) { signOutKey = profile.key }
+              needsDivider = true
             }
+          }
         }
-      }
-    }
-    items(state.watchlistCleanupKeys, key = { "watchlist-cleanup:$it" }) { key ->
-      Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.errorContainer) {
-        Column(Modifier.padding(16.dp)) {
-          Text(stringResource(R.string.watchlist_cleanup_pending), color = MaterialTheme.colorScheme.onErrorContainer)
-          TextButton(onClick = { actions.retryWatchlistCleanup(key) }, enabled = !state.loginBusy) { Text(stringResource(R.string.retry_cleanup)) }
-        }
-      }
-    }
-    if (current != null && !current.active) item(key = "retry") {
-      TextButton(onClick = { actions.activate(current.key) }, enabled = !state.loginBusy) {
-        Text(stringResource(R.string.retry_connection))
       }
     }
     item(key = "actions") {
@@ -115,117 +118,186 @@ internal fun AccountOverview(state: AppUiState, actions: AccountActions, connect
           actions.changePreferences(state.preferences.copy(startupAutoLogin = it))
         }
         AccountDivider()
-        AccountLink(stringResource(R.string.account_add_connection), enabled = !state.loginBusy,
-          accent = true, chevron = false, open = actions.add)
-        if (current != null && !connectionsOnly) {
+        AccountLink(stringResource(R.string.account_add_connection), R.drawable.ic_server,
+          enabled = state.accountActionsEnabled, accent = true, chevron = false, open = actions.add)
+        if (active || (!connectionsOnly && current != null)) {
           AccountDivider()
-          AccountLink(stringResource(R.string.account_signout, current.name), enabled = !state.loginBusy,
-            destructive = true, chevron = false) { remove = current }
-        } else if (current == null && state.activeName != null) {
-          AccountDivider()
-          AccountLink(stringResource(R.string.disconnect), enabled = !state.loginBusy,
-            destructive = true, chevron = false, open = actions.disconnect)
+          AccountSessionActions(state, current, actions, showSignOut = !connectionsOnly) { signOutKey = it }
         }
       }
     }
   }
-  remove?.let { profile -> AccountSignOutDialog(profile, state.loginBusy, { remove = null }) { deleteWatchlist ->
-    actions.signOut(profile.key, deleteWatchlist)
-    remove = null
-  } }
-}
-
-@Composable
-internal fun CurrentAccount(state: AppUiState, actions: AccountActions) {
-  var removing by remember { mutableStateOf(false) }
-  val current = state.currentSavedConnection()
-  LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-    item {
-      AccountGroup {
-        AccountIdentity(state)
-        current?.url?.takeIf { it.isNotBlank() }?.let {
-          Text(it, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), style = MaterialTheme.typography.bodyMedium,
-            color = LocalPilotColors.current.insetMetadata)
-        }
-      }
-    }
-    if (state.activeName != null && state.connectionHealth != ConnectionHealth.Connected) item(key = "connection-check") {
-      ConnectionCheckControls(state, actions.retryConnectionCheck)
-    }
-    item {
-      AccountGroup {
-        if (state.activeName != null) {
-          AccountLink(stringResource(R.string.disconnect), enabled = !state.loginBusy, chevron = false, open = actions.disconnect)
-        } else if (current != null) {
-          AccountLink(stringResource(R.string.retry_connection), enabled = !state.loginBusy, accent = true, chevron = false) {
-            actions.activate(current.key)
-          }
-        } else AccountLink(stringResource(R.string.account_add_connection), accent = true, open = actions.add)
-        if (current != null) {
-          AccountDivider()
-          AccountLink(stringResource(R.string.account_signout, current.name), enabled = !state.loginBusy,
-            destructive = true, chevron = false) { removing = true }
-        }
-      }
-    }
-  }
-  if (removing && current != null) AccountSignOutDialog(current, state.loginBusy, { removing = false }) { deleteWatchlist ->
-    actions.signOut(current.key, deleteWatchlist)
-    removing = false
-  }
-}
-
-@Composable
-internal fun SavedConnectionRow(profile: ProfileUi, selected: Boolean, enabled: Boolean, health: ConnectionHealth, onClick: () -> Unit) {
-  val color = if (selected) MaterialTheme.colorScheme.primaryContainer else LocalPilotColors.current.accountSurface
-  Row(Modifier.fillMaxWidth().background(color)
-    .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-    .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 12.dp),
-    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-    AccountAvatar(profile.name, 32.dp, selected)
-    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      Text(profile.server, style = MaterialTheme.typography.titleSmall,
-        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else LocalPilotColors.current.body)
-      val status = when {
-        profile.active -> stringResource(if (health == ConnectionHealth.Connected) R.string.account_current_connection else health.label())
-        selected -> stringResource(R.string.connection_disconnected)
-        else -> profile.provider
-      }
-      Text(stringResource(R.string.account_connection_identity, profile.name, status), style = MaterialTheme.typography.bodySmall,
-        color = if (selected && (!profile.active || health.failed)) MaterialTheme.colorScheme.error else LocalPilotColors.current.insetMetadata)
-    }
-    Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-      if (selected) PilotIcon(R.drawable.ic_check, tint = MaterialTheme.colorScheme.secondary)
+  state.profiles.firstOrNull { it.key == signOutKey }?.let { profile ->
+    AccountSignOutDialog(profile, state.accountActionsEnabled, { signOutKey = null }) { deleteWatchlist ->
+      signOutKey = null
+      actions.signOut(profile.key, deleteWatchlist)
     }
   }
 }
 
 @Composable
-internal fun AccountIdentity(state: AppUiState, modifier: Modifier = Modifier, compact: Boolean = false, showChevron: Boolean = false) {
+internal fun CurrentAccount(state: AppUiState, actions: AccountActions) {
+  var signOutKey by rememberSaveable { mutableStateOf<String?>(null) }
   val current = state.currentSavedConnection()
   val active = state.activeName != null
-  val connected = active && state.connectionHealth == ConnectionHealth.Connected
-  val failed = !active || state.connectionHealth.failed
-  val name = state.activeName ?: current?.name ?: stringResource(R.string.connection_disconnected)
-  Row(modifier.fillMaxWidth().padding(if (compact) 12.dp else 16.dp),
-    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-    AccountAvatar(name, if (compact) 36.dp else 52.dp)
-    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      Text(name, style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.sectionHeading)
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(6.dp).background(when {
-          connected -> MaterialTheme.colorScheme.tertiary
-          failed -> MaterialTheme.colorScheme.error
-          else -> LocalPilotColors.current.metadata
-        }, CircleShape))
-        val status = stringResource(if (active) state.connectionHealth.label() else R.string.connection_disconnected)
-        Text(current?.let { stringResource(R.string.account_server_status, it.server, status) } ?: status,
-          style = MaterialTheme.typography.bodySmall,
-          color = if (failed) MaterialTheme.colorScheme.error else LocalPilotColors.current.insetMetadata)
+  LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    item {
+      AccountGroup {
+        AccountIdentity(state, current)
+        current?.url?.takeIf { it.isNotBlank() }?.let {
+          AccountDivider()
+          Text(it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium,
+            color = LocalPilotColors.current.metadata)
+        }
       }
     }
-    if (showChevron) PilotIcon(R.drawable.ic_chevron_right, tint = LocalPilotColors.current.metadata)
+    if (state.signOutCleanupPending) item(key = "sign-out-cleanup") {
+      AccountCleanupNotice(R.string.sdk_sign_out_cleanup_pending, !state.loginBusy, actions.retryCleanup)
+    } else if ((active && state.connectionHealth != ConnectionHealth.Connected) || (!active && current != null)) {
+      item(key = "connection-check") { AccountConnectionStatus(state, current, actions) }
+    }
+    items(state.watchlistCleanupKeys, key = { "watchlist-cleanup:$it" }) { key ->
+      AccountCleanupNotice(R.string.watchlist_cleanup_pending, !state.loginBusy) { actions.retryWatchlistCleanup(key) }
+    }
+    if (state.loginBusy) item(key = "operation") { AccountOperationProgress(state.preferences.reducedMotion) }
+    item {
+      AccountGroup {
+        if (active || current != null) AccountSessionActions(state, current, actions) { signOutKey = it }
+        else AccountLink(stringResource(R.string.account_add_connection), R.drawable.ic_server,
+          enabled = state.accountActionsEnabled, accent = true, chevron = false, open = actions.add)
+      }
+    }
   }
+  current?.takeIf { it.key == signOutKey }?.let { profile ->
+    AccountSignOutDialog(profile, state.accountActionsEnabled, { signOutKey = null }) { deleteWatchlist ->
+      signOutKey = null
+      actions.signOut(profile.key, deleteWatchlist)
+    }
+  }
+}
+
+@Composable
+private fun SavedProfileEntry(
+  profile: ProfileUi,
+  selected: Boolean,
+  state: AppUiState,
+  manage: Boolean,
+  actions: AccountActions,
+  signOut: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val palette = LocalPilotColors.current
+  val health = state.connectionHealth
+  val status = when {
+    profile.active -> stringResource(if (health == ConnectionHealth.Connected) R.string.account_current_connection else health.label())
+    selected -> stringResource(R.string.connection_disconnected)
+    else -> profile.provider
+  }
+  Row(
+    Modifier.fillMaxWidth().background(if (selected) colors.primaryContainer else palette.accountSurface)
+      .selectable(selected, enabled = profile.active || state.accountActionsEnabled, role = Role.Button, onClick = {
+        if (profile.active) actions.openPage(AccountPage.CurrentAccount) else actions.activate(profile.key)
+      }).heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    AccountAvatar(profile.name, 32.dp, selected)
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      Text(profile.server, style = MaterialTheme.typography.titleSmall, color = if (selected) colors.onPrimaryContainer else palette.body)
+      Text(stringResource(R.string.account_connection_identity, profile.name, status), style = MaterialTheme.typography.bodySmall,
+        color = if (selected && (!profile.active || health.failed)) colors.error else palette.metadata)
+      if (manage && profile.url.isNotBlank()) Text(profile.url, style = MaterialTheme.typography.bodySmall, color = palette.metadata)
+    }
+    if (selected) PilotIcon(R.drawable.ic_check, modifier = Modifier.size(16.dp), tint = colors.secondary)
+  }
+  if (manage) {
+    AccountDivider()
+    AccountLink(stringResource(R.string.account_signout, profile.name), enabled = state.accountActionsEnabled,
+      destructive = true, chevron = false, open = signOut)
+  }
+}
+
+@Composable
+private fun AccountIdentity(state: AppUiState, current: ProfileUi?, modifier: Modifier = Modifier, showChevron: Boolean = false) {
+  val active = state.activeName != null
+  val health = state.connectionHealth
+  val name = state.activeName ?: current?.name
+  val colors = MaterialTheme.colorScheme
+  val metadata = LocalPilotColors.current.metadata
+  val statusColor = if (!active || health.failed) colors.error else metadata
+  Row(modifier.fillMaxWidth().padding(16.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    AccountAvatar(name, 52.dp)
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      Text(name ?: stringResource(R.string.connection_disconnected), style = MaterialTheme.typography.sectionHeading)
+      if (name == null) {
+        Text(stringResource(R.string.not_connected), style = MaterialTheme.typography.bodySmall, color = metadata)
+      } else Row(
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Box(Modifier.size(6.dp).background(if (active && health == ConnectionHealth.Connected) colors.tertiary else statusColor, CircleShape))
+        val status = stringResource(if (active) health.label() else R.string.connection_disconnected)
+        Text(current?.let { stringResource(R.string.account_server_status, it.server, status) } ?: status,
+          style = MaterialTheme.typography.bodySmall, color = statusColor)
+      }
+    }
+    if (showChevron) PilotIcon(R.drawable.ic_chevron_right, modifier = Modifier.size(16.dp), tint = metadata)
+  }
+}
+
+@Composable
+private fun AccountAvatar(name: String?, size: Dp, selected: Boolean = false) {
+  val colors = MaterialTheme.colorScheme
+  Surface(Modifier.size(size).clearAndSetSemantics {}, shape = CircleShape,
+    color = if (selected) colors.primary else colors.surfaceContainerHighest,
+    contentColor = if (selected) colors.onPrimary else colors.onSurface) {
+    Box(contentAlignment = Alignment.Center) {
+      if (name.isNullOrEmpty()) PilotIcon(R.drawable.ic_server)
+      else Text(remember(name) { String(Character.toChars(Character.toUpperCase(name.codePointAt(0)))) },
+        style = if (size > 36.dp) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelSmall,
+        maxLines = 1, softWrap = false)
+    }
+  }
+}
+
+@Composable
+private fun AccountSessionActions(
+  state: AppUiState,
+  current: ProfileUi?,
+  actions: AccountActions,
+  showSignOut: Boolean = true,
+  signOut: (String) -> Unit,
+) {
+  // A failed probe does not tear down the active session. Disconnect remains a distinct operation.
+  val disconnect = state.activeName != null
+  val enabled = state.accountActionsEnabled
+  val signOutTarget = current?.takeIf { showSignOut }
+  val disconnectRow: @Composable (Modifier) -> Unit = { modifier ->
+    AccountLink(stringResource(R.string.disconnect), modifier = modifier,
+      subtitle = if (current?.active == true) stringResource(R.string.account_disconnect_keeps_sign_in) else null,
+      enabled = enabled, chevron = false, open = actions.disconnect)
+  }
+  if (disconnect && signOutTarget != null) {
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+      val title = stringResource(R.string.account_signout, signOutTarget.name)
+      if (maxWidth >= 336.dp * fontScale) {
+        Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+          disconnectRow(Modifier.weight(1f).fillMaxHeight())
+          VerticalDivider(Modifier.fillMaxHeight().padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+          AccountLink(title, modifier = Modifier.weight(1f).fillMaxHeight(), enabled = enabled,
+            destructive = true, chevron = false, centered = true) { signOut(signOutTarget.key) }
+        }
+      } else Column {
+        disconnectRow(Modifier)
+        AccountDivider()
+        AccountLink(title, enabled = enabled, destructive = true, chevron = false) { signOut(signOutTarget.key) }
+      }
+    }
+  } else if (disconnect) disconnectRow(Modifier)
+  else if (signOutTarget != null) AccountLink(stringResource(R.string.account_signout, signOutTarget.name), enabled = enabled,
+    destructive = true, chevron = false) { signOut(signOutTarget.key) }
 }
 
 private val ConnectionHealth.failed: Boolean
@@ -240,70 +312,90 @@ private fun ConnectionHealth.label(): Int = when (this) {
 }
 
 @Composable
-private fun ConnectionCheckControls(state: AppUiState, retry: () -> Unit) {
-  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    if (state.connectionHealth == ConnectionHealth.Checking) {
-      CircularProgressIndicator(Modifier.padding(start = 16.dp).size(18.dp), strokeWidth = 2.dp)
-    }
-    TextButton(onClick = retry, enabled = state.connectionHealth != ConnectionHealth.Checking && !state.loginBusy && !state.signOutCleanupPending) {
-      Text(stringResource(if (state.connectionHealth == ConnectionHealth.Unchecked) R.string.account_connection_check_action else R.string.retry_connection))
-    }
+private fun AccountConnectionStatus(state: AppUiState, current: ProfileUi?, actions: AccountActions) {
+  val active = state.activeName != null
+  val health = state.connectionHealth
+  val checking = health == ConnectionHealth.Checking
+  val failed = active && health.failed
+  val colors = MaterialTheme.colorScheme
+  val title = when {
+    !active -> stringResource(R.string.connection_disconnected)
+    health == ConnectionHealth.Failed && current != null -> stringResource(R.string.account_connection_check_failed_server, current.server)
+    else -> stringResource(health.label())
   }
-}
-
-@Composable
-private fun AccountAvatar(name: String, size: Dp, selected: Boolean = false) {
-  Surface(Modifier.size(size), shape = CircleShape,
-    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-    contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface) {
-    Box(contentAlignment = Alignment.Center) {
-      Text(name.take(1).uppercase(), style = if (size > 36.dp) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall)
-    }
+  val hint = when {
+    !active -> R.string.account_connection_retry_saved_hint
+    health == ConnectionHealth.AuthenticationRequired -> R.string.account_connection_check_authentication_hint
+    health == ConnectionHealth.Failed -> R.string.account_connection_check_retry_hint
+    else -> null
   }
-}
-
-@Composable
-internal fun AccountGroup(settings: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
-  Surface(shape = if (settings) MaterialTheme.shapes.medium else MaterialTheme.shapes.large,
-    color = if (settings) LocalPilotColors.current.settingsSurface else LocalPilotColors.current.accountSurface,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-    Column(Modifier.fillMaxWidth(), content = content)
-  }
-}
-
-@Composable
-internal fun AccountDivider() = HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
-
-@Composable
-internal fun AccountLink(title: String, icon: Int? = null, subtitle: String? = null, enabled: Boolean = true,
-  accent: Boolean = false, destructive: Boolean = false, chevron: Boolean = true, open: () -> Unit) {
-  Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = open)
-    .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 12.dp),
-    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-    icon?.let { PilotIcon(it, modifier = Modifier.size(20.dp), tint = LocalPilotColors.current.metadata) }
-    Column(Modifier.weight(1f)) {
-      Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
-        color = when { destructive -> MaterialTheme.colorScheme.error; accent -> MaterialTheme.colorScheme.secondary; else -> LocalPilotColors.current.body })
-      subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = LocalPilotColors.current.insetMetadata) }
-    }
-    if (chevron) PilotIcon(R.drawable.ic_chevron_right, modifier = Modifier.size(20.dp), tint = LocalPilotColors.current.metadata)
-  }
-}
-
-@Composable
-private fun AccountSignOutDialog(profile: ProfileUi, busy: Boolean, dismiss: () -> Unit, confirm: (Boolean) -> Unit) {
-  var deleteWatchlist by remember(profile.key) { mutableStateOf(false) }
-  AlertDialog(onDismissRequest = dismiss, title = { Text(stringResource(R.string.account_signout, profile.name)) }, text = {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      Text(stringResource(R.string.sign_out_explanation))
-      Row(Modifier.fillMaxWidth().toggleable(deleteWatchlist, role = Role.Checkbox, onValueChange = { deleteWatchlist = it })
-        .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(deleteWatchlist, null)
-        Text(stringResource(R.string.forget_watchlist))
+  Surface(shape = MaterialTheme.shapes.medium, color = LocalPilotColors.current.accountSurface,
+    border = BorderStroke(1.dp, if (failed) colors.error else colors.outlineVariant)) {
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text(title, Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleMedium)
+      if (hint != null) Text(stringResource(hint), style = MaterialTheme.typography.bodyMedium, color = LocalPilotColors.current.metadata)
+      if (checking) {
+        if (!state.preferences.reducedMotion) LinearProgressIndicator(Modifier.fillMaxWidth())
+      } else AccountPrimaryButton(
+        stringResource(if (active && health == ConnectionHealth.Unchecked) R.string.account_connection_check_action else R.string.retry_connection),
+        state.accountActionsEnabled,
+      ) {
+        if (active) actions.retryConnectionCheck() else current?.let { actions.activate(it.key) }
       }
     }
-  }, confirmButton = {
-    TextButton(onClick = { confirm(deleteWatchlist) }, enabled = !busy) { Text(stringResource(R.string.sign_out)) }
-  }, dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.cancel)) } })
+  }
+}
+
+@Composable
+private fun AccountOperationProgress(reducedMotion: Boolean) {
+  Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Text(stringResource(R.string.account_operation_pending), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+      style = MaterialTheme.typography.bodySmall, color = LocalPilotColors.current.metadata)
+    if (!reducedMotion) LinearProgressIndicator(Modifier.fillMaxWidth())
+  }
+}
+
+@Composable
+private fun AccountCleanupNotice(message: Int, enabled: Boolean, retry: () -> Unit) {
+  Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium) {
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)) {
+      Text(stringResource(message), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
+      TextButton(onClick = retry, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp),
+        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer),
+        contentPadding = PaddingValues(0.dp)) { Text(stringResource(R.string.retry_cleanup)) }
+    }
+  }
+}
+
+@Composable
+private fun AccountSignOutDialog(profile: ProfileUi, enabled: Boolean, dismiss: () -> Unit, confirm: (Boolean) -> Unit) {
+  var deleteWatchlist by remember(profile.key) { mutableStateOf(false) }
+  val colors = MaterialTheme.colorScheme
+  AlertDialog(
+    onDismissRequest = dismiss,
+    shape = MaterialTheme.shapes.large,
+    title = { Text(stringResource(R.string.account_signout, profile.name), style = MaterialTheme.typography.sectionHeading) },
+    text = {
+      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(profile.server, style = MaterialTheme.typography.titleSmall)
+        if (profile.url.isNotBlank()) Text(profile.url, style = MaterialTheme.typography.bodySmall)
+        Text(stringResource(R.string.sign_out_explanation))
+        Row(
+          Modifier.fillMaxWidth().toggleable(deleteWatchlist, enabled = enabled, role = Role.Checkbox, onValueChange = { deleteWatchlist = it })
+            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Checkbox(deleteWatchlist, null, enabled = enabled)
+          Text(stringResource(R.string.forget_watchlist), Modifier.weight(1f))
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = { confirm(deleteWatchlist) }, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp),
+        colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) { Text(stringResource(R.string.sign_out)) }
+    },
+    dismissButton = {
+      TextButton(onClick = dismiss, modifier = Modifier.heightIn(min = 48.dp),
+        colors = ButtonDefaults.textButtonColors(contentColor = colors.secondary)) { Text(stringResource(R.string.cancel)) }
+    },
+  )
 }

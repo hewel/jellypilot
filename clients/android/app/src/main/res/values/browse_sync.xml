@@ -1,5 +1,34 @@
 <resources>
   <string name="browse_search_results">Search results for “%1$s”</string>
+  <string name="browse_personal_lists_title">Personal lists</string>
+  <string name="browse_no_libraries">No video libraries available</string>
+  <string name="browse_clear_filters">Clear filters</string>
+  <string name="browse_tab_count">%1$s %2$d</string>
+  <string name="browse_title_episode">%1$s · %2$s</string>
+  <string name="browse_empty_page">No items on this page</string>
+  <string name="browse_removed_last">Removed the last item from %1$s</string>
+  <string name="browse_removed_watchlist_single">Removed from Watch later</string>
+  <string name="browse_removed_favorites_single">Removed from Favorites</string>
+  <string name="browse_restored_watchlist_single">Restored to Watch later</string>
+  <string name="browse_restored_favorites_single">Restored to Favorites</string>
+  <string name="browse_history_removed_title">Removed from watch history</string>
+  <string name="browse_history_removed_detail">%1$s · Playback progress kept</string>
+  <plurals name="browse_removed_watchlist">
+    <item quantity="one">Removed %1$d item from Watch later</item>
+    <item quantity="other">Removed %1$d items from Watch later</item>
+  </plurals>
+  <plurals name="browse_removed_favorites">
+    <item quantity="one">Removed %1$d item from Favorites</item>
+    <item quantity="other">Removed %1$d items from Favorites</item>
+  </plurals>
+  <plurals name="browse_restored_watchlist">
+    <item quantity="one">Restored %1$d item to Watch later</item>
+    <item quantity="other">Restored %1$d items to Watch later</item>
+  </plurals>
+  <plurals name="browse_restored_favorites">
+    <item quantity="one">Restored %1$d item to Favorites</item>
+    <item quantity="other">Restored %1$d items to Favorites</item>
+  </plurals>
   <string name="browse_track_default">Default</string>
   <string name="browse_track_external">External</string>
 </resources>

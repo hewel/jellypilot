@@ -1,7 +1,8 @@
 package io.github.hewel.jellypilot.ui
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -16,34 +17,35 @@ import io.github.hewel.jellypilot.R
 
 @Composable
 internal fun AccountSettings(state: AppUiState, open: (AccountPage) -> Unit) {
-  LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-    item {
+  BoxWithConstraints(Modifier.fillMaxSize()) {
+    val viewportHeight = maxHeight
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = viewportHeight)
+      .padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
       SettingsSection(stringResource(R.string.account_playback_group)) {
-        AccountLink(stringResource(R.string.playback_preferences)) { open(AccountPage.Playback) }
+        AccountLink(stringResource(R.string.playback_preferences), settings = true) { open(AccountPage.Playback) }
         AccountDivider()
-        AccountLink(stringResource(R.string.subtitle_tracks)) { open(AccountPage.Subtitles) }
+        AccountLink(stringResource(R.string.subtitle_tracks), settings = true) { open(AccountPage.Subtitles) }
         AccountDivider()
-        AccountLink(stringResource(R.string.watch_history)) { open(AccountPage.History) }
+        AccountLink(stringResource(R.string.watch_history), settings = true) { open(AccountPage.History) }
       }
-    }
-    item {
       SettingsSection(stringResource(R.string.account_general_group)) {
-        AccountLink(stringResource(R.string.appearance), subtitle = stringResource(state.preferences.theme.title)) { open(AccountPage.Appearance) }
+        AccountLink(stringResource(R.string.appearance), value = stringResource(state.preferences.theme.title), settings = true) {
+          open(AccountPage.Appearance)
+        }
         AccountDivider()
-        AccountLink(stringResource(R.string.storage)) { open(AccountPage.Storage) }
+        AccountLink(stringResource(R.string.storage), settings = true) { open(AccountPage.Storage) }
         AccountDivider()
-        AccountLink(stringResource(R.string.diagnostics)) { open(AccountPage.Diagnostics) }
+        AccountLink(stringResource(R.string.diagnostics), settings = true) { open(AccountPage.Diagnostics) }
       }
-    }
-    item {
-      Text(stringResource(R.string.account_version, BuildConfig.VERSION_NAME), Modifier.fillMaxWidth().padding(bottom = 16.dp),
+      Spacer(Modifier.weight(1f))
+      Text(stringResource(R.string.account_version, BuildConfig.VERSION_NAME), Modifier.fillMaxWidth().padding(bottom = 4.dp),
         style = MaterialTheme.typography.bodySmall, color = LocalPilotColors.current.metadata, textAlign = TextAlign.Center)
     }
   }
 }
 
 @Composable
-private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text(title, Modifier.padding(horizontal = 4.dp).semantics { heading() }, style = MaterialTheme.typography.bodySmall,
       color = LocalPilotColors.current.metadata)

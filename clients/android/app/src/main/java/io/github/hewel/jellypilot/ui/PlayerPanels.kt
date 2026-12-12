@@ -3,8 +3,6 @@ package io.github.hewel.jellypilot.ui
 import android.icu.util.ULocale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +22,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -42,6 +41,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -49,8 +49,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -131,13 +129,15 @@ internal fun PlayerPanelContent(
     PlayerPanel.Subtitles -> TrackKind.SUBTITLE
     else -> null
   }
-  val tracks = snapshot.tracks.filter { it.kind == trackKind }
+  val tracks = remember(snapshot.tracks, trackKind) {
+    if (trackKind == null) emptyList() else snapshot.tracks.filter { it.kind == trackKind }
+  }
   val settingsReady = snapshot.status == PlayerStatus.READY || snapshot.status == PlayerStatus.BUFFERING
   val title = stringResource(when (panel) {
-    PlayerPanel.Audio -> R.string.audio_tracks
-    PlayerPanel.Subtitles -> R.string.subtitle_tracks
+    PlayerPanel.Audio -> if (phone) R.string.player_audio else R.string.audio_tracks
+    PlayerPanel.Subtitles -> if (phone) R.string.player_subtitles else R.string.subtitle_tracks
     PlayerPanel.SubtitleTiming -> R.string.subtitle_timing_title
-    PlayerPanel.Queue -> R.string.queue
+    PlayerPanel.Queue -> if (phone) R.string.player_episodes else R.string.queue
     PlayerPanel.Video -> if (phone) R.string.player_video_details else R.string.video_options
     PlayerPanel.More -> R.string.player_playback_settings
     PlayerPanel.Speed -> R.string.player_playback_speed
@@ -188,7 +188,7 @@ internal fun PlayerPanelContent(
   }
   Column(
     Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer).padding(16.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
     Row(
       Modifier.fillMaxWidth(),
@@ -203,10 +203,14 @@ internal fun PlayerPanelContent(
       }
       Column(Modifier.weight(1f)) {
         Text(title, Modifier.semantics { heading() },
-          style = if (phone) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold))
+          style = if (phone) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
         count?.let {
-          Text(it, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-            color = LocalPilotColors.current.metadata)
+          val remaining = if (trackKind == null) 0 else remainingTracks.coerceAtMost(tracks.size)
+          val caption = if (remaining > 0) {
+            val rest = pluralStringResource(R.plurals.player_tracks_remaining, remaining, remaining)
+            stringResource(R.string.player_panel_track_caption, it, rest)
+          } else it
+          Text(caption, style = MaterialTheme.typography.bodySmall, color = LocalPilotColors.current.metadata)
         }
       }
       Box(
@@ -217,11 +221,11 @@ internal fun PlayerPanelContent(
       }
     }
     if (panel == PlayerPanel.SubtitleTiming) {
-      SubtitleTimingContent(snapshot, actions.setSubtitleTiming, Modifier.weight(1f).verticalScroll(rememberScrollState()))
+      SubtitleTimingContent(snapshot, actions.setSubtitleTiming, Modifier.weight(1f))
     } else LazyColumn(
       Modifier.weight(1f).fillMaxWidth().then(if (trackKind != null || panel == PlayerPanel.Speed) Modifier.selectableGroup() else Modifier),
       state = listState,
-      verticalArrangement = Arrangement.spacedBy(if (phone && panel != PlayerPanel.GestureHelp) 4.dp else 8.dp),
+      verticalArrangement = Arrangement.spacedBy(if (phone) 4.dp else 8.dp),
     ) {
       if (trackKind != null) {
         if (trackKind == TrackKind.SUBTITLE) item(key = "subtitles-off") {
@@ -378,21 +382,21 @@ internal fun PlayerPanelContent(
           R.string.player_gestures_volume_title to R.string.player_gestures_volume_detail,
           R.string.player_gestures_hold_title to R.string.player_gestures_hold_detail,
         ), key = { it.first }) { (heading, detail) ->
-          Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(stringResource(heading), style = MaterialTheme.typography.titleSmall)
-            Text(stringResource(detail), style = MaterialTheme.typography.bodySmall,
-              color = LocalPilotColors.current.metadata)
-          }
+          PlayerGestureGuideRow(stringResource(heading), stringResource(detail))
         }
         item(key = "gesture-help-footnote") {
-          Text(stringResource(R.string.player_gestures_help_footnote), Modifier.padding(top = 4.dp),
-            style = MaterialTheme.typography.bodySmall, color = LocalPilotColors.current.metadata)
+          Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text(stringResource(R.string.player_gestures_help_footnote),
+              style = MaterialTheme.typography.bodySmall, color = LocalPilotColors.current.metadata)
+          }
         }
       } else {
         item(key = "resolution") {
-          Text(stringResource(R.string.video_resolution, snapshot.videoWidth, snapshot.videoHeight),
-            Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodyLarge)
+          val resolution = if (snapshot.videoWidth > 0 && snapshot.videoHeight > 0) {
+            stringResource(R.string.video_resolution, snapshot.videoWidth, snapshot.videoHeight)
+          } else stringResource(R.string.player_video_resolution_unknown)
+          Text(resolution, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodyLarge)
         }
         item(key = "video-hint") {
           Text(stringResource(R.string.video_controls_hint), style = MaterialTheme.typography.bodySmall,
@@ -401,16 +405,29 @@ internal fun PlayerPanelContent(
         if (!phone) item(key = "volume") { PlayerPanelVolume(snapshot, actions.setVolume) }
       }
     }
-    if (trackKind != null && remainingTracks > 0) {
-      Text(pluralStringResource(R.plurals.player_tracks_remaining, remainingTracks, remainingTracks),
-        Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
-        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-        color = LocalPilotColors.current.metadata)
-    }
     if (panel == PlayerPanel.Subtitles) {
       SubtitleTimingEntry(snapshot.subtitleTiming,
         Modifier.focusRequester(rowFocus.getValue(PlayerPanel.SubtitleTiming)),
         open = { actions.open(PlayerPanel.SubtitleTiming) })
+    }
+  }
+}
+
+@Composable
+private fun PlayerGestureGuideRow(heading: String, detail: String) {
+  val description: @Composable (Modifier) -> Unit = { modifier ->
+    Text(detail, modifier, style = MaterialTheme.typography.bodySmall, color = LocalPilotColors.current.metadata)
+  }
+  if (LocalDensity.current.fontScale >= 1.3f) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Text(heading, style = MaterialTheme.typography.titleSmall)
+      description(Modifier)
+    }
+  } else {
+    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(vertical = 4.dp),
+      horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(heading, Modifier.weight(0.44f), style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp))
+      description(Modifier.weight(0.56f))
     }
   }
 }
@@ -435,7 +452,7 @@ private fun PlayerTrackRow(
   select: () -> Unit,
 ) {
   Row(
-    Modifier.fillMaxWidth().clip(RoundedCornerShape(if (phone) 8.dp else 12.dp))
+    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
       .background(if (selected) { if (phone) PilotPlayerTokens.phonePanelSelected else MaterialTheme.colorScheme.primaryContainer } else MaterialTheme.colorScheme.surfaceContainer)
       .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = select)
       .heightIn(min = minimumHeight).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -443,10 +460,10 @@ private fun PlayerTrackRow(
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Column(Modifier.weight(1f)) {
-      Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium),
+      Text(title, style = MaterialTheme.typography.bodyLarge,
         color = if (enabled) MaterialTheme.colorScheme.onSurface else LocalPilotColors.current.metadata)
       metadata?.let {
-        Text(it, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+        Text(it, style = MaterialTheme.typography.bodySmall,
           color = LocalPilotColors.current.metadata)
       }
     }

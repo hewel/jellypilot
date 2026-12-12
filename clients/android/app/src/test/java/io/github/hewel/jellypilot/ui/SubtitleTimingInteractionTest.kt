@@ -94,6 +94,7 @@ class SubtitleTimingInteractionTest {
     value().assertTextEquals("0.0 s")
     compose.runOnIdle { settleOffset(0, failed = true) }
     compose.onNodeWithText(text(R.string.subtitle_timing_failure)).performScrollTo().assertIsDisplayed()
+    reset().assertIsDisplayed()
     later().performScrollTo().assertIsEnabled().performClick()
     later().assertIsNotEnabled()
     compose.runOnIdle { settleOffset(0, failed = true) }
@@ -101,7 +102,7 @@ class SubtitleTimingInteractionTest {
     compose.runOnIdle { settleOffset(1) }
     value().assertTextEquals("+0.1 s")
     compose.onNodeWithText(text(R.string.subtitle_timing_failure)).assertDoesNotExist()
-    reset().performScrollTo().assertIsEnabled().performClick()
+    reset().assertIsDisplayed().assertIsEnabled().performClick()
     value().assertTextEquals("+0.1 s")
     compose.runOnIdle { settleOffset(0) }
     reset().assertIsNotEnabled()

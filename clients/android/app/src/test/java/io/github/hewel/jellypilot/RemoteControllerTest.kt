@@ -157,11 +157,18 @@ class RemoteControllerTest {
     val episode = MediaUi("episode-4", "Episode 4", "Episode", "", null, "", false, false,
       resumeSeconds = 80.0, playTargetId = "episode-4")
     val series = episode.copy(id = "series", title = "Series", itemType = "Series", playTargetId = episode.id)
-    val detail = AppUiState(detail = series, detailItems = listOf(episode))
+    val resolved = series.copy(playbackEpisode = episode)
+    val detail = AppUiState(detail = resolved)
     try {
       assertNull(AppUiState(detail = series).remotePlayItem(series))
+      assertNull(detail.remotePlayItem(resolved.copy(id = "previous-series")))
+      assertNull(detail.remotePlayItem(resolved.copy(playTargetId = "arbitrary-episode")))
+      assertNull(AppUiState(detail = resolved.copy(playTargetId = "new-next-up")).remotePlayItem(resolved))
+      assertNull(AppUiState(detail = resolved.copy(playable = false)).remotePlayItem(resolved))
+      val playedPage = detail.copy(detailItems = listOf(episode.copy(played = true)))
+      assertEquals(PlaybackStartPosition.Beginning, playedPage.remotePlayItem(resolved)?.position)
       controller.setEligible(true)
-      controller.open(detail.remotePlayItem(series), "Server")
+      controller.open(detail.remotePlayItem(resolved), "Server")
       controller.select(key)
       assertTrue(port.requests.isEmpty())
       val oldGeneration = ui!!.snapshot!!.generation

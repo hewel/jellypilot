@@ -9,4 +9,7 @@
   <string name="account_playback_group">Playback</string>
   <string name="account_general_group">General</string>
   <string name="account_version">JellyPilot · Version %1$s</string>
+  <string name="account_disconnect_keeps_sign_in">Keep sign-in on this device</string>
+  <string name="account_remote_playback_hint">Control other devices on this server</string>
+  <string name="account_operation_pending">Updating connections…</string>
 </resources>

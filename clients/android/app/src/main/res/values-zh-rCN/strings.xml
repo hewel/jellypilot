@@ -30,9 +30,9 @@
   <string name="loading">正在加载…</string>
   <string name="no_results">没有匹配的内容</string>
   <string name="not_connected">连接 Jellyfin 或 Emby 服务器，浏览你的媒体。</string>
-  <string name="query_hint">搜索电影、剧集和人物</string>
+  <string name="query_hint">搜索电影、剧集和单集</string>
   <string name="continue_watching">继续观看</string>
-  <string name="next_up">接下来</string>
+  <string name="next_up">接下来观看</string>
   <string name="latest_media">最近添加</string>
   <string name="overview">简介</string>
   <string name="episodes">剧集</string>
@@ -70,6 +70,9 @@
     <item quantity="other">%1$d 项</item>
   </plurals>
   <string name="year_type">%1$s · %2$s</string>
+  <string name="media_movie">电影</string>
+  <string name="media_series">剧集</string>
+  <string name="media_episode">单集</string>
   <string name="player_initialization_failed">原生播放器无法初始化，请检查已安装的原生库和平台证书库。</string>
   <string name="player_wait_for_load">请等待当前媒体加载完成，或停止后再打开其他文件。</string>
   <string name="player_open_failed">无法打开所选媒体或字幕文件。</string>
@@ -84,7 +87,7 @@
   <string name="sdk_activated_persistence_failed">账户已切换，但本地保存未完全成功，请检查已保存账户列表。</string>
   <string name="sdk_sign_out_cleanup_pending">已保存的登录信息已删除，但清理未能完成。在清理成功前，此账户会保持连接，新的播放和修改会被阻止。请重试清理以完成退出登录。</string>
   <string name="retry_cleanup">重试清理</string>
-  <string name="sdk_watchlist_delete_failed">账户已退出，但未能删除该账户的本地待看清单。</string>
+  <string name="sdk_watchlist_delete_failed">账户已退出，但未能删除该账户在本机的“稍后观看”列表。</string>
   <string name="personal_lists">个人列表</string>
   <string name="watchlist">稍后观看</string>
   <string name="favorites">收藏</string>
@@ -108,12 +111,13 @@
   <string name="skip_manual">手动跳过</string>
   <string name="view_all">查看全部</string>
   <string name="resume">继续播放</string>
+  <string name="resume_compact">继续播放</string>
   <string name="replay">重新播放</string>
   <string name="play_from_start">从头播放</string>
   <string name="remaining_minutes">剩余 %1$d 分钟</string>
   <string name="runtime_minutes">%1$d 分钟</string>
-  <string name="add_watchlist">加入待看</string>
-  <string name="remove_watchlist">移除待看</string>
+  <string name="add_watchlist">加入稍后观看</string>
+  <string name="remove_watchlist">从稍后观看移除</string>
   <string name="expand">展开</string>
   <string name="collapse">收起</string>
   <string name="season">季</string>
@@ -133,16 +137,13 @@
   </plurals>
   <string name="manage">管理</string>
   <string name="done">完成</string>
-  <string name="manage_watchlist">管理待看</string>
+  <string name="manage_watchlist">管理稍后观看</string>
   <string name="manage_favorites">管理收藏</string>
   <string name="selected_count">已选择 %1$d 项</string>
-  <string name="remove_selected">移除待看</string>
+  <string name="remove_selected">从稍后观看移除</string>
   <string name="unfavorite_selected">取消收藏</string>
-  <plurals name="removed_count">
-    <item quantity="other">已移除 %1$d 项</item>
-  </plurals>
   <string name="undo">撤销</string>
-  <string name="empty_watchlist">还没有待看内容</string>
+  <string name="empty_watchlist">稍后观看是空的</string>
   <string name="empty_watchlist_hint">在详情中保存电影、剧集或单集，之后在这里继续观看。</string>
   <string name="empty_favorites">还没有收藏内容</string>
   <string name="empty_favorites_hint">在详情中收藏喜欢的内容，即可在这里找到。</string>
@@ -152,12 +153,12 @@
   <string name="current_account">当前账户</string>
   <string name="connections_hint">切换已保存连接</string>
   <string name="connection_disconnected">连接已断开</string>
-  <string name="connect_server">添加服务器连接</string>
+  <string name="connect_server">连接服务器</string>
   <string name="auto_reconnect">启动时自动重连上次使用的连接</string>
   <string name="theme">主题</string>
   <string name="language">语言</string>
   <string name="reduced_motion">减少动态效果</string>
-  <string name="reduced_motion_hint">使用简洁过渡，减少非必要动态效果。</string>
+  <string name="reduced_motion_hint">使用简洁过渡，并将底部导航改为不透明背景。</string>
   <string name="auto_play_next">自动播放下一集</string>
   <string name="intro_mode">片头片尾跳过</string>
   <string name="original_audio">优先原始音轨</string>
@@ -177,7 +178,7 @@
   <string name="restore_hint">%1$s · %2$s</string>
   <string name="discard_recovery">清除此恢复点</string>
   <string name="restore_explanation">使用本机保存的位置开始新的播放会话。</string>
-  <string name="forget_watchlist">同时删除此账户在本机的待看列表</string>
+  <string name="forget_watchlist">同时删除此账户在本机的“稍后观看”列表</string>
   <string name="account_signout">退出 %1$s 账户</string>
   <string name="about">关于 JellyPilot</string>
   <string name="offline_home">随时开始观看</string>
@@ -216,9 +217,8 @@
   <string name="skip_credits">跳过片尾</string>
   <string name="cache_cleared">封面缓存已清除。</string>
   <string name="recovery_cleanup_failed">账户已退出，但无法清除此账户的本机播放恢复点。</string>
-  <string name="watchlist_cleanup_pending">已退出账户的本机待看列表尚未清理完成。</string>
+  <string name="watchlist_cleanup_pending">已退出账户在本机的“稍后观看”列表尚未清理完成。</string>
   <string name="remove_history">移除此条观看历史</string>
-  <string name="history_removed">已移除此条观看历史，播放进度已保留。</string>
   <plurals name="player_audio_track_count">
     <item quantity="other">%1$d 条音轨</item>
   </plurals>

@@ -15,7 +15,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.hewel.jellypilot.R
 
@@ -29,114 +33,147 @@ internal fun LibraryControls(
 ) {
   var librariesOpen by remember { mutableStateOf(false) }
   var sortOpen by remember { mutableStateOf(false) }
-  val enlarged = LocalDensity.current.fontScale > 1.3f
+  val density = LocalDensity.current
+  val measurer = rememberTextMeasurer()
+  val titleStyle = MaterialTheme.typography.headlineSmall
+  val sortStyle = MaterialTheme.typography.bodySmall
+  val name = state.libraries.firstOrNull { it.id == state.libraryId }?.title ?: stringResource(R.string.library)
+  val canSwitchLibrary = state.libraries.size > 1
+  val sortLabel = stringResource(state.librarySort.title)
+  val browserReady = state.browser.generation != 0L
   val count = state.browser.totalCount.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt()
   val title: @Composable (Modifier) -> Unit = { modifier ->
     Column(modifier) {
-      Box {
+      if (canSwitchLibrary) Box {
         TextButton(
-          onClick = { librariesOpen = true }, enabled = state.libraries.size > 1,
-          modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(0.dp),
-          colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface, disabledContentColor = MaterialTheme.colorScheme.onSurface),
+          onClick = { librariesOpen = true }, modifier = Modifier.heightIn(min = 48.dp).semantics { heading() },
+          contentPadding = PaddingValues(0.dp),
+          colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
         ) {
-          Text(state.libraries.firstOrNull { it.id == state.libraryId }?.title ?: stringResource(R.string.library), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.headlineSmall)
-          if (state.libraries.size > 1) {
-            Spacer(Modifier.width(6.dp))
-            PilotIcon(R.drawable.ic_chevron_down)
-          }
+          Text(name, Modifier.weight(1f, fill = false), style = titleStyle)
+          Spacer(Modifier.width(6.dp))
+          PilotIcon(R.drawable.ic_chevron_down, modifier = Modifier.size(18.dp))
         }
         DropdownMenu(librariesOpen, { librariesOpen = false }) {
           state.libraries.forEach { library ->
             DropdownMenuItem(
-              text = { Text(library.title) }, onClick = { selectLibrary(library.id); librariesOpen = false },
+              text = { Text(library.title) }, onClick = { librariesOpen = false; selectLibrary(library.id) },
               trailingIcon = { if (library.id == state.libraryId) PilotIcon(R.drawable.ic_check) },
             )
           }
         }
+      } else Text(name, Modifier.semantics { heading() }, style = titleStyle)
+      if (count > 0 || state.browser.status == BrowseUiStatus.Ready || state.browser.status == BrowseUiStatus.Empty) {
+        val countLabel = if (state.libraryPlayed != PlayedFilter.All || state.libraryFavorites) R.plurals.filtered_count else R.plurals.items_count
+        Text(pluralStringResource(countLabel, count, count), color = LocalPilotColors.current.metadata, style = MaterialTheme.typography.bodySmall)
       }
-      Text(pluralStringResource(if (state.libraryPlayed != PlayedFilter.All || state.libraryFavorites) R.plurals.filtered_count else R.plurals.items_count, count, count),
-        color = LocalPilotColors.current.metadata, style = MaterialTheme.typography.bodySmall)
     }
   }
   val tools: @Composable RowScope.() -> Unit = {
-    IconButton(onClick = search, modifier = Modifier.size(48.dp).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surface)) {
-      PilotIcon(R.drawable.ic_search, stringResource(R.string.search))
+    IconButton(
+      onClick = search,
+      modifier = Modifier.size(48.dp).background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium),
+    ) {
+      PilotIcon(R.drawable.ic_search, stringResource(R.string.search), Modifier.size(18.dp))
     }
     Box {
-      TextButton(onClick = { sortOpen = true }, contentPadding = PaddingValues(horizontal = 4.dp), modifier = Modifier.heightIn(min = 48.dp),
-        colors = ButtonDefaults.textButtonColors(contentColor = LocalPilotColors.current.body)) {
-        Text(stringResource(state.librarySort.title), style = MaterialTheme.typography.labelMedium)
-        Spacer(Modifier.width(6.dp))
-        PilotIcon(R.drawable.ic_sort_descending)
+      val sortAction = stringResource(R.string.sort_by)
+      TextButton(
+        onClick = { sortOpen = true }, enabled = browserReady,
+        contentPadding = PaddingValues(horizontal = 4.dp),
+        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = sortAction },
+        colors = ButtonDefaults.textButtonColors(contentColor = LocalPilotColors.current.body),
+      ) {
+        Text(sortLabel, Modifier.weight(1f, fill = false), style = sortStyle)
+        Spacer(Modifier.width(4.dp))
+        PilotIcon(R.drawable.ic_sort_descending, modifier = Modifier.size(16.dp))
       }
       DropdownMenu(sortOpen, { sortOpen = false }) {
         LibrarySort.entries.forEach { value ->
-          DropdownMenuItem(text = { Text(stringResource(value.title)) }, onClick = { sort(value); sortOpen = false },
+          DropdownMenuItem(text = { Text(stringResource(value.title)) }, onClick = { sortOpen = false; sort(value) },
             trailingIcon = { if (value == state.librarySort) PilotIcon(R.drawable.ic_check) })
         }
       }
     }
   }
-  Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-    if (enlarged) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      title(Modifier.fillMaxWidth())
-      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), content = tools)
-    } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      title(Modifier.weight(1f))
-      tools()
+  Column(
+    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+      val titleWidth = with(density) { measurer.measure(name, titleStyle).size.width.toDp() }
+      val titleMinimum = titleWidth.coerceAtMost(if (density.fontScale > 1.3f) 120.dp else 96.dp) +
+        if (canSwitchLibrary) 24.dp else 0.dp
+      val toolsWidth = with(density) { measurer.measure(sortLabel, sortStyle).size.width.toDp() } + 84.dp
+      if (titleMinimum + toolsWidth > maxWidth) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        title(Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp), content = tools)
+      } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        title(Modifier.weight(1f))
+        tools()
+      }
     }
-    LibraryFilters(state.libraryPlayed, state.libraryFavorites, filter)
+    LibraryFilters(state.libraryPlayed, state.libraryFavorites, browserReady, filter)
   }
 }
 
 @Composable
-internal fun LibraryFilters(played: PlayedFilter, favorites: Boolean, change: (PlayedFilter, Boolean) -> Unit) {
+private fun LibraryFilters(played: PlayedFilter, favorites: Boolean, enabled: Boolean, change: (PlayedFilter, Boolean) -> Unit) {
   val density = LocalDensity.current
   val labels = PlayedFilter.entries.map { stringResource(it.title) }
   val favoriteLabel = stringResource(R.string.only_favorites)
-  val style = MaterialTheme.typography.labelMedium
+  val style = MaterialTheme.typography.bodySmall
   val measurer = rememberTextMeasurer()
-  val labelWidths = labels.map { with(density) { measurer.measure(it, style).size.width.toDp() } }
+  val colors = MaterialTheme.colorScheme
+  val pilot = LocalPilotColors.current
+  val body = if (enabled) pilot.body else pilot.metadata
   val favoriteWidth = with(density) { measurer.measure(favoriteLabel, style).size.width.toDp() } + 56.dp
-  val segmentsWidth = (labelWidths.maxOrNull() ?: 0.dp).plus(8.dp).coerceAtLeast(48.dp) * 3 + 8.dp
-  val lineHeight = with(density) { style.lineHeight.toDp() }
-  val faceHeight = (lineHeight + 12.dp).coerceAtLeast(28.dp)
-  val baseHeight = faceHeight + 8.dp
-  val touchHeight = (baseHeight + 12.dp).coerceAtLeast(48.dp)
+  val segmentWidth = with(density) {
+    (labels.maxOf { measurer.measure(it, style).size.width }.toDp() + 8.dp).coerceAtLeast(48.dp)
+  }
   val segments: @Composable (Modifier) -> Unit = { modifier ->
-    Box(modifier.heightIn(min = touchHeight), contentAlignment = Alignment.Center) {
-      Box(Modifier.matchParentSize().padding(vertical = 6.dp).clip(MaterialTheme.shapes.medium).background(LocalPilotColors.current.filterSurface))
+    Box(modifier, contentAlignment = Alignment.Center) {
+      Box(Modifier.matchParentSize().padding(vertical = 6.dp).background(pilot.filterSurface, MaterialTheme.shapes.medium))
       Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 4.dp).selectableGroup()) {
         PlayedFilter.entries.forEachIndexed { index, value ->
-          Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = touchHeight).clip(MaterialTheme.shapes.small)
-            .selectable(played == value, role = Role.RadioButton) { change(value, favorites) }, contentAlignment = Alignment.Center) {
-            if (played == value) Box(Modifier.matchParentSize().padding(vertical = 10.dp).clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.primaryContainer))
-            Text(labels[index], Modifier.padding(horizontal = 4.dp, vertical = 12.dp), style = style,
-              color = if (played == value) MaterialTheme.colorScheme.secondary else LocalPilotColors.current.body)
+          val active = played == value
+          Box(
+            Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+              .selectable(active, enabled = enabled, role = Role.RadioButton) { change(value, favorites) },
+            contentAlignment = Alignment.Center,
+          ) {
+            if (active) Box(Modifier.matchParentSize().padding(vertical = 10.dp)
+              .background(colors.primaryContainer, MaterialTheme.shapes.small))
+            Text(labels[index], Modifier.padding(horizontal = 4.dp, vertical = 14.dp), style = style,
+              textAlign = TextAlign.Center, color = if (active && enabled) colors.secondary else body)
           }
         }
       }
     }
   }
   val favoriteSwitch: @Composable () -> Unit = {
-    Row(Modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
-      .toggleable(favorites, role = Role.Switch) { change(played, it) },
-      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      PilotIcon(R.drawable.ic_heart, modifier = Modifier.size(16.dp), tint = LocalPilotColors.current.body)
-      Text(favoriteLabel, style = style, color = LocalPilotColors.current.body)
-      Box(Modifier.width(28.dp).height(16.dp).clip(CircleShape).background(if (favorites) LocalPilotColors.current.action else LocalPilotColors.current.switchOff)) {
-        Box(Modifier.align(if (favorites) Alignment.CenterEnd else Alignment.CenterStart).padding(2.dp).size(12.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onPrimary))
+    Row(
+      Modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+        .toggleable(favorites, enabled = enabled, role = Role.Switch) { change(played, it) },
+      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      PilotIcon(if (favorites) R.drawable.ic_heart_filled else R.drawable.ic_heart, modifier = Modifier.size(16.dp), tint = body)
+      Text(favoriteLabel, Modifier.weight(1f, fill = false), style = style, color = body)
+      Box(Modifier.width(28.dp).height(16.dp).background(if (favorites) pilot.action else pilot.switchOff, CircleShape)) {
+        Box(Modifier.align(if (favorites) Alignment.CenterEnd else Alignment.CenterStart)
+          .padding(2.dp).size(12.dp).background(colors.onPrimary, CircleShape))
       }
     }
   }
   BoxWithConstraints(Modifier.fillMaxWidth()) {
-    if (density.fontScale > 1.3f || segmentsWidth + favoriteWidth + 16.dp > maxWidth) {
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    if ((density.fontScale > 1.3f && maxWidth < 440.dp) || segmentWidth * 3 + 8.dp + favoriteWidth + 16.dp > maxWidth) {
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         segments(Modifier.fillMaxWidth())
         favoriteSwitch()
       }
     } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-      segments(Modifier.weight(1f))
+      segments(Modifier.weight(1f, fill = false).widthIn(max = 440.dp))
       favoriteSwitch()
     }
   }

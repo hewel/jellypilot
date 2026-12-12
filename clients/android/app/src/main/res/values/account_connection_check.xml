@@ -5,4 +5,8 @@
   <string name="account_connection_check_failed">Unable to confirm connection</string>
   <string name="account_connection_check_authentication">Authentication required</string>
   <string name="account_connection_check_action">Check connection</string>
+  <string name="account_connection_check_failed_server">Could not reach %1$s</string>
+  <string name="account_connection_check_retry_hint">Check your network and retry, or choose another saved connection.</string>
+  <string name="account_connection_check_authentication_hint">Retry this connection or sign in to the server again.</string>
+  <string name="account_connection_retry_saved_hint">Reconnect with the sign-in saved on this device or choose another saved connection.</string>
 </resources>

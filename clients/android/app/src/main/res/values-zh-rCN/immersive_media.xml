@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="detail_audio">音轨</string>
+  <string name="detail_track_preferences">播放偏好</string>
+  <string name="detail_seasons">季</string>
+  <string name="detail_community_rating">%1$s/10</string>
+  <string name="detail_open">查看 %1$s 的详情</string>
+  <string name="detail_current_episode">当前剧集</string>
+</resources>

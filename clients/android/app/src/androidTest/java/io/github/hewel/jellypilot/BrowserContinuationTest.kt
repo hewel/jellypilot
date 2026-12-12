@@ -129,7 +129,11 @@ class BrowserContinuationTest {
         onMain { model.navigate(Destination.Search); model.search("Movie") }
         ready(model)
         assertTrue("search snapshots must not overwrite ephemeral library conditions", model.state.value.libraryFavorites)
-        onMain { model.back() }
+        onMain {
+          model.search("New title")
+          assertTrue("previous results still clickable during debounce", model.state.value.browser.slots.isEmpty())
+          model.back()
+        }
         val restored = ready(model) { it.destination == Destination.Library }
         assertEquals(edited.browser.generation, restored.browser.generation)
         assertEquals(edited.browser.viewportRevision, restored.browser.viewportRevision)

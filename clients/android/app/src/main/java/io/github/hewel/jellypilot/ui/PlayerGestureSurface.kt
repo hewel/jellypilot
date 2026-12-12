@@ -17,8 +17,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -145,7 +145,7 @@ internal fun Modifier.reservePlayerOverlayTouchArea() = pointerInput(Unit) {
 
 @Composable
 internal fun playerGestureBounds(width: Float, height: Float, minimumEdge: Float = 24f): GestureBounds {
-  val insets = WindowInsets.safeGestures.union(WindowInsets.displayCutout).asPaddingValues()
+  val insets = WindowInsets.safeGestures.union(WindowInsets.safeDrawing).asPaddingValues()
   val direction = LocalLayoutDirection.current
   return GestureBounds(
     maxOf(minimumEdge, insets.calculateLeftPadding(direction).value),
@@ -158,54 +158,66 @@ internal fun playerGestureBounds(width: Float, height: Float, minimumEdge: Float
 @Composable
 internal fun PlayerGestureFeedback(
   feedback: GestureFeedback?, bounds: GestureBounds, reducedMotion: Boolean,
-  modifier: Modifier = Modifier,
+  modifier: Modifier = Modifier, showSeekGuide: Boolean = false,
 ) {
   var last by remember { mutableStateOf<GestureFeedback?>(null) }
   if (feedback != null) last = feedback
   val opacity by animateFloatAsState(if (feedback == null) 0f else 1f,
     tween(if (reducedMotion) 0 else 130), label = "gesture-feedback-opacity")
   val value = last ?: return
+  if (feedback == null && opacity == 0f) return
   val density = LocalDensity.current
   val scale = density.fontScale.coerceAtLeast(1f)
-  val seekStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 20.sp, lineHeight = 24.sp)
-  val cancelStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 24.sp)
-  val secondaryStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp)
+  val typography = MaterialTheme.typography
+  val seekStyle = typography.titleLarge.copy(lineHeight = 24.sp, fontFeatureSettings = "tnum")
+  val cancelStyle = typography.titleMedium
+  val secondaryStyle = typography.labelSmall.copy(fontFeatureSettings = "tnum")
+  val hintStyle = typography.bodySmall.copy(lineHeight = 14.sp)
   val cancelLabel = stringResource(R.string.gesture_release_cancel)
-  val brightnessLabel = stringResource(R.string.gesture_brightness)
+  val hint = if (value is GestureFeedback.Seek && showSeekGuide) stringResource(R.string.player_gestures_seek_first_hint) else null
+  val brightnessLabel = if (value is GestureFeedback.Level && value.brightness) stringResource(R.string.gesture_brightness) else null
   val measurer = rememberTextMeasurer()
-  val labelWidth = measurer.measure(brightnessLabel,
-    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp)).size.width / density.density
-  val seekSize = if (value is GestureFeedback.Seek) remember(value.duration, value.origin, bounds, density,
-    seekStyle, cancelStyle, secondaryStyle, cancelLabel, measurer) {
-    val constraints = Constraints(maxWidth = ((bounds.width - 24).coerceAtLeast(1f) * density.density).roundToInt())
-    // Reserve the whole timecode range and cancellation wording up front so neither hours nor
-    // entering cancellation changes the chosen side or moves the bubble away from its anchor.
+  val labelWidth = brightnessLabel?.let {
+    remember(it, measurer, typography.bodyMedium, density) {
+      measurer.measure(it, style = typography.bodyMedium).size.width / density.density
+    }
+  } ?: 0f
+  val seekSize = if (value is GestureFeedback.Seek) remember(value.duration, value.origin, bounds.width, density,
+    seekStyle, cancelStyle, secondaryStyle, hintStyle, cancelLabel, hint, measurer) {
+    fun constraints(width: Float) = Constraints(maxWidth = ((width - 24).coerceAtLeast(1f) * density.density).roundToInt())
     val clock = playbackClock(maxOf(value.duration, value.origin))
-    val clocks = ('0'..'9').map { digit -> clock.map { if (it.isDigit()) digit else it }.joinToString("") }
-    val primary = clocks.map { measurer.measure(it, seekStyle, constraints = constraints).size } +
-      measurer.measure(cancelLabel, cancelStyle, constraints = constraints).size
-    val secondary = (clocks.flatMap { listOf("+$it", "−$it") } + playbackClock(value.origin))
-      .map { measurer.measure(it, secondaryStyle, constraints = constraints).size }
-    val width = (primary + secondary).maxOf { it.width } / density.density + 24
-    val height = (primary.maxOf { it.height } + secondary.maxOf { it.height }) / density.density + 16
-    maxOf(112f, width) to maxOf(56f, height)
+    val primary = measurer.measure(clock, seekStyle, constraints = constraints(bounds.width)).size
+    val cancel = measurer.measure(cancelLabel, cancelStyle, constraints = constraints(bounds.width)).size
+    val elapsed = measurer.measure("+$clock", secondaryStyle, constraints = constraints(bounds.width)).size
+    val remaining = measurer.measure("−$clock", secondaryStyle, constraints = constraints(bounds.width)).size
+    val regularWidth = maxOf(112f, maxOf(primary.width, cancel.width, elapsed.width, remaining.width) / density.density + 24)
+    val mainHeight = maxOf(primary.height, cancel.height) / density.density
+    val subHeight = maxOf(elapsed.height, remaining.height) / density.density
+    val regularHeight = maxOf(56f, mainHeight + subHeight + 16)
+    val expandedWidth = if (hint != null) maxOf(156f, regularWidth) else regularWidth
+    val expandedHeight = if (hint != null) {
+      val hintHeight = measurer.measure(hint, hintStyle, constraints = constraints(expandedWidth.coerceAtMost(bounds.width))).size.height / density.density
+      maxOf(76f, mainHeight + subHeight + hintHeight + 8)
+    } else regularHeight
+    SeekFeedbackSize(regularWidth, regularHeight, expandedWidth, expandedHeight)
   } else null
+  val expanded = hint != null && value is GestureFeedback.Seek && !value.cancelled
+  val seekMaxHeight = (bounds.height - 64).coerceAtLeast(1f)
   val width = when (value) {
     is GestureFeedback.Step -> 72f * scale
     is GestureFeedback.Level -> if (value.brightness) maxOf(40f * scale, labelWidth + 12) else 40f * scale
-    is GestureFeedback.Seek -> requireNotNull(seekSize).first
+    is GestureFeedback.Seek -> if (expanded) requireNotNull(seekSize).expandedWidth else requireNotNull(seekSize).width
     GestureFeedback.Speed -> 52f * scale
   }.coerceAtMost(bounds.width)
   val height = when (value) {
     is GestureFeedback.Step -> 72f * scale
     is GestureFeedback.Level -> 108f + 28f * scale
-    is GestureFeedback.Seek -> requireNotNull(seekSize).second
+    is GestureFeedback.Seek -> if (expanded) requireNotNull(seekSize).expandedHeight else requireNotNull(seekSize).height
     GestureFeedback.Speed -> 12f + 20f * scale
-  }.coerceAtMost(if (value is GestureFeedback.Seek) (bounds.height - 64).coerceAtLeast(1f) else bounds.height)
-  // Native subtitles are composited into the video. Reserve their lower picture lane as well
-  // as keeping this passive sibling underneath every actionable overlay.
-  val feedbackBottom = (bounds.bottom - 64).coerceAtLeast(bounds.top + height)
-  val seekPosition = if (value is GestureFeedback.Seek) seekFeedbackPosition(value.anchor, bounds, width, height) else null
+  }.coerceAtMost(if (value is GestureFeedback.Seek) seekMaxHeight else bounds.height)
+  val feedbackBottom = gestureFeedbackBottom(bounds, height)
+  val seekPosition = if (value is GestureFeedback.Seek && seekSize != null) seekFeedbackPosition(value.anchor, bounds, width, height,
+    seekSize.expandedWidth.coerceAtMost(bounds.width), seekSize.expandedHeight.coerceAtMost(seekMaxHeight)) else null
   val x = when (value) {
     is GestureFeedback.Step -> value.anchor.x - width / 2
     is GestureFeedback.Level -> if (value.brightness) bounds.left + 56 - width / 2 else bounds.right - 56 - width / 2
@@ -223,7 +235,7 @@ internal fun PlayerGestureFeedback(
   }.coerceIn(bounds.top, (feedbackBottom - height).coerceAtLeast(bounds.top))
   Box(modifier.fillMaxSize().clearAndSetSemantics { }) {
     Column(
-      Modifier.offset(x.dp, y.dp).size(width.dp, height.dp).alpha(opacity)
+      Modifier.absoluteOffset(x.dp, y.dp).size(width.dp, height.dp).alpha(opacity)
         .background(if (value is GestureFeedback.Step) PilotPlayerTokens.gestureStep else PilotPlayerTokens.phoneFeedback,
           if (value is GestureFeedback.Step) CircleShape else RoundedCornerShape(if (value is GestureFeedback.Level) 20.dp else 12.dp)),
       horizontalAlignment = Alignment.CenterHorizontally,
@@ -239,23 +251,26 @@ internal fun PlayerGestureFeedback(
         }
         is GestureFeedback.Seek -> {
           Text(if (value.cancelled) cancelLabel else playbackClock(value.target),
-            modifier = Modifier.padding(horizontal = 12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp), textAlign = TextAlign.Center,
             style = if (value.cancelled) cancelStyle else seekStyle, color = PilotPlayerTokens.foreground)
           Text(if (value.cancelled) playbackClock(value.origin) else signedTime(value.target - value.origin),
-            modifier = Modifier.padding(horizontal = 12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp), textAlign = TextAlign.Center,
             style = secondaryStyle, color = PilotPlayerTokens.secondary)
+          if (expanded) Text(hint, modifier = Modifier.padding(horizontal = 12.dp),
+            style = hintStyle, textAlign = TextAlign.Center, color = PilotPlayerTokens.secondary)
         }
         is GestureFeedback.Level -> {
-          Text(if (!value.brightness && value.value == 0) stringResource(R.string.gesture_muted) else "${value.value}%",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp), color = PilotPlayerTokens.foreground)
+          Text(if (!value.brightness && value.value == 0) stringResource(R.string.gesture_muted)
+            else stringResource(R.string.player_volume_percent, value.value),
+            style = secondaryStyle, color = PilotPlayerTokens.foreground)
           Spacer(Modifier.height(6.dp))
           Box(Modifier.size(4.dp, 72.dp).background(PilotPlayerTokens.gestureRail, CircleShape)) {
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(value.value / 100f)
               .background(PilotPlayerTokens.foreground, CircleShape))
           }
           Spacer(Modifier.height(4.dp))
-          if (value.brightness) Text(brightnessLabel,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp), color = PilotPlayerTokens.foreground)
+          if (brightnessLabel != null) Text(brightnessLabel,
+            style = typography.bodyMedium, color = PilotPlayerTokens.foreground)
           else PilotIcon(when {
             value.value == 0 -> R.drawable.ic_volume_muted
             value.value <= 33 -> R.drawable.ic_volume
@@ -263,11 +278,13 @@ internal fun PlayerGestureFeedback(
             else -> R.drawable.ic_volume_loud
           }, modifier = Modifier.size(18.dp), tint = PilotPlayerTokens.foreground)
         }
-        GestureFeedback.Speed -> Text("2×", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = PilotPlayerTokens.foreground)
+        GestureFeedback.Speed -> Text("2×", style = typography.labelLarge, color = PilotPlayerTokens.foreground)
       }
     }
   }
 }
+
+private data class SeekFeedbackSize(val width: Float, val height: Float, val expandedWidth: Float, val expandedHeight: Float)
 
 internal fun signedSeconds(value: Double) = (if (value < 0) "−" else "+") + abs(value).roundToInt()
 internal fun signedTime(value: Double) = (if (value < 0) "−" else "+") + playbackClock(abs(value))

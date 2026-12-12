@@ -17,6 +17,17 @@ The design system enforces these baseline constraints across all desktop screens
 - Controls never draw white hover overlay rectangles or gain elevation shadows on hover. Hover feedback changes the control fill and content color directly.
 - Linux graphics recovery renders inside the ordinary application shell rather than a standalone error dialog. Sign-in and browsing stay usable, and switching to External MPV remains an explicit one-launch choice.
 
+## Android phone surfaces
+
+The Android client uses the same bundled typefaces and Reicon artwork, with a lighter hierarchy for phone viewing distances. Page titles use 24/32 sp at weight 550. Section headings use 18/24 sp at 450. Actions use 500, poster titles use 14/20 sp at 400, and secondary captions and navigation labels use 12/16 sp at 400. The selected destination changes icon silhouette and color, not text weight.
+
+- Keep 16 dp page margins, 12 dp gaps and corners on artwork, and 48 dp minimum interaction targets. Let text wrap and move controls to a new line before reducing target sizes.
+- Home and Detail use full-width artwork, a dark contrast gradient behind white text in both themes, and a transition into the page canvas. The primary playback action shows resume progress without obscuring its label. Read-only media facts stay visually separate from the audio and subtitle controls.
+- The floating navigation bar is a single capsule, 62 dp high at normal text size, 16 dp from each side and at least 26 dp above the bottom of the window. Narrow windows and enlarged text use 12 dp margins. Enlarged labels have at least 76 dp of bar height and can take unequal widths. Use 24 dp icons, a 3 dp label gap, a fine rim with a brighter top edge, and a soft downward shadow.
+- Blur the page behind the capsule by 16 dp, never its icons or text. Use a 62% charcoal tint (`#14161E`) with `#ADB4FF` selected and `#C8CAD4` inactive in dark mode. Use 72% white with `#4338CA` selected and `#344259` inactive in light mode. Solid variants use `#20222B` and white. Keep this effect out of the video player, its panels, and the tablet rail.
+
+See [Android phone navigation and browsing](specs/android.md#phone-navigation-and-browsing) for platform fallbacks and behavior.
+
 ## Color tokens
 
 The palette pairs a Neon Indigo brand accent (`#6366f1`) with Charcoal (dark) and Light Clean (light) theme systems. Filled primary actions use dedicated `action` roles (`#4f46e5`, `#5b55e7`, and `#4338ca`) in both themes, independent of the `primary` accent. Brand identity, playback progress bars, on-state switch tracks, and non-primary keyboard focus rings use `primary`. Active and selected accent text uses `secondary` (`#818cf8` in dark mode and `#4f46e5` in light mode) rather than `primary`.

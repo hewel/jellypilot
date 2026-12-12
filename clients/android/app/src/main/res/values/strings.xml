@@ -30,7 +30,7 @@
   <string name="loading">Loading…</string>
   <string name="no_results">No matching items</string>
   <string name="not_connected">Connect to a Jellyfin or Emby server to browse your media.</string>
-  <string name="query_hint">Search movies, shows, and people</string>
+  <string name="query_hint">Search movies, shows, and episodes</string>
   <string name="continue_watching">Continue watching</string>
   <string name="next_up">Next up</string>
   <string name="latest_media">Recently added</string>
@@ -71,6 +71,9 @@
     <item quantity="other">%1$d items</item>
   </plurals>
   <string name="year_type">%1$s · %2$s</string>
+  <string name="media_movie">Movie</string>
+  <string name="media_series">Series</string>
+  <string name="media_episode">Episode</string>
   <string name="player_initialization_failed">The native player could not initialize. Check the installed native libraries and platform trust store.</string>
   <string name="player_wait_for_load">Wait for the current media load, or stop it before opening another file.</string>
   <string name="player_open_failed">The selected media or subtitle could not be opened.</string>
@@ -109,6 +112,7 @@
   <string name="skip_manual">Manual</string>
   <string name="view_all">View all</string>
   <string name="resume">Continue watching</string>
+  <string name="resume_compact">Resume</string>
   <string name="replay">Watch again</string>
   <string name="play_from_start">Play from beginning</string>
   <string name="remaining_minutes">%1$d min remaining</string>
@@ -140,10 +144,6 @@
   <string name="selected_count">Selected: %1$d</string>
   <string name="remove_selected">Remove</string>
   <string name="unfavorite_selected">Remove favorites</string>
-  <plurals name="removed_count">
-    <item quantity="one">Removed %1$d item</item>
-    <item quantity="other">Removed %1$d items</item>
-  </plurals>
   <string name="undo">Undo</string>
   <string name="empty_watchlist">Nothing saved yet</string>
   <string name="empty_watchlist_hint">Save movies, series, or individual episodes from their details.</string>
@@ -155,12 +155,12 @@
   <string name="current_account">Current account</string>
   <string name="connections_hint">Switch saved server and account</string>
   <string name="connection_disconnected">Disconnected</string>
-  <string name="connect_server">Add server connection</string>
+  <string name="connect_server">Connect to server</string>
   <string name="auto_reconnect">Reconnect to the last connection at startup</string>
   <string name="theme">Theme</string>
   <string name="language">Language</string>
   <string name="reduced_motion">Reduce motion</string>
-  <string name="reduced_motion_hint">Use simple transitions and avoid decorative motion.</string>
+  <string name="reduced_motion_hint">Use simpler transitions and a solid navigation bar.</string>
   <string name="auto_play_next">Play next episode automatically</string>
   <string name="intro_mode">Intro and credits skipping</string>
   <string name="original_audio">Prefer original audio</string>
@@ -221,7 +221,6 @@
   <string name="recovery_cleanup_failed">Signed out, but the local playback recovery point could not be cleared.</string>
   <string name="watchlist_cleanup_pending">Local watchlist cleanup is incomplete for a signed-out account.</string>
   <string name="remove_history">Hide from watch history</string>
-  <string name="history_removed">Removed from history. Playback progress kept.</string>
   <plurals name="player_audio_track_count">
     <item quantity="one">%1$d audio track</item>
     <item quantity="other">%1$d audio tracks</item>

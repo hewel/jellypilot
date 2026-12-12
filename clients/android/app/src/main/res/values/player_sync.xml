@@ -11,6 +11,8 @@
     <string name="player_picture_only">Adjusts the video picture only</string>
     <string name="player_picture_unavailable">Picture adjustment is unavailable.</string>
     <string name="player_video_details">Video details</string>
+    <string name="player_video_resolution_unknown">Video resolution unavailable</string>
+    <string name="player_panel_track_caption">%1$s · %2$s</string>
     <string name="player_auto_skip_full">Automatically skip intros and credits</string>
     <string name="player_session_only">This playback session only</string>
     <string name="player_speed_value">%1$s×</string>

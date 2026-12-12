@@ -29,6 +29,7 @@ Dependency versions are authoritative in `clients/android/gradle/libs.versions.t
 | Android Gradle Plugin (AGP) | `9.4.0` |
 | Kotlin and Compose compiler | `2.4.0` |
 | Jetpack Compose BOM | `2026.09.00` |
+| Android Backdrop (`io.github.kyant0:backdrop`) | `1.0.6` |
 | AndroidX Media3 (`common` and `session`) | `1.11.1` |
 | Coil (`coil-compose` and `coil-network-okhttp`) | `3.6.2` |
 | UniFFI | `0.32.1` (Cargo spec `0.32.0`) |
@@ -84,6 +85,18 @@ These items are explicit non-goals for the Android client:
 - Desktop App Modes, Control-Only Mode, system tray, close-to-tray, external MPV processes, and the desktop iced compositor.
 - Arbitrary `mpv.conf`, Lua scripts, user shaders, user-supplied player arguments, and editable playback hotkeys.
 - Provider Transcode, a second playback engine, offline media downloads, Watchlist cloud sync, Saved Filters, public SDK publication, and store release as first-release gates.
+
+## Phone navigation and browsing
+
+Below 600 dp of available width, **Home**, **Personal Lists**, **Library**, and **Account** share a floating bottom bar. The page scrolls behind it, but the last item can scroll fully above it. Batch actions, **Undo**, and notices clear the bar and the system navigation area. Search, Detail, Account subpages, login, the Remote Controller, and playback do not show this bar. Wider layouts use the navigation rail.
+
+On hardware-accelerated Android 12 and later, the bar blurs the page underneath. Android 13 and later add slight refraction at the edges. Older devices, software rendering, **Reduce motion**, and Android 16 or later with high-contrast text enabled use an opaque surface. Both appearances keep the same labels, selected state, and touch targets. See the [mobile design rules](../design-system.md#android-phone-surfaces).
+
+- **Home** pairs the Featured Item with its playback action and Watchlist control. Continue Watching cards show available episode and remaining-time information. Missing artwork falls back to the title or a media icon.
+- **Detail** distinguishes media facts from the selectable audio and subtitle rows. The play action refers to the actual movie or resolved episode. **Play on another device** opens the Remote Controller without issuing a command. Reading the complete synopsis, changing seasons, and marking an item watched do not start playback.
+- **Library** keeps the selected library, order, watched filter, and Favorites filter visible. **Search** covers movies, series, and episodes. Editing the query removes the old results immediately, including while waiting to start the replacement search.
+- **Personal Lists** distinguishes saved Watchlist entries from server Favorites. The removal notice describes the confirmed collection and item or count, even after switching tabs. After a partial Undo, retry applies only to still-missing items. A failed initial **Watch History** request can be retried in place.
+- **Account** groups the current profile, connection status, saved connections, settings, and Remote Controller. Disconnect retains credentials. Sign Out requires confirmation and leaves local Watchlist deletion unchecked by default.
 
 ## Player engine, foreground lifecycle, and Media3
 
@@ -168,7 +181,7 @@ The device-local **Player gestures** switch defaults to on and includes a scroll
 | Right-side vertical drag | Adjusts player volume between 0 and 100 percent. |
 | Center press-and-hold | Temporarily sets 2x playback speed and restores the captured base rate on release, pause, interruption, or media replacement. |
 
-During horizontal drag, the seek bubble tracks the finger horizontally and locks its vertical offset at gesture lock. It sits 36 dp above the touch point when space fits, otherwise below touch, or at top center. Explicit pause, focus or background loss, and media replacement revoke a pending seek transaction's permission to resume. Token and generation checks reject stale releases.
+The first horizontal drag shows a larger hint explaining release to seek and swipe down to cancel. The seek bubble tracks the finger horizontally and locks its vertical offset at gesture lock. It sits 36 dp above the touch point when space fits, otherwise below touch, or at top center. Explicit pause, focus or background loss, and media replacement revoke a pending seek transaction's permission to resume. Token and generation checks reject stale releases.
 
 ### Output picture brightness shader
 

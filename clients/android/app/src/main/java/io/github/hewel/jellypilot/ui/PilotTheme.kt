@@ -4,6 +4,7 @@ import android.content.res.AssetManager
 import android.graphics.Typeface
 import android.graphics.fonts.Font as PlatformFont
 import android.graphics.fonts.FontFamily as PlatformFontFamily
+import android.graphics.fonts.FontStyle
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -22,12 +23,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Native projection of jellypilot-ui's palette and the accepted Paper Mobile geometry.
+// Native projection of the shared palette and mobile design roles.
 private val DarkColors = darkColorScheme(
   primary = Color(0xFF6366F1), onPrimary = Color.White,
   primaryContainer = Color(0xFF1A1B37), onPrimaryContainer = Color(0xFFE0E2FF),
@@ -62,13 +64,61 @@ private val LightColors = lightColorScheme(
 )
 
 @Immutable
-internal data class PilotColors(val body: Color, val metadata: Color, val sidebar: Color, val favorite: Color, val action: Color = Color(0xFF4F46E5), val playerScrim: Color = Color(0xB3000000), val insetMetadata: Color = body, val filterSurface: Color = sidebar, val switchOff: Color = metadata, val accountSurface: Color = sidebar, val settingsSurface: Color = sidebar, val trackSelection: Color = sidebar)
-private val DarkPilot = PilotColors(Color(0xFFD4D4D8), Color(0xFFA1A1AA), Color(0xFF0F1016), Color(0xFFF87171), insetMetadata = Color(0xFFA1A1AA), filterSurface = DarkColors.surfaceContainer, switchOff = DarkColors.surfaceContainerHighest, accountSurface = DarkColors.surfaceContainer, settingsSurface = DarkColors.surfaceContainerLow, trackSelection = Color.White.copy(alpha = 0.06f))
-private val LightPilot = PilotColors(Color(0xFF475569), Color(0xFF64748B), Color(0xFFF1F5F9), Color(0xFFE11D48), filterSurface = LightColors.surfaceContainerLow, switchOff = LightColors.outline, accountSurface = LightColors.surface, settingsSurface = LightColors.surface, trackSelection = LightColors.surfaceContainerHigh)
+internal data class BottomNavColors(
+  val tint: Color,
+  val solid: Color,
+  val active: Color,
+  val inactive: Color,
+  val rim: Color,
+  val highlight: Color,
+  val shadow: Color,
+)
+
+@Immutable
+internal data class PilotColors(
+  val body: Color,
+  val metadata: Color,
+  val sidebar: Color,
+  val favorite: Color,
+  val filterSurface: Color,
+  val switchOff: Color,
+  val accountSurface: Color,
+  val settingsSurface: Color,
+  val trackSelection: Color,
+  val navigation: BottomNavColors,
+  val insetMetadata: Color = body,
+  val action: Color = Color(0xFF4F46E5),
+  val playerScrim: Color = Color(0xB3000000),
+)
+
+private val DarkPilot = PilotColors(
+  body = Color(0xFFD4D4D8), metadata = DarkColors.onSurfaceVariant, insetMetadata = DarkColors.onSurfaceVariant,
+  sidebar = Color(0xFF0F1016), favorite = Color(0xFFF87171), filterSurface = DarkColors.surfaceContainer,
+  switchOff = Color(0xFF686B77), accountSurface = DarkColors.surfaceContainer, settingsSurface = DarkColors.surfaceContainerLow,
+  trackSelection = Color.White.copy(alpha = 0.06f),
+  navigation = BottomNavColors(
+    tint = Color(0xFF14161E).copy(alpha = 0.62f), solid = DarkColors.surfaceContainerHigh,
+    active = Color(0xFFADB4FF), inactive = Color(0xFFC8CAD4),
+    rim = Color.White.copy(alpha = 0.15f), highlight = Color.White.copy(alpha = 0.35f),
+    shadow = Color.Black.copy(alpha = 0.35f),
+  ),
+)
+private val LightPilot = PilotColors(
+  body = Color(0xFF475569), metadata = LightColors.onSurfaceVariant,
+  sidebar = LightColors.surfaceContainerLow, favorite = Color(0xFFE11D48), filterSurface = LightColors.surfaceContainerLow,
+  switchOff = LightColors.onSurfaceVariant, accountSurface = LightColors.surface, settingsSurface = LightColors.surface,
+  trackSelection = LightColors.surfaceContainerHigh,
+  navigation = BottomNavColors(
+    tint = Color.White.copy(alpha = 0.72f), solid = Color.White,
+    active = Color(0xFF4338CA), inactive = Color(0xFF344259),
+    rim = Color.White.copy(alpha = 0.56f), highlight = Color.White.copy(alpha = 0.92f),
+    shadow = LightColors.onSurface.copy(alpha = 0.10f),
+  ),
+)
 internal val LocalPilotColors = staticCompositionLocalOf { LightPilot }
 
 internal val Typography.sectionHeading: TextStyle
-  get() = titleLarge.copy(fontSize = 18.sp, lineHeight = 24.sp)
+  get() = titleSmall.copy(fontSize = 18.sp, lineHeight = 24.sp)
 
 // Cinema-only roles from Paper Mobile. Flat translucency avoids blurring the video Surface.
 internal object PilotPlayerTokens {
@@ -85,7 +135,7 @@ internal object PilotPlayerTokens {
   val backdrop = Color.Black.copy(alpha = 0.5f)
   val back = Color(0xFF0A0B0E).copy(alpha = 0.4f)
   val play = DarkColors.primary.copy(alpha = 0.65f)
-  val phoneVeil = Color.Black.copy(alpha = 0.18f)
+  val phoneVeil = Color.Black.copy(alpha = 0.24f)
   val phonePanelSelected = Color.White.copy(alpha = 0.06f)
   val phoneFeedback = Color.Black.copy(alpha = 0.7f)
   val gestureStep = Color.Black.copy(alpha = 0.65f)
@@ -107,27 +157,27 @@ internal object PilotPlayerTokens {
 internal fun PilotTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
   val assets = LocalContext.current.applicationContext.assets
   val chinese = LocalConfiguration.current.locales[0].language == "zh"
-  val family = remember(assets, chinese) {
-    if (Build.VERSION.SDK_INT >= 29) {
-      FontFamily(brandTypeface(assets))
-    } else {
-      // Custom glyph fallback chains are public from API 29. Older devices use their CJK fallback.
-      FontFamily(Typeface.createFromAsset(assets, if (chinese) "fonts/MiSansVF.ttf" else "fonts/ManropeV5VF.ttf"))
+  val typography = remember(assets, chinese) {
+    val faces = if (Build.VERSION.SDK_INT >= 29) brandFaces(assets) else null
+    val path = if (chinese) "fonts/MiSansVF.ttf" else "fonts/ManropeV5VF.ttf"
+    fun face(weight: Int): TextStyle {
+      val family = faces?.getValue(weight) ?: FontFamily(Font(path, assets, FontWeight(weight)))
+      return TextStyle(fontFamily = family, fontWeight = FontWeight(weight))
     }
-  }
-  fun style(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) = TextStyle(
-    fontFamily = family, fontSize = size.sp, lineHeight = line.sp, fontWeight = weight,
-  )
-  val typography = remember(family) {
+    fun TextStyle.at(size: Int, line: Int) = copy(fontSize = size.sp, lineHeight = line.sp)
+    val regular = face(400)
+    val emphasis = face(450)
+    val action = face(500)
+    val heading = face(550)
     Typography(
-      displayLarge = style(40, 48, FontWeight.Bold), displayMedium = style(36, 44, FontWeight.Bold),
-      displaySmall = style(32, 40, FontWeight.Bold), headlineLarge = style(32, 40, FontWeight.Bold),
-      headlineMedium = style(28, 36, FontWeight.Bold), headlineSmall = style(24, 32, FontWeight.Bold),
-      titleLarge = style(20, 28, FontWeight.SemiBold), titleMedium = style(16, 24, FontWeight.SemiBold),
-      titleSmall = style(14, 20, FontWeight.SemiBold), bodyLarge = style(16, 24),
-      bodyMedium = style(14, 20), bodySmall = style(12, 16),
-      labelLarge = style(14, 20, FontWeight.SemiBold), labelMedium = style(12, 16, FontWeight.Medium),
-      labelSmall = style(12, 16, FontWeight.Medium),
+      displayLarge = heading.at(40, 48), displayMedium = heading.at(36, 44),
+      displaySmall = heading.at(32, 40), headlineLarge = heading.at(32, 40),
+      headlineMedium = heading.at(28, 36), headlineSmall = heading.at(24, 32),
+      titleLarge = action.at(20, 28), titleMedium = action.at(16, 24),
+      titleSmall = emphasis.at(14, 20), bodyLarge = regular.at(16, 24),
+      bodyMedium = regular.at(14, 20), bodySmall = regular.at(12, 16),
+      labelLarge = action.at(14, 20), labelMedium = emphasis.at(12, 16),
+      labelSmall = regular.at(12, 16),
     )
   }
   CompositionLocalProvider(LocalPilotColors provides if (dark) DarkPilot else LightPilot) {
@@ -144,24 +194,29 @@ internal fun PilotTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composa
   }
 }
 
-// Custom fallback typefaces are not covered by createFromAsset's platform cache.
-// Keep their shared font buffers across Activity/composition recreation.
-private var cachedBrandTypeface: Typeface? = null
+// Compose wraps an already-loaded Typeface as-is. Android's family matcher also
+// groups weights by hundreds, so 400/450 and 500/550 must have distinct chains.
+private var cachedBrandFaces: Map<Int, FontFamily>? = null
 
 @RequiresApi(29)
 @Synchronized
-private fun brandTypeface(assets: AssetManager): Typeface {
-  cachedBrandTypeface?.let { return it }
-  fun family(path: String): PlatformFontFamily {
-    val regular = PlatformFont.Builder(assets, path)
-      .setWeight(400).setFontVariationSettings("'wght' 400").build()
-    val buffer = regular.buffer
-    fun font(weight: Int) = PlatformFont.Builder(buffer)
-      .setWeight(weight).setFontVariationSettings("'wght' $weight").build()
-    return PlatformFontFamily.Builder(regular)
-      .addFont(font(500)).addFont(font(600)).addFont(font(700)).build()
+private fun brandFaces(assets: AssetManager): Map<Int, FontFamily> {
+  cachedBrandFaces?.let { return it }
+  fun regular(path: String) = PlatformFont.Builder(assets, path)
+    .setWeight(400).setFontVariationSettings("'wght' 400").build()
+  fun PlatformFont.family(weight: Int): PlatformFontFamily {
+    if (weight == 400) return PlatformFontFamily.Builder(this).build()
+    val builder = if (Build.VERSION.SDK_INT >= 31) PlatformFont.Builder(this) else PlatformFont.Builder(buffer)
+    val font = builder.setWeight(weight).setFontVariationSettings("'wght' $weight").build()
+    return PlatformFontFamily.Builder(font).build()
   }
-  return Typeface.CustomFallbackBuilder(family("fonts/ManropeV5VF.ttf"))
-    .addCustomFallback(family("fonts/MiSansVF.ttf"))
-    .setSystemFallback("sans-serif").build().also { cachedBrandTypeface = it }
+  // Every variation shares the asset's original buffer across Activity recreations.
+  val latin = regular("fonts/ManropeV5VF.ttf")
+  val han = regular("fonts/MiSansVF.ttf")
+  return listOf(400, 450, 500, 550).associateWith { weight ->
+    FontFamily(Typeface.CustomFallbackBuilder(latin.family(weight))
+      .addCustomFallback(han.family(weight))
+      .setStyle(FontStyle(weight, FontStyle.FONT_SLANT_UPRIGHT))
+      .setSystemFallback("sans-serif").build())
+  }.also { cachedBrandFaces = it }
 }

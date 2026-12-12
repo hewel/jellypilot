@@ -3,6 +3,8 @@ package io.github.hewel.jellypilot.ui
 import android.icu.util.ULocale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -40,6 +42,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -53,10 +56,8 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -76,22 +77,21 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun SubtitleTimingEntry(state: SubtitleTimingState, modifier: Modifier = Modifier, open: () -> Unit) {
   val available = state.availability == SubtitleTimingAvailability.AVAILABLE && state.context != null
-  val value = subtitleTimingValue(state.offsetTenths)
+  val value = if (available) subtitleTimingValue(state.offsetTenths) else subtitleTimingUnavailable(state.availability)
   val title = stringResource(R.string.subtitle_timing_title)
   Column(Modifier.fillMaxWidth()) {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Row(modifier.fillMaxWidth().testTag("subtitle-timing-entry")
       .clip(RoundedCornerShape(12.dp)).clickable(enabled = available, role = Role.Button, onClick = open)
-      .heightIn(min = 52.dp).padding(vertical = 4.dp),
+      .heightIn(min = 56.dp).padding(vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-      if (available && LocalConfiguration.current.fontScale < 1.5f) {
+      if (available && LocalDensity.current.fontScale < 1.5f) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         Text(value, style = MaterialTheme.typography.bodyMedium, color = LocalPilotColors.current.metadata)
       } else {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
           Text(title, style = MaterialTheme.typography.bodyMedium)
-          Text(if (available) value else subtitleTimingUnavailable(state.availability),
-            style = MaterialTheme.typography.bodySmall, color = LocalPilotColors.current.metadata)
+          Text(value, style = MaterialTheme.typography.bodySmall, color = LocalPilotColors.current.metadata)
         }
       }
       if (available) PilotIcon(R.drawable.ic_chevron_right, tint = LocalPilotColors.current.metadata)
@@ -144,46 +144,47 @@ internal fun SubtitleTimingContent(snapshot: PlayerSnapshot, apply: (SubtitleTim
       if (it) reservedRevision = current.requestRevision
     }
   }
-  Column(modifier.fillMaxWidth().padding(top = 8.dp),
-    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-    trackName?.let {
-      Text(it, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-        textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
-    }
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      Text(value, Modifier.fillMaxWidth().testTag("subtitle-timing-value").semantics { stateDescription = value },
-        style = MaterialTheme.typography.headlineMedium.copy(fontSize = 28.sp, lineHeight = 36.sp,
-          fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
-        textAlign = TextAlign.Center)
-      Text(description, Modifier.fillMaxWidth().clearAndSetSemantics {
-        contentDescription = announcement
-        liveRegion = LiveRegionMode.Polite
-      }, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 20.sp),
-        textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
-    }
-    if (!available) Text(subtitleTimingUnavailable(state.availability), Modifier.fillMaxWidth(),
-      style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-      listOf(-1, 1).forEach { direction ->
-        val inBounds = if (direction < 0) state.offsetTenths > -100 else state.offsetTenths < 100
-        SubtitleTimingRepeatButton(
-          text = stringResource(if (direction < 0) R.string.subtitle_timing_earlier else R.string.subtitle_timing_later),
-          label = stringResource(if (direction < 0) R.string.subtitle_timing_earlier_accessibility else R.string.subtitle_timing_later_accessibility),
-          value = if (busy) stringResource(R.string.subtitle_timing_pending) else value,
-          context = state.context, active = available && foreground && inBounds,
-          enabled = available && foreground && inBounds && !busy,
-          cancelRevision = state.requestRevision.takeIf { state.failed },
-          modifier = Modifier.weight(1f),
-          holding = { heldDirections = if (it) heldDirections + direction else heldDirections - direction },
-          adjust = { request(currentState.offsetTenths + direction) },
-        )
+  Column(modifier.fillMaxWidth()) {
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+      horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      trackName?.let {
+        Text(it, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
+          textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
       }
+      Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(value, Modifier.fillMaxWidth().testTag("subtitle-timing-value").semantics { stateDescription = value },
+          style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), textAlign = TextAlign.Center)
+        Text(description, Modifier.fillMaxWidth().clearAndSetSemantics {
+          contentDescription = announcement
+          liveRegion = LiveRegionMode.Polite
+        }, style = MaterialTheme.typography.bodySmall,
+          textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
+      }
+      if (!available) Text(subtitleTimingUnavailable(state.availability), Modifier.fillMaxWidth(),
+        style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        for (direction in -1..1 step 2) {
+          val earlier = direction < 0
+          val inBounds = if (earlier) state.offsetTenths > -100 else state.offsetTenths < 100
+          val active = available && foreground && inBounds
+          SubtitleTimingRepeatButton(
+            text = stringResource(if (earlier) R.string.subtitle_timing_earlier else R.string.subtitle_timing_later),
+            label = stringResource(if (earlier) R.string.subtitle_timing_earlier_accessibility else R.string.subtitle_timing_later_accessibility),
+            value = if (busy) stringResource(R.string.subtitle_timing_pending) else value,
+            context = state.context, active = active, enabled = active && !busy,
+            cancelRevision = state.requestRevision.takeIf { state.failed },
+            modifier = Modifier.weight(1f),
+            holding = { heldDirections = if (it) heldDirections + direction else heldDirections - direction },
+            adjust = { request(currentState.offsetTenths + direction) },
+          )
+        }
+      }
+      Text(stringResource(R.string.subtitle_timing_help), Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
+        textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
+      if (state.failed) Text(failure, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error)
     }
-    Text(stringResource(R.string.subtitle_timing_help), Modifier.fillMaxWidth(),
-      style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-      textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
-    if (state.failed) Text(failure, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-      style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error)
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     TextButton(onClick = { request(0) }, enabled = available && foreground && !busy && state.offsetTenths != 0,
       colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface,
         disabledContentColor = LocalPilotColors.current.metadata),
@@ -261,7 +262,7 @@ private fun SubtitleTimingRepeatButton(
         try { waitForUpOrCancellation()?.consume() } finally { currentStop() }
       }
     }.heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
-    Text(text, style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
+    Text(text, style = MaterialTheme.typography.labelLarge,
       textAlign = TextAlign.Center,
       color = if (enabled) MaterialTheme.colorScheme.onSurface else LocalPilotColors.current.metadata)
   }

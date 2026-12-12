@@ -6,7 +6,7 @@
     <string name="login_address_hint">Include the full address, port and path, if any.</string>
     <string name="login_address_help">Need the address? Contact your server administrator.</string>
     <string name="login_account_help">Need help signing in? Contact your server administrator.</string>
-    <string name="login_preserves_account">Adding a connection keeps your current account signed in</string>
+    <string name="login_preserves_account">Your current connection stays active until sign-in succeeds</string>
     <string name="login_connecting">Connecting…</string>
     <string name="login_reconnect">Reconnect</string>
     <string name="login_signing_in">Signing in…</string>
@@ -14,6 +14,10 @@
     <string name="login_change_server">Change</string>
     <string name="login_show_password">Show</string>
     <string name="login_hide_password">Hide</string>
+    <string name="login_change_server_action">Change server</string>
+    <string name="login_show_password_action">Show password</string>
+    <string name="login_hide_password_action">Hide password</string>
+    <string name="login_quick_connect_working">Quick Connect in progress…</string>
     <string name="login_choose_provider">Choose the server type</string>
     <string name="login_invalid_address">Enter a complete http:// or https:// server address.</string>
     <string name="login_connection_failed">Cannot connect to this server. Check the address, network and whether the server is online.</string>

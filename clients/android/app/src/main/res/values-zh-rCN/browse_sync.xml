@@ -1,5 +1,30 @@
 <resources>
   <string name="browse_search_results">搜索结果：“%1$s”</string>
+  <string name="browse_personal_lists_title">个人列表</string>
+  <string name="browse_no_libraries">没有可用的媒体库</string>
+  <string name="browse_clear_filters">清除筛选</string>
+  <string name="browse_tab_count">%1$s %2$d</string>
+  <string name="browse_title_episode">%1$s · %2$s</string>
+  <string name="browse_empty_page">当前页没有内容</string>
+  <string name="browse_removed_last">已从“%1$s”移除最后一项</string>
+  <string name="browse_removed_watchlist_single">已从稍后观看移除</string>
+  <string name="browse_removed_favorites_single">已取消收藏</string>
+  <string name="browse_restored_watchlist_single">已恢复到稍后观看</string>
+  <string name="browse_restored_favorites_single">已恢复收藏</string>
+  <string name="browse_history_removed_title">已移除此条观看历史</string>
+  <string name="browse_history_removed_detail">%1$s · 播放进度已保留</string>
+  <plurals name="browse_removed_watchlist">
+    <item quantity="other">已从稍后观看移除 %1$d 项</item>
+  </plurals>
+  <plurals name="browse_removed_favorites">
+    <item quantity="other">已取消 %1$d 项收藏</item>
+  </plurals>
+  <plurals name="browse_restored_watchlist">
+    <item quantity="other">已恢复 %1$d 项到稍后观看</item>
+  </plurals>
+  <plurals name="browse_restored_favorites">
+    <item quantity="other">已恢复 %1$d 项收藏</item>
+  </plurals>
   <string name="browse_track_default">默认</string>
   <string name="browse_track_external">外挂</string>
 </resources>

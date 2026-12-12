@@ -6,7 +6,7 @@
     <string name="login_address_hint">填写完整地址，包含端口或路径（如有）。</string>
     <string name="login_address_help">不知道地址？请联系服务器管理员。</string>
     <string name="login_account_help">账户或密码有问题？请联系服务器管理员。</string>
-    <string name="login_preserves_account">添加新连接不会退出当前账户</string>
+    <string name="login_preserves_account">新账户登录成功前会保留当前连接</string>
     <string name="login_connecting">正在连接…</string>
     <string name="login_reconnect">重新连接</string>
     <string name="login_signing_in">正在登录…</string>
@@ -14,6 +14,10 @@
     <string name="login_change_server">更改</string>
     <string name="login_show_password">显示</string>
     <string name="login_hide_password">隐藏</string>
+    <string name="login_change_server_action">更改服务器</string>
+    <string name="login_show_password_action">显示密码</string>
+    <string name="login_hide_password_action">隐藏密码</string>
+    <string name="login_quick_connect_working">Quick Connect 进行中…</string>
     <string name="login_choose_provider">选择服务器类型</string>
     <string name="login_invalid_address">请输入包含 http:// 或 https:// 的完整服务器地址。</string>
     <string name="login_connection_failed">无法连接此服务器。请检查地址、网络及服务器是否在线。</string>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="account_connection_check_unchecked">连接尚未检查</string>
+  <string name="account_connection_check_pending">正在检查连接…</string>
+  <string name="account_connection_check_failed">无法确认连接</string>
+  <string name="account_connection_check_authentication">需要验证身份</string>
+  <string name="account_connection_check_action">检查连接</string>
+  <string name="account_connection_check_failed_server">无法连接到 %1$s</string>
+  <string name="account_connection_check_retry_hint">检查网络后重试，或选择其他已保存连接。</string>
+  <string name="account_connection_check_authentication_hint">重试连接，或重新登录此服务器。</string>
+  <string name="account_connection_retry_saved_hint">使用本机保存的登录信息重新连接，或选择其他已保存连接。</string>
+</resources>

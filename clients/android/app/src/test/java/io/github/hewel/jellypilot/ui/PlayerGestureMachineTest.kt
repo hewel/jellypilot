@@ -103,6 +103,22 @@ class PlayerGestureMachineTest {
     assertEquals(listOf(1L to null, 2L to null), actions.finishes)
   }
 
+  @Test fun firstSeekHintKeepsAStableSafeAnchorWhenItShrinksOnCancel() {
+    val bounds = GestureBounds(24f, 0f, 643f, 375f)
+    val finger = GesturePoint(620f, 204f)
+    val hint = seekFeedbackPosition(finger, bounds, 156f, 76f)
+    val cancel = seekFeedbackPosition(finger, bounds, 112f, 56f, reservedWidth = 156f, reservedHeight = 76f)
+    assertEquals(bounds.right, hint.x + 156f, 0f)
+    assertEquals(finger.y - 36f, hint.y + 76f, 0f)
+    assertEquals(hint.x + 78f, cancel.x + 56f, 0f)
+    assertEquals(hint.y + 76f, cancel.y + 56f, 0f)
+
+    val topEdge = seekFeedbackPosition(GesturePoint(40f, 25f), bounds, 156f, 76f)
+    assertEquals(GesturePoint(bounds.left, 61f), topEdge)
+    val belowSubtitles = seekFeedbackPosition(GesturePoint(620f, 352f), bounds, 156f, 76f)
+    assertEquals(GesturePoint((bounds.left + bounds.right - 156f) / 2, bounds.top), belowSubtitles)
+  }
+
   @Test fun ambiguousDiagonalAndCentralVerticalSuppressBothHoldAndTap() {
     val machine = machine()
     machine.down(GesturePoint(424f, 200f), 0)

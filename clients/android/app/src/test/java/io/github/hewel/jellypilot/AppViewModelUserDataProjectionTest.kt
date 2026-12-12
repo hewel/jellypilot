@@ -65,6 +65,7 @@ class AppViewModelUserDataProjectionTest {
     var libraryLatestGate: Gate? = null
     var itemDetailGates = ConcurrentHashMap<String, Gate>()
     var updateUserDataGates = ConcurrentHashMap<String, Gate>()
+    var failFavoriteFor: String? = null
     var favoritesPageGate = AtomicReference<Gate?>(null)
     var favoritesCatalog = listOf("movie-1", "series-1")
     var staleLatestPayload = false
@@ -216,6 +217,7 @@ class AppViewModelUserDataProjectionTest {
 
     override suspend fun updateUserData(token: OperationToken, itemId: String, action: VideoUserDataAction): VideoUserDataUpdate {
       updateUserDataGates.remove(itemId)?.await()
+      if (action == VideoUserDataAction.FAVORITE && itemId == failFavoriteFor) error("Favorite write failed")
       when (action) {
         VideoUserDataAction.FAVORITE -> favorites.add(itemId)
         VideoUserDataAction.UNFAVORITE -> favorites.remove(itemId)
@@ -303,6 +305,10 @@ class AppViewModelUserDataProjectionTest {
     assertTrue("featured movie lost confirmed watchlist", featuredMovie.inWatchlist)
     val featuredSeries = home.featured.first { it.id == "series-1" }
     assertTrue("featured parent series lost confirmed favorite", featuredSeries.favorite)
+    val featuredEpisode = requireNotNull(featuredSeries.playbackEpisode)
+    assertEquals("Episode 1", featuredEpisode.title)
+    assertEquals(120.0, featuredEpisode.resumeSeconds, 0.0)
+    assertEquals(featuredSeries.playTargetId, featuredEpisode.id)
     val pendingMovie = home.items.first { it.id == "movie-2" }
     assertTrue("in-flight write pending state must survive Home publish", pendingMovie.updating)
 
@@ -356,6 +362,59 @@ class AppViewModelUserDataProjectionTest {
     assertTrue("back stack restored stale favorite", restored.favorite)
     assertTrue("back stack restored stale played", restored.played)
     assertFalse("back stack restored stale updating", restored.updating)
+  }
+
+  @Test fun nextUpCannotStartOrSendAnUnrelatedEpisodeEvenWhenItIsTheOnlyCandidate() {
+    val sdk = FakeSdk()
+    val presentation = CatalogPresentation(sdk.scope, emptySet())
+    val next = sdk.libraryItem("episode-1", type = "Episode", seriesId = "series-1")
+    val show = VideoShowDetail(
+      "series-1", "Series 1", null, null, emptyList(), false, null, false, true,
+      null, null, null, next, emptyList(), VideoDetailMetadata(null, null, emptyList(), emptyList()),
+    )
+    val owned = presentation.show(show)
+    assertEquals(next.id, AppUiState(detail = owned).remotePlayItem(owned)?.itemId)
+    for (wrong in listOf(next.copy(seriesId = "series-2"), next.copy(seriesId = null), next.copy(itemType = "Movie"))) {
+      val detail = presentation.show(show.copy(nextEpisode = wrong))
+      assertFalse(detail.playable)
+      assertEquals(null, detail.playTargetId)
+      assertEquals(null, AppUiState(detail = detail).remotePlayItem(detail))
+    }
+  }
+
+  @Test fun undoFollowsTheConfirmedCollectionAcrossTabsAndOnlyOffersUnrestoredItems() = withModel { model, sdk ->
+    sdk.favorites.addAll(sdk.favoritesCatalog)
+    model.navigate(Destination.Lists)
+    model.selectList(PersonalListKind.Favorites)
+    val loaded = settled(model, "favorites") { it.listItems.size == 2 }
+    val first = loaded.listItems.first()
+    val last = loaded.listItems.last()
+    val gate = Gate()
+    sdk.updateUserDataGates[first.id] = gate
+    model.removeListItems(listOf(first.id, last.id))
+    drainUntil("removal in progress") { gate.entered.isCompleted }
+    model.selectList(PersonalListKind.Watchlist)
+    gate.release.complete(Unit)
+    val removed = settled(model, "confirmed removal") { !it.listBusy && it.listUndo != null }
+    assertEquals(PersonalListKind.Favorites, removed.listUndo?.kind)
+    assertEquals(2, removed.listUndo?.count)
+    assertEquals(null, removed.listUndo?.itemTitle)
+
+    sdk.failFavoriteFor = last.id
+    model.undoListRemoval()
+    val partial = settled(model, "partial Undo") { it.listUndo?.error != null && !it.listUndo.busy }
+    assertEquals(setOf(first.id), sdk.favorites)
+    assertEquals(1, partial.listUndo?.count)
+    assertEquals(last.title, partial.listUndo?.itemTitle)
+    assertTrue(partial.listItems.isEmpty())
+
+    sdk.failFavoriteFor = null
+    model.undoListRemoval()
+    settled(model, "retry succeeded") { it.listUndo == null }
+    model.selectList(PersonalListKind.Favorites)
+    val restored = settled(model, "restored favorites") { it.listItems.size == 2 }
+    assertEquals(listOf(first.id, last.id), restored.listItems.map { it.id })
+    assertEquals(2, restored.favoriteCount)
   }
 
   @Test fun confirmedPlayedDuringPersonalListPaginationSurvivesPageMerge() = withModel { model, sdk ->

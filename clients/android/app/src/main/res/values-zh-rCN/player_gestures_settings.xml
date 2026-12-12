@@ -4,16 +4,17 @@
     <string name="player_gestures_visible_controls">点按按钮始终可用</string>
     <string name="player_gestures_view_help">查看手势说明</string>
     <string name="player_gestures_tap_title">单击画面</string>
-    <string name="player_gestures_tap_detail">显示或隐藏控件，不改变播放状态</string>
+    <string name="player_gestures_tap_detail">显示或隐藏控件</string>
     <string name="player_gestures_double_tap_title">双击左侧 / 右侧</string>
     <string name="player_gestures_double_tap_detail">快退 / 快进 10 秒</string>
     <string name="player_gestures_seek_title">左右滑动</string>
-    <string name="player_gestures_seek_detail">松手跳转；下滑后松手取消</string>
+    <string name="player_gestures_seek_detail">松手跳转，下滑取消</string>
+    <string name="player_gestures_seek_first_hint">松手跳转，下滑取消</string>
     <string name="player_gestures_brightness_title">左侧上下滑动</string>
-    <string name="player_gestures_brightness_detail">调节画面亮度，不改变系统亮度</string>
+    <string name="player_gestures_brightness_detail">调节画面亮度</string>
     <string name="player_gestures_volume_title">右侧上下滑动</string>
     <string name="player_gestures_volume_detail">调节音量</string>
     <string name="player_gestures_hold_title">播放时长按中央</string>
-    <string name="player_gestures_hold_detail">临时 2 倍速，松手恢复原速度</string>
-    <string name="player_gestures_help_footnote">避开按钮和屏幕边缘 · 暂停时调整进度仍保持暂停</string>
+    <string name="player_gestures_hold_detail">临时 2 倍速，松手恢复</string>
+    <string name="player_gestures_help_footnote">从画面内开始，避开边缘和按钮。暂停时跳转仍保持暂停，画面亮度不影响系统。</string>
 </resources>

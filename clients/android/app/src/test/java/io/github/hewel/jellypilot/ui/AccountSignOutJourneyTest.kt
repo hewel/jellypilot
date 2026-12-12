@@ -27,7 +27,7 @@ class AccountSignOutJourneyTest {
     val child = ProfileUi("child", "Kids", "Living room", "Jellyfin", false, "https://media.example.invalid")
     val connectionsOnly = mutableStateOf(false)
     val requests = mutableListOf<Pair<String, Boolean>>()
-    val actions = AccountActions({}, {}, {}, { key, delete -> requests += key to delete }, {}, {}, {}, {}, {})
+    val actions = AccountActions({}, {}, {}, { key, delete -> requests += key to delete }, {}, {}, {}, {}, {}, {}, {})
     compose.setContent {
       MaterialTheme {
         AccountOverview(
@@ -39,7 +39,8 @@ class AccountSignOutJourneyTest {
     }
 
     val activeSignOut = text(R.string.account_signout, active.name)
-    compose.onNodeWithText(activeSignOut).performScrollTo().performClick()
+    compose.onNode(hasScrollAction()).performScrollToNode(hasText(activeSignOut))
+    compose.onNodeWithText(activeSignOut).performClick()
     compose.runOnIdle { assertEquals(emptyList<Pair<String, Boolean>>(), requests) }
     compose.onNodeWithText(text(R.string.cancel)).performClick()
     compose.onNodeWithText(activeSignOut).performClick()
@@ -47,10 +48,42 @@ class AccountSignOutJourneyTest {
     compose.runOnIdle { assertEquals(listOf(active.key to false), requests) }
 
     compose.runOnIdle { connectionsOnly.value = true }
-    compose.onNodeWithText(text(R.string.account_signout, child.name)).performScrollTo().performClick()
+    val childSignOut = text(R.string.account_signout, child.name)
+    compose.onNode(hasScrollAction()).performScrollToNode(hasText(childSignOut))
+    compose.onNodeWithText(childSignOut).performClick()
     compose.onNodeWithText(text(R.string.forget_watchlist)).performClick()
     compose.onNodeWithText(text(R.string.sign_out)).performClick()
     compose.runOnIdle { assertEquals(listOf(active.key to false, child.key to true), requests) }
+  }
+
+  @Test fun disconnectLeavesTheSavedProfileAvailableForReconnectWithoutConfirmingSignOut() {
+    val active = ProfileUi("viewer", "Ada", "Living room", "Jellyfin", true, "https://media.example.invalid")
+    val state = mutableStateOf(AppUiState(activeName = active.name, activeProfileKey = active.key,
+      profiles = listOf(active), selectedProfileKey = active.key, connectionHealth = ConnectionHealth.Connected))
+    val activations = mutableListOf<String>()
+    val actions = AccountActions(
+      openPage = {},
+      activate = { activations += it },
+      disconnect = {
+        state.value = state.value.copy(activeName = null, activeProfileKey = null,
+          profiles = listOf(active.copy(active = false)), connectionHealth = ConnectionHealth.Unchecked)
+      },
+      signOut = { _, _ -> error("Disconnect must not sign out") },
+      add = {}, changePreferences = {}, retryCleanup = {}, retryWatchlistCleanup = {},
+      retryConnectionCheck = { error("A disconnected profile must be restored, not probed") },
+      remoteControl = {}, personalLists = {},
+    )
+    compose.setContent { MaterialTheme { AccountOverview(state.value, actions) } }
+
+    val disconnect = text(R.string.disconnect)
+    compose.onNode(hasScrollAction()).performScrollToNode(hasText(disconnect))
+    compose.onNodeWithText(disconnect).performClick()
+    compose.onNodeWithText(text(R.string.sign_out)).assertDoesNotExist()
+
+    val retry = text(R.string.retry_connection)
+    compose.onNode(hasScrollAction()).performScrollToNode(hasText(retry))
+    compose.onNodeWithText(retry).performClick()
+    compose.runOnIdle { assertEquals(listOf(active.key), activations) }
   }
 
   @Test fun detailTrackSheetDistinguishesProviderIndexExplicitOffAndRetryRecovery() {

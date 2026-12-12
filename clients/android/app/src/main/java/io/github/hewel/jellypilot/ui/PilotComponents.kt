@@ -2,6 +2,7 @@ package io.github.hewel.jellypilot.ui
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -17,6 +18,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,32 +49,44 @@ internal fun Artwork(artwork: ArtworkUi?, title: String?, modifier: Modifier, ro
 internal fun Poster(item: MediaUi, modifier: Modifier = Modifier, selected: Boolean? = null, enabled: Boolean = true, titleLines: Int = 1, open: () -> Unit) {
   val enlarged = LocalDensity.current.fontScale > 1.3f
   Column(
-    modifier.clip(MaterialTheme.shapes.medium).clickable(enabled = enabled, onClick = open).semantics(mergeDescendants = true) {
-      if (selected != null) { this.selected = selected; role = Role.Checkbox }
+    modifier.clickable(enabled = enabled, onClick = open).semantics(mergeDescendants = true) {
+      if (selected != null) {
+        role = Role.Checkbox
+        toggleableState = ToggleableState(selected)
+      }
     }, verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    Box {
-      Artwork(item.artwork, null, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
-      if (item.progress > 0f) LinearProgressIndicator(
-        progress = { item.progress }, modifier = Modifier.fillMaxWidth().height(3.dp).align(Alignment.BottomCenter),
-        color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        drawStopIndicator = {},
+    Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(MaterialTheme.shapes.medium)) {
+      Artwork(item.artwork, null, Modifier.matchParentSize(), rounded = false)
+      if (!item.played && item.progress > 0f) LinearProgressIndicator(
+        progress = { item.progress }, modifier = Modifier.fillMaxWidth().height(4.dp).align(Alignment.BottomCenter),
+        color = LocalPilotColors.current.action, trackColor = PilotPlayerTokens.rail, gapSize = 0.dp, drawStopIndicator = {},
       )
-      if (selected != null) Box(Modifier.size(48.dp).align(Alignment.TopEnd), contentAlignment = Alignment.Center) {
-        Surface(shape = CircleShape, color = if (selected) LocalPilotColors.current.action else MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)) {
-          PilotIcon(if (selected) R.drawable.ic_circle_check else R.drawable.ic_circle, modifier = Modifier.padding(4.dp), tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurface)
+      if (selected != null) {
+        Box(
+          Modifier.align(Alignment.TopEnd).padding(11.dp).size(22.dp)
+            .background(if (selected) LocalPilotColors.current.action else PilotPlayerTokens.chip, CircleShape)
+            .border(1.dp, if (selected) Color.White else PilotPlayerTokens.secondary, CircleShape),
+          contentAlignment = Alignment.Center,
+        ) {
+          if (selected) PilotIcon(R.drawable.ic_check, modifier = Modifier.size(14.dp), tint = Color.White)
         }
-      } else if (item.played) PilotIcon(R.drawable.ic_circle_check, stringResource(R.string.watched), Modifier.align(Alignment.TopEnd).padding(6.dp), tint = MaterialTheme.colorScheme.tertiary)
+      } else if (item.played) {
+        PilotIcon(R.drawable.ic_circle_check, stringResource(R.string.watched),
+          Modifier.align(Alignment.TopEnd).padding(8.dp).background(PilotPlayerTokens.chip, CircleShape), tint = Color.White)
+      }
     }
-    Text(item.title, minLines = titleLines, maxLines = if (enlarged) Int.MAX_VALUE else titleLines, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
-    Text(mediaCaption(item), maxLines = 1, overflow = TextOverflow.Ellipsis, color = LocalPilotColors.current.metadata, style = MaterialTheme.typography.bodySmall)
+    Text(item.title, minLines = titleLines, maxLines = if (enlarged) Int.MAX_VALUE else titleLines,
+      overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+    Text(posterCaption(item), maxLines = if (enlarged) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
+      color = LocalPilotColors.current.metadata, style = MaterialTheme.typography.bodySmall)
   }
 }
 
 @Composable
 internal fun PosterPlaceholder(modifier: Modifier = Modifier, titleLines: Int = 1) {
-  val titleHeight = with(LocalDensity.current) { MaterialTheme.typography.labelLarge.lineHeight.toDp() }
-  val metadataHeight = with(LocalDensity.current) { MaterialTheme.typography.labelSmall.lineHeight.toDp() }
+  val titleHeight = with(LocalDensity.current) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() }
+  val metadataHeight = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
   Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
     Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainerHigh))
     Spacer(Modifier.height(titleHeight * titleLines))
@@ -81,24 +95,51 @@ internal fun PosterPlaceholder(modifier: Modifier = Modifier, titleLines: Int = 
 }
 
 @Composable
-internal fun mediaCaption(item: MediaUi): String {
-  val remaining = item.durationSeconds?.takeIf { it > item.resumeSeconds && item.resumeSeconds > 0 }
-    ?.let { stringResource(R.string.remaining_minutes, ceil((it - item.resumeSeconds) / 60.0).toInt()) }
-  return listOfNotNull(item.episodeCode, remaining ?: item.metadata.takeIf { it.isNotBlank() }).joinToString(" · ")
+internal fun remainingTime(item: MediaUi): String? {
+  val duration = item.durationSeconds ?: return null
+  if (item.played || !duration.isFinite() || !item.resumeSeconds.isFinite() || item.resumeSeconds <= 0 || item.resumeSeconds >= duration) return null
+  return stringResource(R.string.remaining_minutes, ceil((duration - item.resumeSeconds) / 60.0).toInt())
 }
 
 @Composable
-internal fun playbackLabel(item: MediaUi): String {
-  val code = item.episodeCode
+private fun posterCaption(item: MediaUi): String {
+  val remaining = remainingTime(item)
+  if (remaining != null) return item.episodeCode?.let { "$it\n$remaining" } ?: remaining
+  if (item.episodeCode != null) return item.episodeCode
+  val type = when (item.itemType) {
+    "Movie" -> stringResource(R.string.media_movie)
+    "Series" -> stringResource(R.string.media_series)
+    "Episode" -> stringResource(R.string.media_episode)
+    else -> return item.metadata
+  }
+  return if (item.metadata.isBlank()) type else stringResource(R.string.year_type, item.metadata, type)
+}
+
+@Composable
+internal fun mediaCaption(item: MediaUi): String {
+  val remaining = remainingTime(item) ?: return item.episodeCode ?: item.metadata
+  return item.episodeCode?.let { "$it · $remaining" } ?: remaining
+}
+
+@Composable
+internal fun playbackLabel(item: MediaUi, compact: Boolean = false): String {
+  val code = item.episodeCode.takeUnless { compact }
   return when {
     item.played -> if (code == null) stringResource(R.string.replay) else stringResource(R.string.replay_episode, code)
-    item.resumeSeconds > 0 -> if (code == null) stringResource(R.string.resume) else stringResource(R.string.resume_episode, code)
+    item.resumeSeconds > 0 -> when {
+      compact -> stringResource(R.string.resume_compact)
+      code == null -> stringResource(R.string.resume)
+      else -> stringResource(R.string.resume_episode, code)
+    }
     else -> if (code == null) stringResource(R.string.play) else stringResource(R.string.episode_play, code)
   }
 }
 
 @Composable
-internal fun PlayAction(item: MediaUi, modifier: Modifier = Modifier, progressEdge: Boolean = false, play: () -> Unit) {
+internal fun PlayAction(
+  item: MediaUi, modifier: Modifier = Modifier, progressEdge: Boolean = false,
+  compactLabel: Boolean = false, play: () -> Unit,
+) {
   val enabled = item.playable && !item.updating
   Surface(
     onClick = play, enabled = enabled,
@@ -111,9 +152,9 @@ internal fun PlayAction(item: MediaUi, modifier: Modifier = Modifier, progressEd
           if (progressEdge) Box(Modifier.align(Alignment.CenterEnd).width(2.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.6f)))
         }
       }
-      Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PilotIcon(R.drawable.ic_player_play)
-        Text(playbackLabel(item), style = MaterialTheme.typography.labelLarge)
+      Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PilotIcon(R.drawable.ic_player_play, modifier = Modifier.size(16.dp))
+        Text(playbackLabel(item, compactLabel), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
       }
     }
   }
@@ -133,8 +174,10 @@ internal fun EmptyState(title: String, hint: String? = null, action: String? = n
 @Composable
 internal fun SectionHeading(title: String, action: String? = null, onAction: () -> Unit = {}) {
   Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.sectionHeading)
-    if (action != null) TextButton(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp)) { Text(action) }
+    Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.sectionHeading)
+    if (action != null) TextButton(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp),
+      contentPadding = PaddingValues(start = 8.dp), colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.secondary),
+    ) { Text(action, style = MaterialTheme.typography.labelSmall) }
   }
 }
 

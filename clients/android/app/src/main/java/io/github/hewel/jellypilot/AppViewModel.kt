@@ -846,22 +846,13 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
         // Project only after the last suspend point so writes confirmed mid-refresh survive publication.
         val presenter = CatalogPresentation(scope, watchlistIds)
         val rows = buildList {
-          if (home.continueWatching.isNotEmpty()) add(HomeRowUi("continue", app.localizedString(R.string.continue_watching), home.continueWatching.map { presented(presenter.library(it), base) }, true))
-          if (home.nextUp.isNotEmpty()) add(HomeRowUi("next", app.localizedString(R.string.next_up), home.nextUp.map { presented(presenter.library(it), base) }, true))
+          if (home.continueWatching.isNotEmpty()) add(HomeRowUi("continue", app.localizedString(R.string.continue_watching), home.continueWatching.map { presented(presenter.landscape(it), base) }, true))
+          if (home.nextUp.isNotEmpty()) add(HomeRowUi("next", app.localizedString(R.string.next_up), home.nextUp.map { presented(presenter.landscape(it), base) }, true))
           for ((library, items) in latest) {
             add(HomeRowUi(library.id, library.name, items.map { presented(presenter.library(it), base) }, libraryId = library.id))
           }
         }
-        val featured = candidates.map { item ->
-          val child = presenter.library(item)
-          val card = parents[item.seriesId]?.let { parent ->
-            presenter.library(parent).copy(
-              playTargetId = item.id, resumeSeconds = child.resumeSeconds,
-              durationSeconds = child.durationSeconds, episodeCode = child.episodeCode,
-            )
-          } ?: child
-          presented(card, base)
-        }
+        val featured = candidates.map { item -> presented(presenter.featured(item, parents[item.seriesId]), base) }
         mutableState.update { it.copy(items = rows.flatMap { row -> row.items }.distinctBy { item -> item.id }, homeRows = rows, featured = featured) }
       }
     }
@@ -932,7 +923,7 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
     // The previous query's session is obsolete immediately; only opening the
     // replacement is debounced so a stale query can never publish again.
     closeBrowserSession()
-    mutableState.update { it.copy(searchQuery = value, busy = false) }
+    mutableState.update { it.copy(searchQuery = value, browser = BrowserUi(), busy = false, error = null) }
     searchDebounce = viewModelScope.launch {
       delay(250)
       // Clear the handle first: openBrowserSession closes the current session,
@@ -950,6 +941,7 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
         val type = (state.value.browser.slots.asSequence().filterNotNull() + state.value.items + state.value.detailItems + state.value.listItems + state.value.historyItems + state.value.featured)
           .firstOrNull { it.id == id }?.itemType
           ?: state.value.detail?.takeIf { it.id == id }?.itemType
+          ?: state.value.detail?.related?.firstOrNull { it.id == id }?.itemType
         refreshWatchlist(token)
         var show: VideoShowDetail? = null
         var item: VideoItemDetail? = null
@@ -958,7 +950,9 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
         var more = false
         if (type == "Series") {
           val loaded = sdk.showDetail(token, id)
-          selectedSeason = loaded.seasons.firstOrNull { it.seasonNumber == loaded.nextEpisode?.seasonNumber }?.id ?: loaded.seasons.firstOrNull()?.id
+          val nextSeason = loaded.ownedNextEpisode?.seasonNumber
+          selectedSeason = nextSeason?.let { number -> loaded.seasons.firstOrNull { it.seasonNumber == number }?.id }
+            ?: loaded.seasons.firstOrNull()?.id
           val page = sdk.seasonEpisodesPage(token, VideoSeasonEpisodesPageRequest(id, selectedSeason, null, 0, 50))
           rawEpisodes = page.episodes
           more = page.hasMore
@@ -969,7 +963,7 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
         currentCoroutineContext().ensureActive()
         val presenter = CatalogPresentation(scope, watchlistIds)
         val detail = show?.let(presenter::show) ?: presenter.item(requireNotNull(item))
-        val episodes = rawEpisodes.map { presented(presenter.library(it), base) }
+        val episodes = rawEpisodes.map { presented(presenter.landscape(it), base) }
         // Snapshot the departing detail after awaiting the replacement so mid-load writes stay on the back stack.
         val current = state.value
         current.detail?.takeIf { it.id != id }?.let {
@@ -995,6 +989,23 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
   fun openHomeLibrary(id: String) {
     navigate(Destination.Library)
     selectLibrary(id)
+  }
+
+  /** Optional Hero metadata must never take over the navigation, season, or track request slot. */
+  suspend fun loadHeroQuality(id: String): List<String> {
+    val token = try { sdk.newOperationToken() } catch (_: SdkException) { return emptyList() }
+    return try {
+      val item = sdk.itemDetail(token, id)
+      currentCoroutineContext().ensureActive()
+      val scope = token.scopeRef()
+      if (item.id == id && sdk.isScopeActive(scope)) CatalogPresentation(scope, emptySet()).videoQuality(item.mediaInfo)
+      else emptyList()
+    } catch (_: SdkException) {
+      emptyList()
+    } finally {
+      token.cancel()
+      token.destroy()
+    }
   }
 
   /** The preview owns its coroutine; cancellation never replaces the library's paging query. */
@@ -1251,7 +1262,8 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
     query { token, scope, base ->
       val page = sdk.seasonEpisodesPage(token, VideoSeasonEpisodesPageRequest(seriesId, season, null, start, 50))
       currentCoroutineContext().ensureActive()
-      val items = page.episodes.map { presented(media(it, scope), base) }
+      val presenter = CatalogPresentation(scope, watchlistIds)
+      val items = page.episodes.map { presented(presenter.landscape(it), base) }
       mutableState.update {
         if (it.detail?.id != seriesId || it.selectedSeasonId != season) it
         else it.copy(detailItems = (it.detailItems + items).distinctBy { item -> item.id }, episodesHaveMore = page.hasMore)
@@ -1348,8 +1360,11 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
     if (page == AccountPage.Overview) accountPageHistory.clear()
     else accountPageHistory.addLast(state.value.accountPage)
     mutableState.update { it.copy(accountPage = page) }
-    if (page == AccountPage.History) loadHistory(reset = true)
+    if (page == AccountPage.History) refreshHistory()
   }
+
+  fun refreshHistory() = loadHistory(reset = true)
+
   fun loadMoreHistory() {
     if (state.value.historyHasMore && !state.value.busy) loadHistory(reset = false)
   }
@@ -1381,7 +1396,8 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
         if (!sdk.isScopeActive(scope)) return@launch
         historyUndo = HistoryUndo(scope, item, order, receipt)
         receipt = null
-        mutableState.update { it.copy(historyItems = it.historyItems.filterNot { item -> item.id == id }, historyUndo = ListUndoUi(++undoSequence, 1)) }
+        val notice = ListUndoUi(++undoSequence, 1, itemTitle = item.title, episodeCode = item.episodeCode)
+        mutableState.update { it.copy(historyItems = it.historyItems.filterNot { row -> row.id == id }, historyUndo = notice) }
       } catch (cancelled: CancellationException) { throw cancelled }
       catch (error: Exception) { showError(error) }
       finally {
@@ -1453,6 +1469,12 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
     job.start()
   }
 
+  // Describe the confirmed receipt, not the tab visible when the write finishes.
+  private fun CollectionUndo.notice(id: Long, error: String? = null): ListUndoUi {
+    val item = items.singleOrNull()
+    return ListUndoUi(id, items.size, kind = kind, itemTitle = item?.title, episodeCode = item?.episodeCode, error = error)
+  }
+
   fun removeListItems(ids: List<String>) {
     if (state.value.listBusy || state.value.listUndo?.busy == true || ids.isEmpty() || sdk.contentMutationsBlocked()) return
     val selected = state.value.listItems.filter { it.id in ids }
@@ -1496,11 +1518,13 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
         if (sdk.isScopeActive(scope)) {
           val removedIds = removed.map { it.id }.toSet()
           if (removed.isNotEmpty()) {
-            collectionUndo = CollectionUndo(scope, kind, removed, order, receipt)
+            val undo = CollectionUndo(scope, kind, removed, order, receipt)
+            collectionUndo = undo
+            val notice = undo.notice(++undoSequence)
             mutableState.update { it.copy(
               listItems = if (it.selectedList == kind) it.listItems.filterNot { item -> item.id in removedIds } else it.listItems,
               favoriteCount = if (kind == PersonalListKind.Favorites) it.favoriteCount?.let { count -> (count - removed.size).coerceAtLeast(0) } else it.favoriteCount,
-              listUndo = ListUndoUi(++undoSequence, removed.size),
+              listUndo = notice,
             ) }
             if (kind == PersonalListKind.Watchlist) projectAll { if (it.id in removedIds) it.copy(inWatchlist = false) else it }
             invalidatePersonalList(kind)
@@ -1560,11 +1584,15 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
           pending.forEach { setWritePending(it, false) }
           val restoredIds = restored.map { it.id }.toSet()
           projectAll { item -> if (item.id !in restoredIds) item else if (undo.kind == PersonalListKind.Watchlist) item.copy(inWatchlist = true) else item.copy(favorite = true) }
+          val remaining = undo.items.filterNot { it.id in restoredIds }
+          val retry = if (remaining.isEmpty()) null else undo.copy(items = remaining)
+          collectionUndo = retry
+          if (retry == null) undo.watchlist?.destroy()
           mutableState.update { current ->
             val combined = if (current.selectedList == undo.kind) (current.listItems + restored).distinctBy { it.id }.sortedBy { item -> undo.order.indexOf(item.id).takeIf { it >= 0 } ?: Int.MAX_VALUE } else current.listItems
             current.copy(listItems = combined,
               favoriteCount = if (undo.kind == PersonalListKind.Favorites) current.favoriteCount?.plus(restored.size) else current.favoriteCount,
-              listUndo = current.listUndo?.copy(busy = false))
+              listUndo = current.listUndo?.let { retry?.notice(it.id, it.error) })
           }
           if (restored.isNotEmpty()) {
             ++personalListRevision
@@ -1573,8 +1601,6 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
                 .sortedBy { item -> undo.order.indexOf(item.id).takeIf { it >= 0 } ?: Int.MAX_VALUE })
             }
           }
-          val remaining = undo.items.filterNot { it.id in restoredIds }
-          if (remaining.isEmpty()) dismissListUndo() else collectionUndo = undo.copy(items = remaining)
           refreshSelectedListIfNeeded()
         }
       }
@@ -1600,7 +1626,10 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
   }
 
   private fun projectAll(transform: (MediaUi) -> MediaUi) {
-    fun projected(item: MediaUi): MediaUi = transform(item).let { it.copy(related = it.related.map(transform)) }
+    fun projected(item: MediaUi): MediaUi = transform(item).let {
+      if (it.playbackEpisode == null && it.related.isEmpty()) it
+      else it.copy(related = it.related.map(transform), playbackEpisode = it.playbackEpisode?.let(transform))
+    }
     mutableState.update { state -> state.copy(
       items = state.items.map(::projected), featured = state.featured.map(::projected),
       homeRows = state.homeRows.map { it.copy(items = it.items.map(::projected)) },
@@ -1685,7 +1714,8 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
   /** Applies confirmed write results newer than `base` and the live pending flag to a freshly read item. */
   private fun presented(item: MediaUi, base: Long): MediaUi {
     val confirmed = confirmedUserData[item.id]?.takeIf { it.revision > base }
-    val overlaid = (confirmed?.let { item.copy(played = it.played, favorite = it.favorite) } ?: item).copy(inWatchlist = item.id in watchlistIds)
+    val overlaid = (confirmed?.let { item.copy(played = it.played, favorite = it.favorite) } ?: item)
+      .copy(inWatchlist = item.id in watchlistIds, playbackEpisode = item.playbackEpisode?.let { presented(it, base) })
     val updating = userDataWrites.containsKey(item.id) || item.id in batchWriteIds
     return if (overlaid.updating == updating) overlaid else overlaid.copy(updating = updating)
   }

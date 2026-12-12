@@ -1,18 +1,14 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-
 package io.github.hewel.jellypilot.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,53 +19,15 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.hewel.jellypilot.AppViewModel
 import io.github.hewel.jellypilot.R
-import kotlinx.coroutines.delay
-
-@Composable
-internal fun LibraryScreen(state: AppUiState, model: AppViewModel, grid: LazyGridState) {
-  Column(Modifier.fillMaxSize()) {
-    LibraryControls(state, model::selectLibrary, model::setLibrarySort, model::setLibraryFilters) { model.navigate(Destination.Search) }
-    BrowserGrid(state.browser, model, grid)
-  }
-}
-
-@Composable
-internal fun SearchScreen(state: AppUiState, model: AppViewModel, grid: LazyGridState) {
-  val backPreview = LocalBackPreview.current
-  val searchFocus = remember { FocusRequester() }
-  var focusedOnce by rememberSaveable { mutableStateOf(false) }
-  LaunchedEffect(backPreview) { if (!backPreview && !focusedOnce) { searchFocus.requestFocus(); focusedOnce = true } }
-  Column(Modifier.fillMaxSize().imePadding()) {
-    Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-      IconButton(onClick = model::back) { PilotIcon(R.drawable.ic_chevron_left, stringResource(R.string.back)) }
-      OutlinedTextField(
-        state.searchQuery, model::search, Modifier.weight(1f).focusRequester(searchFocus), singleLine = true,
-        textStyle = MaterialTheme.typography.bodyLarge,
-        placeholder = { Text(stringResource(R.string.query_hint)) },
-        leadingIcon = { PilotIcon(R.drawable.ic_search) },
-        trailingIcon = { if (state.searchQuery.isNotEmpty()) IconButton(onClick = { model.search("") }) { PilotIcon(R.drawable.ic_x, stringResource(R.string.clear_query)) } },
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { model.search(state.searchQuery) }),
-      )
-    }
-    if (state.searchQuery.isNotBlank()) Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-      Text(stringResource(R.string.browse_search_results, state.searchQuery), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-      val count = state.browser.totalCount.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt()
-      Text(pluralStringResource(R.plurals.items_count, count, count), color = LocalPilotColors.current.metadata, style = MaterialTheme.typography.bodySmall)
-    }
-    when {
-      state.searchQuery.isBlank() -> EmptyState(stringResource(R.string.search_empty), stringResource(R.string.search_empty_hint), icon = R.drawable.ic_search)
-      state.browser.status == BrowseUiStatus.Empty -> EmptyState(stringResource(R.string.search_no_results, state.searchQuery), stringResource(R.string.search_no_results_hint), stringResource(R.string.clear_query), icon = R.drawable.ic_search, onAction = { model.search("") })
-      else -> BrowserGrid(state.browser, model, grid)
-    }
-  }
-}
 
 internal data class PersonalListActions(
   val selectList: (PersonalListKind) -> Unit,
@@ -89,129 +47,270 @@ internal fun ListsScreen(state: AppUiState, model: AppViewModel) = PersonalLists
   model::refreshPersonalList,
 ))
 
+private data class RestoreNotice(
+  val id: Long,
+  val kind: PersonalListKind,
+  val count: Int,
+  val title: String?,
+  val episodeCode: String?,
+  val confirmed: Boolean = false,
+)
+
 @Composable
 internal fun PersonalLists(state: AppUiState, actions: PersonalListActions) {
   val backPreview = LocalBackPreview.current
-  var managing by remember(state.selectedList) { mutableStateOf(false) }
-  var selected by remember(state.selectedList) { mutableStateOf(emptyList<String>()) }
+  val kind = state.selectedList
+  val watchLater = kind == PersonalListKind.Watchlist
+  val undo = state.listUndo
+  val busy = state.listBusy || undo?.busy == true
+  val loading = state.busy || busy
+  val collectionCount = if (watchLater) state.listCount else state.favoriteCount
+  val justCleared = undo?.kind == kind && collectionCount == 0 && !state.listHasMore
+  val touchExploration = rememberTouchExploration()
+  var managing by remember(kind) { mutableStateOf(false) }
+  var selected by remember(kind) { mutableStateOf(emptySet<String>()) }
   val watchlistGrid = rememberLazyGridState()
   val favoritesGrid = rememberLazyGridState()
-  val grid = if (state.selectedList == PersonalListKind.Watchlist) watchlistGrid else favoritesGrid
-  val focusers = remember { mutableMapOf<String, FocusRequester>() }
-  var nextFocus by remember { mutableStateOf<String?>(null) }
-  var removedAnchor by remember { mutableStateOf<String?>(null) }
-  var restorePending by remember { mutableStateOf(false) }
-  var focusActive by remember { mutableStateOf(false) }
-  val accessibilityFocus = rememberTouchExploration()
+  val grid = if (watchLater) watchlistGrid else favoritesGrid
+  val visibleFocus = remember { mutableMapOf<String, FocusRequester>() }
   val emptyFocus = remember { FocusRequester() }
-  BackHandler(managing && !backPreview) { managing = false; selected = emptyList() }
-  LaunchedEffect(state.listUndo?.id, backPreview) {
-    if (backPreview) return@LaunchedEffect
-    if (state.listUndo != null) {
-      managing = false
-      selected = emptyList()
-      if (focusActive || accessibilityFocus) {
+  var focusActive by remember { mutableStateOf(false) }
+  var moveFocusAfterRemove by remember { mutableStateOf(false) }
+  var moveFocusAfterRestore by remember { mutableStateOf(false) }
+  var removedAnchor by rememberSaveable { mutableStateOf<String?>(null) }
+  var nextFocus by rememberSaveable { mutableStateOf<String?>(null) }
+  var restoreNotice by remember { mutableStateOf<RestoreNotice?>(null) }
+
+  fun closeManagement() {
+    managing = false
+    selected = emptySet()
+  }
+
+  BackHandler(managing && !backPreview) { closeManagement() }
+  LaunchedEffect(undo?.id, backPreview) {
+    if (backPreview || undo == null || (undo.kind != null && undo.kind != kind)) return@LaunchedEffect
+    closeManagement()
+    if (!moveFocusAfterRemove) return@LaunchedEffect
+    moveFocusAfterRemove = false
+    val target = nextFocus
+    val index = state.listItems.indexOfFirst { it.id == target }
+    if (index >= 0 && target != null && target !in visibleFocus) grid.scrollToItem(index)
+    withFrameNanos { }
+    if (state.listItems.isEmpty() && state.error == null && !state.listHasMore && (!loading || justCleared)) emptyFocus.requestFocus()
+    else target?.let { visibleFocus[it]?.requestFocus() }
+  }
+
+  LaunchedEffect(undo?.id, restoreNotice, backPreview) {
+    val notice = restoreNotice ?: return@LaunchedEffect
+    if (backPreview || notice.confirmed) return@LaunchedEffect
+    if (undo != null) {
+      if (undo.id != notice.id) restoreNotice = null
+      return@LaunchedEffect
+    }
+    if (moveFocusAfterRestore && notice.kind == kind) {
+      val index = state.listItems.indexOfFirst { it.id == removedAnchor }
+      if (index >= 0) {
+        grid.scrollToItem(index)
         withFrameNanos { }
-        if (state.listItems.isEmpty()) runCatching { emptyFocus.requestFocus() }
-        else nextFocus?.let { runCatching { focusers[it]?.requestFocus() } }
+        removedAnchor?.let { visibleFocus[it]?.requestFocus() }
       }
     }
+    moveFocusAfterRestore = false
+    restoreNotice = notice.copy(confirmed = true)
   }
-  LaunchedEffect(state.listUndo?.id, state.listItems, restorePending, backPreview) {
-    if (backPreview) return@LaunchedEffect
-    if (restorePending && state.listUndo == null) {
-      val restoredIndex = state.listItems.indexOfFirst { it.id == removedAnchor }
-      if (restoredIndex >= 0 && (focusActive || accessibilityFocus)) {
-        grid.scrollToItem(restoredIndex)
-        withFrameNanos { }
-        runCatching { removedAnchor?.let { focusers[it]?.requestFocus() } }
-      }
-      restorePending = false
-    }
+
+  val selectedItems = remember(selected, state.listItems) {
+    if (selected.isEmpty()) emptyList() else state.listItems.filter { it.id in selected }
   }
-  Column(Modifier.fillMaxSize().onFocusChanged { focusActive = it.hasFocus }) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text(stringResource(if (managing) { if (state.selectedList == PersonalListKind.Watchlist) R.string.manage_watchlist else R.string.manage_favorites } else R.string.personal_lists), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-      TextButton(onClick = { managing = !managing; selected = emptyList() }, enabled = state.listItems.isNotEmpty() && !state.listBusy && !state.busy) { Text(stringResource(if (managing) R.string.done else R.string.manage)) }
-    }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      PersonalListKind.entries.forEach { kind ->
-        val active = state.selectedList == kind
-        Surface(
-          modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium)
-            .selectable(active, role = Role.Tab) { managing = false; selected = emptyList(); actions.selectList(kind) },
-          shape = MaterialTheme.shapes.medium,
-          color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-          border = if (active) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.secondary) else null,
-        ) {
-          val count = if (kind == PersonalListKind.Watchlist) state.listCount else state.favoriteCount
-          Text(stringResource(kind.title) + (count?.let { "  $it" } ?: ""),
-            Modifier.padding(horizontal = 12.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyLarge,
-            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else LocalPilotColors.current.body,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+  val restored = restoreNotice?.takeIf { it.confirmed }
+  val footer: (@Composable ColumnScope.() -> Unit)? = if (managing || undo != null || restored != null) {
+    {
+      if (undo != null) {
+        val undoKind = undo.kind ?: kind
+        val lastItem = if (undoKind == PersonalListKind.Watchlist) state.listCount == 0 else state.favoriteCount == 0
+        val message = when {
+          undo.count == 1 && lastItem -> stringResource(R.string.browse_removed_last, stringResource(undoKind.title))
+          undo.count == 1 -> stringResource(
+            if (undoKind == PersonalListKind.Watchlist) R.string.browse_removed_watchlist_single else R.string.browse_removed_favorites_single,
+          )
+          else -> pluralStringResource(
+            if (undoKind == PersonalListKind.Watchlist) R.plurals.browse_removed_watchlist else R.plurals.browse_removed_favorites,
+            undo.count, undo.count,
+          )
         }
+        CollectionUndo(
+          undo, message,
+          onUndo = {
+            moveFocusAfterRestore = focusActive || touchExploration
+            restoreNotice = RestoreNotice(undo.id, undoKind, undo.count, undo.itemTitle, undo.episodeCode)
+            actions.undo()
+          },
+          dismiss = { restoreNotice = null; actions.dismissUndo() },
+          subtitle = collectionItemLabel(undo.itemTitle, undo.episodeCode),
+          enabled = !state.listBusy,
+        )
+      } else if (restored != null) {
+        val message = if (restored.count == 1) stringResource(
+          if (restored.kind == PersonalListKind.Watchlist) R.string.browse_restored_watchlist_single else R.string.browse_restored_favorites_single,
+        ) else pluralStringResource(
+          if (restored.kind == PersonalListKind.Watchlist) R.plurals.browse_restored_watchlist else R.plurals.browse_restored_favorites,
+          restored.count, restored.count,
+        )
+        CollectionNotice(
+          restored.id, message, collectionItemLabel(restored.title, restored.episodeCode),
+          dismiss = { restoreNotice = null },
+        )
+      }
+      if (managing) ManagementFooter(
+        selectedItems.size, if (watchLater) R.string.remove_selected else R.string.unfavorite_selected,
+        enabled = selectedItems.isNotEmpty() && !loading && selectedItems.none { it.updating },
+      ) {
+        restoreNotice = null
+        removedAnchor = selectedItems.first().id
+        val first = state.listItems.indexOfFirst { it.id in selected }
+        nextFocus = state.listItems.subList(first, state.listItems.size).firstOrNull { it.id !in selected }?.id
+          ?: state.listItems.subList(0, first).lastOrNull { it.id !in selected }?.id
+        moveFocusAfterRemove = focusActive || touchExploration
+        actions.remove(selectedItems.map { it.id })
       }
     }
-    if (state.listBusy || state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    BoxWithConstraints(Modifier.weight(1f)) {
-      val titleLines = if (maxWidth < 360.dp) 2 else 1
-      if (state.listItems.isEmpty() && state.busy) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-      } else if (state.listItems.isEmpty() && state.error != null) EmptyState(
-        state.error, action = stringResource(R.string.retry), onAction = actions.retry,
-        modifier = Modifier.align(Alignment.Center),
-      ) else if (state.listItems.isEmpty() && !state.listBusy) EmptyState(
-        stringResource(if (state.selectedList == PersonalListKind.Watchlist) R.string.empty_watchlist else R.string.empty_favorites),
-        stringResource(if (state.selectedList == PersonalListKind.Watchlist) R.string.empty_watchlist_hint else R.string.empty_favorites_hint),
-        stringResource(R.string.browse_library), modifier = Modifier.align(Alignment.Center).focusRequester(emptyFocus),
-        icon = if (state.selectedList == PersonalListKind.Watchlist) R.drawable.ic_bookmark else R.drawable.ic_heart,
-        onAction = { actions.browseLibrary() },
-      ) else LazyVerticalGrid(
-        columns = GridCells.Adaptive(if (LocalDensity.current.fontScale > 1.3f) 144.dp else 109.dp), state = grid,
-        contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
-      ) {
-        items(state.listItems, key = { it.id }) { item ->
-          val focus = remember(item.id) { focusers.getOrPut(item.id) { FocusRequester() } }
-          Poster(item, Modifier.focusRequester(focus), if (managing) item.id in selected else null, enabled = !managing || !state.listBusy, titleLines = titleLines) {
-            if (managing) selected = if (item.id in selected) selected - item.id else selected + item.id
-            else actions.openItem(item.id)
+  } else null
+  Column(Modifier.fillMaxSize().onFocusChanged { focusActive = it.hasFocus }.focusGroup()) {
+    Row(
+      Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      val title = when {
+        !managing -> R.string.browse_personal_lists_title
+        watchLater -> R.string.manage_watchlist
+        else -> R.string.manage_favorites
+      }
+      Text(stringResource(title), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+      TextButton(
+        onClick = {
+          if (managing) closeManagement()
+          else {
+            if (restoreNotice?.confirmed == true) restoreNotice = null
+            managing = true
+          }
+        },
+        enabled = managing || (state.listItems.isNotEmpty() && !loading),
+        modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp),
+        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.secondary),
+      ) { Text(stringResource(if (managing) R.string.done else R.string.manage)) }
+    }
+    PersonalListTabs(state) {
+      if (it != kind) {
+        closeManagement()
+        actions.selectList(it)
+      }
+    }
+    if (state.listItems.isNotEmpty()) {
+      if (loading) BrowseLoading(state.preferences.reducedMotion, Modifier.fillMaxWidth(), inline = true)
+      else state.error?.let { BrowseErrorBanner(it, actions.retry) }
+    }
+    BrowseCollectionBody(Modifier.weight(1f), footer) { bottomPadding ->
+      when {
+        state.listItems.isNotEmpty() -> BrowsePosterGrid(grid, bottomPadding, topPadding = 0.dp) { titleLines ->
+          items(state.listItems, key = { "media:${it.id}" }) { item ->
+            val focus = rememberBrowseItemFocus(item.id, visibleFocus)
+            Poster(
+              item, Modifier.focusRequester(focus),
+              selected = if (managing) item.id in selected else null,
+              enabled = !managing || (!busy && !item.updating),
+              titleLines = titleLines,
+            ) {
+              if (managing) selected = if (item.id in selected) selected - item.id else selected + item.id
+              else actions.openItem(item.id)
+            }
+          }
+          if (state.listHasMore) item(key = "personal-list:load-more", span = { GridItemSpan(maxLineSpan) }) {
+            TextButton(onClick = actions.loadMore, enabled = !loading,
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.load_more)) }
           }
         }
+        loading && !justCleared -> BrowseLoading(state.preferences.reducedMotion, Modifier.fillMaxSize().padding(bottom = bottomPadding))
+        state.error != null -> BrowseMessage(state.error, bottomPadding, action = stringResource(R.string.retry), onAction = actions.retry)
+        state.listHasMore -> BrowseMessage(
+          stringResource(R.string.browse_empty_page), bottomPadding,
+          icon = if (watchLater) R.drawable.ic_bookmark else R.drawable.ic_heart,
+          action = stringResource(R.string.load_more), onAction = actions.loadMore,
+        )
+        else -> BrowseMessage(
+          stringResource(if (watchLater) R.string.empty_watchlist else R.string.empty_favorites),
+          bottomPadding,
+          hint = stringResource(if (watchLater) R.string.empty_watchlist_hint else R.string.empty_favorites_hint),
+          icon = if (watchLater) R.drawable.ic_bookmark else R.drawable.ic_heart,
+          action = stringResource(R.string.browse_library), actionFocus = emptyFocus,
+          onAction = actions.browseLibrary,
+        )
       }
     }
-    if (state.listHasMore) TextButton(onClick = actions.loadMore, enabled = !state.listBusy, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.load_more)) }
-    if (managing) Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-      Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.selected_count, selected.size), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Button(onClick = {
-          removedAnchor = selected.firstOrNull()
-          val first = state.listItems.indexOfFirst { it.id in selected }
-          nextFocus = state.listItems.drop(first.coerceAtLeast(0)).firstOrNull { it.id !in selected }?.id
-            ?: state.listItems.take(first.coerceAtLeast(0)).lastOrNull { it.id !in selected }?.id
-          actions.remove(selected)
-        }, enabled = selected.isNotEmpty() && !state.listBusy) { Text(stringResource(if (state.selectedList == PersonalListKind.Watchlist) R.string.remove_selected else R.string.unfavorite_selected)) }
-      }
-    }
-    state.listUndo?.let { undo -> CollectionUndo(undo, pluralStringResource(R.plurals.removed_count, undo.count, undo.count), { restorePending = true; actions.undo() }, { restorePending = false; actions.dismissUndo() }) }
   }
 }
 
 @Composable
-internal fun CollectionUndo(undo: ListUndoUi, message: String, onUndo: () -> Unit, dismiss: () -> Unit) {
-  val backPreview = LocalBackPreview.current
-  var focused by remember { mutableStateOf(false) }
-  val touchExploration = rememberTouchExploration()
-  var remaining by remember(undo.id) { mutableLongStateOf(8_000L) }
-  LaunchedEffect(undo.id, focused, touchExploration, undo.busy, undo.error, backPreview) {
-    if (backPreview) return@LaunchedEffect
-    if (!focused && !touchExploration && !undo.busy && undo.error == null) {
-      while (remaining > 0) { delay(250); remaining -= 250 }
-      dismiss()
+private fun PersonalListTabs(state: AppUiState, select: (PersonalListKind) -> Unit) {
+  Row(
+    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp).height(IntrinsicSize.Min).selectableGroup(),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    PersonalListKind.entries.forEach { kind ->
+      val active = state.selectedList == kind
+      val watchLater = kind == PersonalListKind.Watchlist
+      val shape = MaterialTheme.shapes.medium
+      val colors = MaterialTheme.colorScheme
+      val title = stringResource(kind.title)
+      val count = if (watchLater) state.listCount.takeUnless { it == 0 && state.busy } else state.favoriteCount
+      Surface(
+        modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp).clip(shape)
+          .selectable(active, role = Role.Tab) { select(kind) },
+        shape = shape,
+        color = if (active) colors.primaryContainer else colors.surfaceContainerHigh,
+        contentColor = if (active) colors.onPrimaryContainer else LocalPilotColors.current.body,
+        border = if (active) BorderStroke(1.dp, colors.secondary) else null,
+      ) {
+        Row(
+          Modifier.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        ) {
+          if (active) PilotIcon(if (watchLater) R.drawable.ic_bookmark else R.drawable.ic_heart, modifier = Modifier.size(20.dp))
+          Text(
+            if (count == null) title else stringResource(R.string.browse_tab_count, title, count),
+            Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
+          )
+        }
+      }
     }
   }
-  Snackbar(
-    modifier = Modifier.padding(12.dp).onFocusChanged { focused = it.hasFocus }.semantics { liveRegion = LiveRegionMode.Polite },
-    action = { TextButton(onClick = onUndo, enabled = !undo.busy) { Text(stringResource(R.string.undo)) } },
-    dismissAction = { IconButton(onClick = dismiss) { PilotIcon(R.drawable.ic_x, stringResource(R.string.close)) } },
-  ) { Text(undo.error ?: message) }
 }
+
+@Composable
+private fun ManagementFooter(selected: Int, action: Int, enabled: Boolean, remove: () -> Unit) {
+  Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxWidth()) {
+    val count = stringResource(R.string.selected_count, selected)
+    val removeButton: @Composable () -> Unit = {
+      FilledTonalButton(
+        onClick = remove, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.medium,
+        colors = ButtonDefaults.filledTonalButtonColors(
+          containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+          contentColor = MaterialTheme.colorScheme.error,
+        ),
+      ) { Text(stringResource(action), textAlign = TextAlign.Center) }
+    }
+    if (LocalDensity.current.fontScale > 1.3f) Column(
+      Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+      horizontalAlignment = Alignment.End,
+    ) {
+      Text(count, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium)
+      removeButton()
+    } else Row(
+      Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Text(count, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+      removeButton()
+    }
+  }
+}
+

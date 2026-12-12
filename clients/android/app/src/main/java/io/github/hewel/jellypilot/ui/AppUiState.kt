@@ -45,6 +45,13 @@ internal data class MediaUi(
   val cast: List<CastUi> = emptyList(),
   val related: List<MediaUi> = emptyList(),
   val seasons: List<SeasonUi> = emptyList(),
+  val officialRating: String? = null,
+  val seriesTitle: String? = null,
+  val premiereDate: String? = null,
+  val landscapeArtwork: List<ArtworkUi> = emptyList(),
+  /** The SDK's resolved episode, separate from the series' own user data and currently loaded season page. */
+  val playbackEpisode: MediaUi? = null,
+  val collectionActionsAvailable: Boolean = true,
 ) {
   val progress: Float get() = durationSeconds?.takeIf { it > 0 && it.isFinite() }
     ?.let { (resumeSeconds / it).toFloat().coerceIn(0f, 1f) } ?: 0f
@@ -88,7 +95,15 @@ internal data class DetailTracksUi(
   val error: String? = null,
 )
 internal data class RecoveryUi(val title: String, val positionSeconds: Double, val itemId: String)
-internal data class ListUndoUi(val id: Long, val count: Int, val busy: Boolean = false, val error: String? = null)
+internal data class ListUndoUi(
+  val id: Long,
+  val count: Int,
+  val busy: Boolean = false,
+  val error: String? = null,
+  val kind: PersonalListKind? = null,
+  val itemTitle: String? = null,
+  val episodeCode: String? = null,
+)
 internal data class PlaybackUi(
   val title: String,
   val episodeLabel: String? = null,

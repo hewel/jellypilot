@@ -20,7 +20,10 @@ internal fun AppUiState.remotePlayItem(item: MediaUi): RemotePlayItem? {
   val id = item.playTargetId ?: item.id
   val preview = detailPreview?.takeIf { it.ownerId == owner.id && it.seasonId == selectedSeasonId }?.item
   val target = preview?.takeIf { it.id == id } ?: detailItems.firstOrNull { it.id == id } ?: owner.takeIf { it.id == id }
-    ?: return null
+    ?: owner.playbackEpisode?.takeIf {
+      owner.itemType == "Series" && owner.playable && item.id == owner.id && owner.playTargetId == id &&
+        it.itemType == "Episode" && it.id == id
+    } ?: return null
   if (!item.playable || !target.playable || target.itemType !in setOf("Movie", "Episode")) return null
   val position = if (target.played || !target.resumeSeconds.isFinite() || target.resumeSeconds <= 0.0) PlaybackStartPosition.Beginning
     else PlaybackStartPosition.At(target.resumeSeconds)

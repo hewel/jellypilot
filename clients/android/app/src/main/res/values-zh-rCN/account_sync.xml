@@ -9,4 +9,7 @@
   <string name="account_playback_group">播放</string>
   <string name="account_general_group">通用</string>
   <string name="account_version">JellyPilot · 版本 %1$s</string>
+  <string name="account_disconnect_keeps_sign_in">保留本机登录信息</string>
+  <string name="account_remote_playback_hint">控制当前服务器上的其他设备</string>
+  <string name="account_operation_pending">正在更新连接…</string>
 </resources>

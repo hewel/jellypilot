@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="detail_audio">Audio</string>
+  <string name="detail_track_preferences">Preferences</string>
+  <string name="detail_seasons">Seasons</string>
+  <string name="detail_community_rating">%1$s/10</string>
+  <string name="detail_open">Open details for %1$s</string>
+  <string name="detail_current_episode">Current episode</string>
+</resources>
