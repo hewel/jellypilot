@@ -117,7 +117,7 @@ Foreground eligibility means the application UI is visible and the device is unl
 | App becomes invisible or device locks | Acknowledge pause, retain the session while its owner survives, and keep the Local Playback Recovery Point. Do not treat this as an explicit stop. |
 | App becomes visible and unlocked again | Remain paused until an explicit eligible play action. Never auto-resume on visibility return. |
 | `Surface` detaches or recreates on rotation or resize | Wait for safe native handoff before detach and rebind without ending playback, duplicating the session, or resetting position. |
-| Playback ends naturally | End the item, clear its recovery point, and run natural-end next-episode rules only while foreground-eligible. |
+| Playback ends naturally | End the item, clear its recovery point, and run natural-end next-episode rules only while foreground-eligible. Keep the same player window, orientation and video surface during automatic and manual episode changes. Return to browsing when there is no successor, preparation fails or the user exits. |
 | Profile Switch succeeds | Complete old playback and remote teardown before activating the candidate and clear recovery for the ended playback. |
 | Candidate login fails or cancels before handoff | Keep the existing active profile and Playback Session unchanged. |
 | Android reclaims the process | The live session no longer exists. Never claim final stop reporting succeeded or automatically resurrect the session on reopen. |

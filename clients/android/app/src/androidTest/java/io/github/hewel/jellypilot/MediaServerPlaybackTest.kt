@@ -49,9 +49,13 @@ class MediaServerPlaybackTest {
     val player = NativePlayback(context)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val playback = MutableStateFlow<PlaybackUi?>(null)
+    val windowEvents = ConcurrentLinkedQueue<Boolean>()
     val errors = ConcurrentLinkedQueue<String>()
     val coordinator = withContext(Dispatchers.Main) {
-      MediaPlaybackCoordinator(sdk, player, scope, { playback.value = it }, errors::add, {}).also {
+      MediaPlaybackCoordinator(sdk, player, scope, {
+        playback.value = it
+        if (it == null) windowEvents.add(false)
+      }, errors::add, { windowEvents.add(true) }).also {
         // Admission is enabled before authentication; this fixture does not open a remote target.
         it.setEligible(true)
       }
@@ -142,6 +146,7 @@ class MediaServerPlaybackTest {
           val replaced = withTimeout(30_000) { player.snapshot.first { it.generation != adjusted.generation && it.isPlaying } }
           assertEquals("same-player replacement retains picture brightness", 40, replaced.pictureBrightnessPercent)
           assertEquals("same-player replacement retains playback speed", 1.5, replaced.speed, 0.0)
+          assertEquals("replacement must neither dismiss nor reopen the player", listOf(true, false, true), windowEvents.toList())
           server.awaitReport("/Sessions/Playing", 3)
 
           withContext(Dispatchers.Main) { coordinator.stop() }

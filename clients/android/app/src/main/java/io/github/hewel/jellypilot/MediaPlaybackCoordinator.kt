@@ -12,6 +12,40 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** A transition may retire and replace an item while the same player window stays on screen. */
+internal class PlaybackTransitions(
+  private val publish: (PlaybackUi?) -> Unit,
+  private val open: () -> Unit,
+) {
+  private val mutex = Mutex()
+  private var awaitingReplacement = false
+
+  suspend fun <T> withLock(action: suspend () -> T): T = mutex.withLock {
+    try {
+      action()
+    } finally {
+      // EOF with no successor, failed preparation and cancellation are all terminal.
+      if (awaitingReplacement) {
+        awaitingReplacement = false
+        publish(null)
+      }
+    }
+  }
+
+  fun retire(item: PlaybackUi, replacing: Boolean) {
+    awaitingReplacement = replacing
+    // Remove the outgoing queue and skip actions without closing the SurfaceView.
+    publish(if (replacing) PlaybackUi(title = item.title) else null)
+  }
+
+  fun present(item: PlaybackUi) {
+    val alreadyOpen = awaitingReplacement
+    awaitingReplacement = false
+    publish(item)
+    if (!alreadyOpen) open()
+  }
+}
+
 /** One app-owned bridge between SDK business sessions and physically acknowledged native operations. */
 internal class MediaPlaybackCoordinator(
   private val sdk: JellypilotSdk,
@@ -19,7 +53,7 @@ internal class MediaPlaybackCoordinator(
   private val scope: CoroutineScope,
   private val onPlaybackUi: (PlaybackUi?) -> Unit,
   private val onError: (String) -> Unit,
-  private val onOpenPlayer: () -> Unit,
+  onOpenPlayer: () -> Unit,
   private val onRecoveryChanged: () -> Unit = {},
 ) : AutoCloseable {
   private class Playing(val session: PlaybackSession, val plan: PlaybackPlan, val profile: ProfileScopeRef, val restoring: Boolean) {
@@ -40,7 +74,7 @@ internal class MediaPlaybackCoordinator(
 
   private val eligible = AtomicBoolean(false)
   private val intent = AtomicLong()
-  private val transitions = Mutex()
+  private val transitions = PlaybackTransitions(onPlaybackUi, onOpenPlayer)
   @Volatile private var current: Playing? = null
   @Volatile private var preparing: OperationToken? = null
   private var remoteJob: Job? = null
@@ -63,7 +97,7 @@ internal class MediaPlaybackCoordinator(
           launch { transitions.withLock {
             if (current !== entry || entry.finishing || intent.get() != command) return@withLock
             val next = finishCurrent(true, preserveSessionSettings = true)
-            if (next != null && canStart(command) && eligible.get()) {
+            if (next != null && canStart(command)) {
               start(next, PlaybackStartPosition.Beginning, null, command, continueSession = true) { true }
             } else player.stopAndWait()
           } }
@@ -137,11 +171,10 @@ internal class MediaPlaybackCoordinator(
         if (continueSession) player.stopAndWait()
         return
       }
-      val preserveSettings = continueSession || current != null
       if (current != null) {
-        finishCurrent(false, preserveSessionSettings = preserveSettings)
+        finishCurrent(false, preserveSessionSettings = true)
         if (current != null) return
-      } else if (!player.stopAndWait(preserveSessionSettings = preserveSettings)) {
+      } else if (!continueSession && !player.stopAndWait()) {
         fail(); return
       }
       if (!canStart(command) || !originCurrent()) { player.stopAndWait(); return }
@@ -152,10 +185,14 @@ internal class MediaPlaybackCoordinator(
       val entry = Playing(session, plan, token.scopeRef(), restoring)
       created = entry
       current = entry
+      // A Back or admission loss during preparation must not reopen the player.
+      if (!canStart(command) || !originCurrent()) {
+        finishCurrent(false, interrupted = restoring)
+        return
+      }
       val autoSkip = sdk.businessPreferences().introMode == IntroSkipMode.AUTOMATIC
       entry.ui = entry.ui.copy(autoSkipAvailable = sdk.activeProfile()?.capabilities?.introSkipper == true && plan.itemType == "Episode", autoSkipEnabled = autoSkip)
-      onPlaybackUi(entry.ui)
-      onOpenPlayer()
+      transitions.present(entry.ui)
       val accepted = withContext(NonCancellable) { session.runAdmitted(object : PlaybackHostOperation {
         override suspend fun execute(): Boolean {
           if (!canStart(command) || !originCurrent() || current !== entry) return false
@@ -252,7 +289,10 @@ internal class MediaPlaybackCoordinator(
       }
     } catch (_: Exception) { fail() }
     finally {
-      if (current === entry) { current = null; onPlaybackUi(null) }
+      if (current === entry) {
+        current = null
+        transitions.retire(entry.ui, preserveSessionSettings)
+      }
       entry.plan.destroy()
       entry.session.destroy()
       onRecoveryChanged()
