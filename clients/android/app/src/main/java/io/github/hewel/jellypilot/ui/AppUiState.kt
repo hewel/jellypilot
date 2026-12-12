@@ -104,6 +104,8 @@ internal data class ListUndoUi(
   val itemTitle: String? = null,
   val episodeCode: String? = null,
 )
+internal data class SkippedSegmentUi(val id: Long, val fromSeconds: Double, val toSeconds: Double)
+
 internal data class PlaybackUi(
   val title: String,
   val episodeLabel: String? = null,
@@ -114,8 +116,8 @@ internal data class PlaybackUi(
   val autoSkipAvailable: Boolean = false,
   val autoSkipEnabled: Boolean = false,
   val manualSkipLabel: String? = null,
-  val skipUndoAvailable: Boolean = false,
-  val skipUndoId: Long = 0L,
+  val skippedSegment: SkippedSegmentUi? = null,
+  val seasonNumber: Int? = null,
   val canPrevious: Boolean = false,
   val canNext: Boolean = false,
 )

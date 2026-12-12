@@ -1,0 +1,15 @@
+<resources>
+    <string name="gesture_zoom_value">Zoom %1$d%%</string>
+    <string name="player_pinch_title">Pinch with two fingers</string>
+    <string name="player_pinch_detail">Zoom in or out. Choose a picture mode to reset.</string>
+    <string name="picture_scale">Picture zoom</string>
+    <string name="picture_scale_original">Original aspect</string>
+    <string name="picture_scale_original_detail">Show the entire video, including black bars.</string>
+    <string name="picture_scale_smart">Smart zoom</string>
+    <string name="picture_scale_smart_detail">Zoom past black bars while keeping the picture in view.</string>
+    <string name="picture_scale_fill">Fill screen</string>
+    <string name="picture_scale_fill_detail">Crop the edges to fill the screen. This can cut off burned-in subtitles.</string>
+    <string name="picture_scale_manual">Manual · %1$d%%</string>
+    <string name="picture_scale_reset">Choose a mode to clear manual zoom.</string>
+    <string name="picture_scale_failed">Could not adjust zoom. Choose a mode to retry.</string>
+</resources>

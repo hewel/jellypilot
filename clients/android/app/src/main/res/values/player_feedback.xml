@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_lock">Lock player</string>
+    <string name="player_unlock">Unlock player</string>
+    <string name="player_lock_help">Tap to show the lock, then hold it to unlock.</string>
+</resources>

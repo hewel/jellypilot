@@ -16,10 +16,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.shadow.Shadow as DropShadow
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -31,8 +34,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.hewel.jellypilot.R
@@ -62,7 +67,7 @@ internal fun PlayerFullControls(
     return
   }
   val colors = PilotPlayerTokens
-  Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+  Box(Modifier.fillMaxSize()) {
     Row(
       Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
       horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
@@ -131,14 +136,14 @@ private fun PhonePlayerFullControls(
   notices: (@Composable () -> Unit)?, panels: @Composable () -> Unit,
 ) {
   val density = LocalDensity.current
-  BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+  BoxWithConstraints(Modifier.fillMaxSize()) {
     val reflow = playerControlsReflow(maxWidth, maxHeight, density.fontScale)
-    val gutter = if (reflow) 16.dp else 24.dp
+    val gutter = if (reflow) 16.dp else 28.dp
     val top: @Composable () -> Unit = {
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = back, modifier = Modifier.size(48.dp)) {
-          PhoneChromeIcon(R.drawable.ic_chevron_left, stringResource(R.string.close_player), Modifier.size(20.dp))
+          PhoneChromeIcon(R.drawable.ic_chevron_left, stringResource(R.string.close_player), Modifier.size(24.dp))
         }
         settings()
       }
@@ -147,15 +152,18 @@ private fun PhonePlayerFullControls(
       Column(
         Modifier.testTag("phone-player-bottom-chrome").fillMaxWidth()
           .onSizeChanged { with(density) { bottomHeight(it.height.toDp()) } }
-          .padding(bottom = 20.dp),
+          .padding(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
         val identity: @Composable (Modifier) -> Unit = { modifier ->
           Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(playback?.title ?: stringResource(R.string.player),
-              style = phoneChromeTextStyle(MaterialTheme.typography.titleMedium), color = PilotPlayerTokens.foreground,
+              style = phoneChromeTextStyle(MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp, lineHeight = 26.sp)),
+              color = PilotPlayerTokens.foreground,
               maxLines = 1, overflow = TextOverflow.Ellipsis)
             playback?.episodeLabel?.let {
-              Text(it, style = phoneChromeTextStyle(MaterialTheme.typography.labelMedium), color = PilotPlayerTokens.secondary,
+              Text(it, style = phoneChromeTextStyle(MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp)),
+                color = PilotPlayerTokens.phoneMeta,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
           }
@@ -166,12 +174,13 @@ private fun PhonePlayerFullControls(
         } else Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
           verticalAlignment = Alignment.CenterVertically) {
           identity(Modifier.weight(1f))
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { panels() }
+          Row(Modifier.offset(x = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) { panels() }
         }
         PlayerTimeline(snapshot, ready, dragging, seek, phone = true)
       }
     }
-    Box(Modifier.align(Alignment.TopCenter).padding(horizontal = gutter, vertical = if (reflow) 4.dp else 16.dp)) { top() }
+    Box(Modifier.align(Alignment.TopCenter).padding(start = 16.dp, end = 20.dp, top = if (reflow) 4.dp else 12.dp)) { top() }
     if (reflow) {
       Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
         .heightIn(max = (maxHeight - 56.dp).coerceAtLeast(0.dp)).verticalScroll(rememberScrollState()),
@@ -183,7 +192,7 @@ private fun PhonePlayerFullControls(
         Box(Modifier.fillMaxWidth().padding(horizontal = gutter)) { bottom() }
       }
     } else {
-      Box(Modifier.align(Alignment.Center).offset(y = (-12).dp)) { PhoneTransport(snapshot, ready, playPause, seek) }
+      Box(Modifier.align(Alignment.Center).offset(y = (-8).dp)) { PhoneTransport(snapshot, ready, playPause, seek) }
       Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = gutter)) { bottom() }
     }
   }
@@ -193,32 +202,35 @@ private fun PhonePlayerFullControls(
 private fun PhoneTransport(snapshot: PlayerSnapshot, ready: Boolean, playPause: () -> Unit, seek: (Double) -> Unit) {
   val enabled = ready && snapshot.status != PlayerStatus.IDLE && snapshot.status != PlayerStatus.LOADING
   val seekEnabled = enabled && snapshot.seekable && snapshot.durationSeconds?.let { it.isFinite() && it > 0 } == true
-  val tint = if (enabled) PilotPlayerTokens.foreground else PilotPlayerTokens.disabled
-  val seekTint = if (seekEnabled) PilotPlayerTokens.foreground else PilotPlayerTokens.disabled
-  BoxWithConstraints(Modifier.fillMaxWidth().height(104.dp), contentAlignment = Alignment.Center) {
-    // A continuous scrim keeps transport readable on bright video without backing each control with a disc.
-    Box(Modifier.matchParentSize().background(PhoneTransportScrim))
+  val colors = PilotPlayerTokens
+  val seekTint = if (seekEnabled) colors.foreground else colors.disabled
+  BoxWithConstraints(Modifier.fillMaxWidth().height(72.dp), contentAlignment = Alignment.Center) {
     val gap = ((maxWidth - 184.dp) / 2).coerceIn(0.dp, 40.dp)
     Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
       IconButton(onClick = { seek((snapshot.positionSeconds - 10).coerceAtLeast(0.0)) }, enabled = seekEnabled,
         modifier = Modifier.size(56.dp)) {
-        PhoneChromeIcon(R.drawable.ic_player_rewind_ten, stringResource(R.string.rewind_ten), Modifier.size(32.dp), seekTint)
+        PilotIcon(R.drawable.ic_player_rewind_ten, stringResource(R.string.rewind_ten),
+          Modifier.size(48.dp).background(colors.seekDisc, CircleShape).padding(10.dp), seekTint)
       }
       IconButton(onClick = playPause, enabled = enabled, modifier = Modifier.size(72.dp)) {
-        PhoneChromeIcon(if (snapshot.paused) R.drawable.ic_player_play else R.drawable.ic_player_pause,
-          stringResource(if (snapshot.paused) R.string.play else R.string.pause), Modifier.size(40.dp), tint)
+        Box(Modifier.size(64.dp).playerActionDisc().alpha(if (enabled) 1f else 0.45f)
+          .background(colors.foreground, CircleShape), contentAlignment = Alignment.Center) {
+          PilotIcon(if (snapshot.paused) R.drawable.ic_player_play_filled else R.drawable.ic_player_pause_filled,
+            stringResource(if (snapshot.paused) R.string.play else R.string.pause),
+            Modifier.size(if (snapshot.paused) 28.dp else 26.dp), colors.onControl)
+        }
       }
       IconButton(onClick = { seek(snapshot.durationSeconds?.let { (snapshot.positionSeconds + 10).coerceAtMost(it) }
         ?: snapshot.positionSeconds + 10) }, enabled = seekEnabled, modifier = Modifier.size(56.dp)) {
-        PhoneChromeIcon(R.drawable.ic_player_forward_ten, stringResource(R.string.forward_ten), Modifier.size(32.dp), seekTint)
+        PilotIcon(R.drawable.ic_player_forward_ten, stringResource(R.string.forward_ten),
+          Modifier.size(48.dp).background(colors.seekDisc, CircleShape).padding(10.dp), seekTint)
       }
     }
   }
 }
 
-private val PhoneTransportScrim = Brush.verticalGradient(
-  0f to Color.Transparent, 0.36f to Color.Black.copy(alpha = 0.43f),
-  0.64f to Color.Black.copy(alpha = 0.43f), 1f to Color.Transparent,
+internal fun Modifier.playerActionDisc() = dropShadow(
+  CircleShape, DropShadow(16.dp, Color.Black.copy(alpha = 0.3f), offset = DpOffset(0.dp, 4.dp)),
 )
 
 @Composable
@@ -232,7 +244,7 @@ internal fun PhoneChromeIcon(icon: Int, description: String? = null, modifier: M
 
 @Composable
 internal fun phoneChromeTextStyle(style: TextStyle): TextStyle = with(LocalDensity.current) {
-  style.copy(shadow = Shadow(Color.Black, Offset(0f, 1.dp.toPx()), blurRadius = 3.dp.toPx()))
+  style.copy(shadow = Shadow(Color.Black.copy(alpha = 0.64f), Offset(0f, 1.dp.toPx()), blurRadius = 3.dp.toPx()))
 }
 
 @Composable
@@ -300,29 +312,43 @@ internal fun PlayerTimeline(
   val duration = snapshot.durationSeconds?.takeIf { it > 0 && it.isFinite() }
   val current = position?.toDouble() ?: snapshot.positionSeconds
   DisposableEffect(Unit) { onDispose { dragging(false) } }
-  PlayerSlider(
-    value = duration?.let { (position ?: snapshot.positionSeconds.toFloat()).coerceIn(0f, it.toFloat()) } ?: 0f,
-    change = { position = it; dragging(true) },
-    finished = { position?.let { seek(it.toDouble()) }; position = null; dragging(false) },
-    range = 0f..(duration?.toFloat() ?: 1f), enabled = ready && snapshot.seekable && duration != null && snapshot.status != PlayerStatus.LOADING,
-    label = stringResource(R.string.seek), modifier = Modifier.fillMaxWidth(),
-    interacting = dragging,
-    activeColor = if (phone) PilotPlayerTokens.foreground else null,
-    inactiveColor = if (phone) PilotPlayerTokens.phoneRail else null,
-    thumbSize = if (phone) 12.dp else 14.dp,
-  )
-  TimelineTimes(current, duration, phone)
-}
-
-@Composable
-private fun TimelineTimes(current: Double, duration: Double?, phone: Boolean) {
-  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-    val timeStyle = if (phone) phoneChromeTextStyle(MaterialTheme.typography.labelMedium.copy(lineHeight = 20.sp, fontFeatureSettings = "tnum"))
-      else MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
-    Text(playbackClock(current), style = timeStyle, color = PilotPlayerTokens.timecode)
-    Text(duration?.let { "−" + playbackClock((it - current).coerceAtLeast(0.0)) } ?: "—", style = timeStyle, color = PilotPlayerTokens.timecode)
+  val elapsed = playbackClock(current)
+  val remaining = duration?.let { "−" + playbackClock((it - current).coerceAtLeast(0.0)) } ?: "—"
+  val timeStyle = if (phone) phoneChromeTextStyle(MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, fontFeatureSettings = "tnum"))
+    else MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
+  val tint = if (phone) PilotPlayerTokens.foreground else PilotPlayerTokens.timecode
+  val rail: @Composable (Modifier) -> Unit = { modifier ->
+    PlayerSlider(
+      value = duration?.let { current.coerceIn(0.0, it).toFloat() } ?: 0f,
+      change = { position = it; dragging(true) },
+      finished = { position?.let { seek(it.toDouble()) }; position = null; dragging(false) },
+      range = 0f..(duration?.toFloat() ?: 1f),
+      enabled = ready && snapshot.seekable && duration != null && snapshot.status != PlayerStatus.LOADING,
+      label = stringResource(R.string.seek), modifier = modifier, interacting = dragging,
+      playedGradient = phone, inactiveColor = if (phone) PilotPlayerTokens.track else null,
+      thumbSize = if (phone) 12.dp else 14.dp,
+    )
+  }
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // Match end slots even when only one timestamp has crossed the one-hour boundary.
+    val slot = with(LocalDensity.current) { (if ((duration ?: current) >= 3600) 80.sp else 50.sp).toDp() }
+    if (phone && maxWidth >= slot * 2 + 152.dp) {
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(elapsed, Modifier.width(slot), style = timeStyle, color = tint)
+        rail(Modifier.weight(1f))
+        Text(remaining, Modifier.width(slot), style = timeStyle, color = tint, textAlign = TextAlign.End)
+      }
+    } else Column {
+      rail(Modifier.fillMaxWidth())
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(elapsed, style = timeStyle, color = tint)
+        Text(remaining, style = timeStyle, color = tint)
+      }
+    }
   }
 }
+
+private val PlayedGradient = Brush.horizontalGradient(PilotPlayerTokens.played)
 
 // Keep Material's touch/keyboard/accessibility behavior; replace only the visual track and thumb.
 @Composable
@@ -340,6 +366,9 @@ internal fun PlayerSlider(
   inactiveColor: Color? = null,
   thumbSize: Dp = 14.dp,
   thumbColor: Color = PilotPlayerTokens.foreground,
+  playedGradient: Boolean = false,
+  steps: Int = 0,
+  marker: Float? = null,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
   val contact = if (interacting == null) Modifier else {
@@ -360,16 +389,28 @@ internal fun PlayerSlider(
   }
   val active = activeColor ?: if (showThumb) LocalPilotColors.current.action else PilotPlayerTokens.foreground
   Slider(value = value, onValueChange = change, onValueChangeFinished = finished, valueRange = range, enabled = enabled,
-    interactionSource = interactionSource,
+    interactionSource = interactionSource, steps = steps,
     modifier = modifier.heightIn(min = PilotPlayerTokens.touchTarget).then(contact).semantics { contentDescription = label },
     thumb = {
-      Box(Modifier.size(if (showThumb) thumbSize else 0.dp).alpha(if (enabled) 1f else 0.3f)
-        .background(thumbColor, CircleShape))
+      // Material centers the thumb slot, not its child. Give the slot the full
+      // touch height so small thumbs don't sit against its top edge.
+      Box(Modifier.height(PilotPlayerTokens.touchTarget), contentAlignment = Alignment.Center) {
+        if (showThumb) Spacer(Modifier.size(thumbSize).testTag("player-slider-thumb").alpha(if (enabled) 1f else 0.3f)
+          .then(if (playedGradient || marker != null) Modifier.dropShadow(CircleShape,
+            DropShadow(4.dp, Color.Black.copy(alpha = 0.42f), offset = DpOffset(0.dp, 1.dp))) else Modifier)
+          .background(thumbColor, CircleShape))
+      }
     },
     track = { state ->
       val fraction = ((state.value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
-      Box(Modifier.fillMaxWidth().height(PilotPlayerTokens.trackHeight).clip(CircleShape).background(inactiveColor ?: PilotPlayerTokens.rail)) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(active.copy(alpha = if (enabled) 1f else 0.3f)))
+      Box(Modifier.fillMaxWidth().height(if (marker == null) PilotPlayerTokens.trackHeight else 5.dp)
+        .testTag("player-slider-track").background(inactiveColor ?: PilotPlayerTokens.rail, CircleShape)) {
+        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).alpha(if (enabled) 1f else 0.3f)
+          .then(if (playedGradient) Modifier.background(PlayedGradient, CircleShape) else Modifier.background(active, CircleShape)))
+        if (marker != null) Spacer(Modifier.matchParentSize().drawBehind {
+          val x = size.width * (marker - range.start) / (range.endInclusive - range.start)
+          drawLine(PilotPlayerTokens.foreground, Offset(x, center.y - 5.5.dp.toPx()), Offset(x, center.y + 5.5.dp.toPx()), 2.dp.toPx())
+        })
       }
     },
   )

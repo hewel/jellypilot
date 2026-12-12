@@ -165,25 +165,37 @@ Phone playback layout and system integration follow these rules:
 
 - Entering playback requests `ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE` to allow either horizontal orientation. Leaving restores the Activity's prior orientation policy. Rotation and window-size changes update Compose layout without restarting the Activity or interrupting playback. The player remains adaptive when Android ignores orientation requests in multi-window mode or on large screens.
 - Status and navigation bars hide during playback and while track-selection dialogs are open. Edge swipes reveal transient system bars, and exiting playback restores browsing bars.
-- Phone Full controls put transparent **Back** and **Settings** buttons at the top. Center transport uses borderless 56 dp seek-back 10 seconds, 72 dp play or pause, and 56 dp seek-forward 10 seconds buttons. The bottom region holds metadata, queue, audio, subtitle, elapsed and remaining time, and a 4 dp timeline rail with a 12 dp thumb. All touch targets remain at least 48 dp. The bottom block reports its complete laid-out height including bottom padding so scrims and skip or Undo prompts position accurately in reflow layouts.
+- Phone Full controls put **Back** and **Settings** at the top. The centered transport uses 56 dp seek-back and seek-forward targets around a 72 dp play or pause target. The bottom region puts title, episode, queue, audio and subtitles above the timeline. Elapsed and remaining times flank the rail, moving below it when space is limited. The thumb remains centered on the rail throughout its travel. Icon-only actions keep accessible names and at least 48 dp touch targets.
+- **Lock player** hides phone controls and disables picture gestures without changing playback or pause. A tap reveals only the closed lock for 2 seconds. Hold it for 0.6 seconds to unlock; releasing early, moving outside the target or losing focus cancels the hold. Screen readers can unlock directly. System Back still exits playback. The lock survives continuous episode changes and clears when leaving the player.
+- The player extends under camera cutouts. Position video, controls, gesture feedback and landscape panels relative to the full window without adding cutout padding on either side. Keep the design gutters and the 24 dp gesture-start margin. Restore the browsing window policy on exit.
+- Full controls progressively blur and darken the video at the top and bottom, leaving the center clear. The landscape phone panel instead blurs toward the panel edge. Hiding controls and panels removes the blur. Separate subtitle tracks and Compose controls remain sharp.
 - Minimal view renders only clean video with no progress line or pause badge. Pausing reveals Full controls, which the user can dismiss while staying paused. Full controls auto-hide after 3 seconds of active playback, paused during slider drags, open panels, or accessibility focus.
-- Selection panels are 340 dp wide with 16 dp margins, a 16 dp corner radius, a fixed header with Back and Close, and scrolling 56 dp rows. Selected rows use a neutral fill and check mark, and panels use flat translucency with no video blur. **Settings** houses volume, a nested playback-speed page, session skip, picture brightness, and video information. Nested panels restore focus to their opening control on close.
+- Landscape phone panels use a frameless, progressively shaded right edge. Short lists center vertically. The header and Close remain visible while rows scroll. Previous and Next stay above the episode list; the current episode is highlighted. **Settings** houses volume, speed, picture and gestures, session skip and video details. Back returns one level and restores row focus. Close returns to the original player control. Portrait windows use a bottom sheet.
+
+### Picture zoom
+
+**Picture zoom** under **Picture and gestures** (tablet: **Picture**) preserves the video’s display aspect ratio. **Original aspect** shows the entire frame. **Smart zoom** (default) fits the visible picture inside the screen, so a different aspect ratio can still leave bars on one axis. **Fill screen** covers the screen and can crop picture edges or burned-in subtitles.
+
+Smart zoom and Fill screen periodically sample a small unzoomed video frame in memory, before player overlays. Stable paired bars across different frames allow zooming in; dark scenes alone do not. Newly visible picture or detected text in a bar reduces the crop without waiting for another consensus. Sampling can miss brief or faint burned-in text; use Original aspect to guarantee the full frame. Separate subtitle tracks stay within the visible output. Without a usable sample, the modes fit or cover the full frame instead.
+
+A pinch overrides the preset for this video. Selecting any mode clears manual zoom. Continuous playback keeps the preset and starts checking the picture as soon as the first frame becomes available. For the same series and display aspect, the first clear frame with matching paired bars can confirm the previous episode’s framing. A different picture must establish its own crop. Leaving the player clears the hint and restores Smart zoom.
 
 ### Picture gestures
 
-The device-local **Player gestures** switch defaults to on and includes a scrollable help page under Picture and gestures. Gesture recognition reserves system insets and at least 24 dp at each edge. Visible controls and overlays own their hit regions, and a second pointer anywhere cancels recognition synchronously. When touch exploration is active, custom gestures disable and Full controls stay visible. Passive feedback indicators use a 130 ms opacity fade (disabled by **Reduced motion**), sit behind actionable controls, and reserve the bottom 64 dp subtitle lane.
+The device-local **Player gestures** switch defaults to on and includes a scrollable help page under Picture and gestures. Gesture recognition reserves system insets and at least 24 dp at each edge. Visible controls and overlays own their hit regions. A second pointer cancels single-finger recognition immediately; only two touches inside the gesture area can begin zooming. When touch exploration is active, custom gestures disable and Full controls stay visible. Passive feedback indicators use a 130 ms opacity fade (disabled by **Reduced motion**), sit behind actionable controls, and reserve the bottom 64 dp subtitle lane.
 
 | Gesture | Behavior |
 | --- | --- |
 | Single tap | Toggles Full and Minimal control visibility without altering playback state. |
-| Left or right double tap | Seeks backward or forward 10 seconds. Repeated taps on the same side accumulate. |
-| Horizontal drag | Captures start position and intended play state, pauses the native clock and automatic marker skips, previews in a minimum 112 by 56 dp bubble, and commits one seek on release. |
-| Downward cancel during horizontal drag | Latches cancellation, freezes the seek bubble at its last position with the captured start time and cancel label, and restores the origin on release. |
-| Left-side vertical drag | Adjusts picture brightness between 20 and 100 percent. |
-| Right-side vertical drag | Adjusts player volume between 0 and 100 percent. |
-| Center press-and-hold | Temporarily sets 2x playback speed and restores the captured base rate on release, pause, interruption, or media replacement. |
+| Two-finger pinch | Zoom from 1× to 4× relative to the fitted frame on phones and tablets. Cancellation restores the previous framing. |
+| Left or right double tap | Seeks backward or forward 10 seconds. A dark arc on the active side shows the actual cumulative seconds at a fixed position, including when the seek reaches a boundary. |
+| Horizontal drag | Captures start position and intended play state, pauses the native clock and automatic marker skips, and commits one seek on release. A borderless ruler shows the target, signed offset and starting point in 5-second divisions. |
+| Downward cancel during horizontal drag | Latches cancellation, freezes the readout at its last position with the captured start time and cancel label, and restores the origin on release. |
+| Left-side vertical drag | Adjusts picture brightness between 20 and 100 percent. The readout follows the left scale. |
+| Right-side vertical drag | Adjusts player volume on the right scale. Zero shows the mute icon and 0%. |
+| Center press-and-hold | Shows 2× at the top and restores the captured base rate on release, pause, interruption, or media replacement. |
 
-The first horizontal drag shows a larger hint explaining release to seek and swipe down to cancel. The seek bubble tracks the finger horizontally and locks its vertical offset at gesture lock. It sits 36 dp above the touch point when space fits, otherwise below touch, or at top center. Explicit pause, focus or background loss, and media replacement revoke a pending seek transaction's permission to resume. Token and generation checks reject stale releases.
+The first horizontal drag explains release to seek and swipe down to cancel. The readout tracks the finger horizontally and locks its vertical offset at gesture lock. It sits 36 dp above the touch point when space fits, otherwise below touch, or at top center. Explicit pause, focus or background loss, and media replacement revoke a pending seek transaction's permission to resume. Token and generation checks reject stale releases.
 
 ### Video backdrop and picture brightness
 
@@ -193,9 +205,13 @@ The application-owned `OUTPUT` shader (`picture-dim.glsl`) applies the live vide
 - Picture brightness and playback speed persist across continuous episode replacement and reset to defaults when exiting the player.
 - This shader is a relative signal multiplier and does not claim calibrated display luminance or HDR accuracy.
 
-### Subtitle timing
+### Subtitle size and timing
 
-The playback **Subtitles** panel includes a fixed **Subtitle timing** entry beneath the scrolling track list. Preplay detail track sheets do not expose timing.
+On phones, the playback **Subtitles** panel keeps **Subtitle size** and **Subtitle timing** side by side below the scrolling tracks. Both disable when subtitles are off. Preplay track sheets do not expose these controls.
+
+**Subtitle size** adjusts supported text subtitles live from 50% to 200% in 10-point steps. Use the slider, minus and plus buttons, or **Restore default** for 100%. Bitmap subtitles cannot be resized here. The confirmed size survives Back, track changes and continuous episode playback. Exiting the player restores 100%. Resizing never seeks, changes pause state or adjusts timing.
+
+**Subtitle timing** uses a separate scale:
 
 - Adjusts `sub-delay` from minus 10.0 seconds to plus 10.0 seconds in 0.1-second steps, with hold-to-repeat and reset. Positive values delay subtitles.
 - Displays only the offset confirmed by reading `sub-delay` back from `libmpv`. Pending writes disable controls, and failed writes retain the last confirmed value with retry.
@@ -207,7 +223,7 @@ The playback **Subtitles** panel includes a fixed **Subtitle timing** entry bene
 
 Android retains a three-state global Intro Skipper preference (**Automatic**, **Manual**, and **Off**) and does not import desktop's persisted per-series overrides. The in-player skip toggle changes only the current session.
 
-- Automatic skip shows a compact bottom-right **Undo** button for 8 seconds (extended for focus and accessibility) without forcing Full controls open. Activating **Undo** seeks back to the pre-skip position and switches that session to **Manual**.
+- Automatic skip shows the skipped time range and a compact **Undo** action for 8 seconds without forcing Full controls open. It appears at the bottom right during clean playback and clears visible controls. Accessibility, focus and open panels extend the timeout. Activating **Undo** seeks back to the pre-skip position and switches that session to **Manual**.
 - Explicitly seeking into an intro or credit marker suppresses automatic skipping for that marker until playback leaves it.
 - Credit Skip seeks past the credit range and leaves next-episode advancement to natural EOF while foreground-eligible.
 

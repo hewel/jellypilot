@@ -60,7 +60,7 @@ class SubtitleTimingPlayerTest {
         }
         val paused = await(player, "selected subtitle timing available while paused") { it.paused && it.subtitleTiming.availability == SubtitleTimingAvailability.AVAILABLE }
         val position = paused.positionSeconds
-        compose.onNodeWithText(application.localizedString(R.string.player_subtitles)).performClick()
+        compose.onNodeWithContentDescription(application.localizedString(R.string.player_subtitles)).performClick()
         compose.onNodeWithTag("subtitle-timing-entry").performClick()
         val later = hasContentDescription(application.localizedString(R.string.subtitle_timing_later_accessibility))
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation

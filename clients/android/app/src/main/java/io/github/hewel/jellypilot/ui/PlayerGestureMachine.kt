@@ -23,18 +23,20 @@ internal data class GesturePlayback(
   val volume: Int,
   val volumeAvailable: Boolean,
   val muted: Boolean = false,
+  val zoom: Float = 1f,
 ) {
   val canSeek get() = seekable && duration?.let { it.isFinite() && it > 0 } == true
 }
 
 internal data class GestureSeekCapture(val token: Long, val position: Double)
 internal sealed interface GestureFeedback {
-  data class Step(val delta: Double, val anchor: GesturePoint, val backwards: Boolean = false) : GestureFeedback
+  data class Step(val delta: Double, val center: GesturePoint, val backwards: Boolean) : GestureFeedback
   data class Seek(
     val origin: Double, val target: Double, val cancelled: Boolean,
     val anchor: GesturePoint, val duration: Double,
   ) : GestureFeedback
   data class Level(val brightness: Boolean, val value: Int) : GestureFeedback
+  data class Zoom(val value: Float) : GestureFeedback
   data object Speed : GestureFeedback
 }
 
@@ -49,47 +51,105 @@ internal interface PlayerGestureActions {
   fun brightness(value: Int)
   fun volume(value: Int)
   fun restoreVolume(value: Int, muted: Boolean)
+  fun zoom(value: Float)
+  fun cancelZoom()
   fun feedback(value: GestureFeedback?)
   fun recognizing(active: Boolean)
   fun completed(value: GestureFeedback)
 }
 
-/** One arbitration point owns taps, axes and hold timers; time/coordinates are supplied by input. */
+/** Owns gesture recognition and feedback; input supplies time and coordinates in dp. */
 internal class PlayerGestureMachine(
   private val bounds: GestureBounds,
   private val shortcuts: Boolean,
   private val actions: PlayerGestureActions,
+  pinchOnly: Boolean = false,
 ) {
+  private val singleTouchShortcuts = shortcuts && !pinchOnly
   private enum class Region { Left, Center, Right }
   private enum class Mode { Pending, Seek, Brightness, Volume, Speed, Ignored }
   private data class Contact(
     val start: GesturePoint, val region: Region, val time: Long,
     val playback: GesturePlayback, var mode: Mode = Mode.Pending,
     var hold: Boolean = true, var moved: Boolean = false,
-    var seek: GestureSeekCapture? = null, var lockY: Float = 0f, var anchorX: Float = 0f,
+    var seek: GestureSeekCapture? = null, var lockY: Float = 0f,
     var target: Double = 0.0, var duration: Double = 0.0, var cancelled: Boolean = false,
     var speed: Long? = null, var value: Int = 0,
   )
-  private data class Tap(val region: Region, val time: Long, val point: GesturePoint)
-  private data class Series(val region: Region, val origin: Double, val target: Double, val anchor: GesturePoint, val time: Long)
+  private data class Pinch(
+    val generation: Long, val startSpan: Float, val spanSlop: Float, val startZoom: Float,
+    var value: Float = startZoom, var recognized: Boolean = false, var changed: Boolean = false,
+  )
+  private data class Tap(val region: Region, val time: Long)
+  private data class Series(val region: Region, val origin: Double, val target: Double, val time: Long)
   private var contact: Contact? = null
+  private var pinch: Pinch? = null
   private var tap: Tap? = null
   private var series: Series? = null
   private var expires: Long? = null
   private var cue: GestureFeedback? = null
-  val consuming get() = contact?.mode in listOf(Mode.Seek, Mode.Brightness, Mode.Volume, Mode.Speed)
+  val pinching get() = pinch != null
+  val consuming get() = pinch?.recognized == true || when (contact?.mode) {
+    Mode.Seek, Mode.Brightness, Mode.Volume, Mode.Speed -> true
+    else -> false
+  }
   val deadline: Long? get() = listOfNotNull(
     tap?.takeIf { contact == null }?.let { it.time + 280 },
-    contact?.takeIf { shortcuts && it.mode == Mode.Pending && it.hold && it.region == Region.Center }?.let { it.time + 400 },
-    expires?.takeIf { contact == null },
+    contact?.takeIf { singleTouchShortcuts && it.mode == Mode.Pending && it.hold && it.region == Region.Center }?.let { it.time + 400 },
+    expires,
   ).minOrNull()
+
+  fun beginPinch(first: GesturePoint, second: GesturePoint, touchSlop: Float, generation: Long) {
+    if (!shortcuts || !bounds.contains(first) || !bounds.contains(second)) return
+    val playback = actions.playback()
+    if (playback.generation != generation) return
+    val span = hypot(second.x - first.x, second.y - first.y)
+    if (span == 0f) return
+    // Span is twice the distance from either finger to the midpoint.
+    pinch = Pinch(generation, span, touchSlop * 2, playback.zoom)
+    busy()
+  }
+
+  fun movePinch(span: Float) {
+    val active = pinch ?: return
+    if (actions.playback().generation != active.generation) { cancel(); return }
+    if (!active.recognized) {
+      if (abs(span - active.startSpan) <= active.spanSlop) return
+      active.recognized = true
+    }
+    val scale = active.startZoom * (span / active.startSpan)
+    // A Smart/Fill scale can exceed the manual limit. Wait for the fingers to
+    // reach that limit on the way in instead of snapping to it on first motion.
+    if (active.value > 4f && scale > 4f) return
+    val value = scale.coerceIn(1f, 4f)
+    if (value == active.value) return
+    active.value = value
+    active.changed = true
+    actions.zoom(value)
+    show(GestureFeedback.Zoom(value))
+  }
+
+  fun endPinch(now: Long) {
+    val active = pinch ?: return
+    if (actions.playback().generation != active.generation) { cancel(); return }
+    pinch = null
+    if (active.changed) {
+      cue?.let(actions::completed)
+      expires = now + 700
+    }
+    busy()
+  }
 
   fun down(point: GesturePoint, now: Long) {
     advance(now)
     if (contact != null) { cancel(); return }
     if (!bounds.contains(point)) { cancel(); return }
     val fraction = (point.x - bounds.left) / bounds.width
-    val region = if (fraction < 0.4f) Region.Left else if (fraction > 0.6f) Region.Right else Region.Center
+    val region = when {
+      fraction < LeftSeekBoundary -> Region.Left
+      fraction > RightSeekBoundary -> Region.Right
+      else -> Region.Center
+    }
     if (series?.region != region) { series = null; show(null) }
     if (tap?.region != region) flushTap()
     contact = Contact(point, region, now, actions.playback())
@@ -107,7 +167,7 @@ internal class PlayerGestureMachine(
     if (active.mode == Mode.Pending && active.moved) {
       tap = null
       series = null
-      if (!shortcuts) active.mode = Mode.Ignored
+      if (!singleTouchShortcuts) active.mode = Mode.Ignored
       else if (abs(dx) > abs(dy) * 1.25f) {
         active.hold = false
         val current = actions.playback()
@@ -126,12 +186,14 @@ internal class PlayerGestureMachine(
     }
     when (active.mode) {
       Mode.Seek -> {
-        val capture = requireNotNull(active.seek)
-        if (!active.cancelled) active.anchorX = point.x
-        active.cancelled = active.cancelled || point.y - active.lockY >= 64
-        active.target = (capture.position + dx / bounds.width * 120).coerceIn(0.0, active.duration)
-        show(GestureFeedback.Seek(capture.position, active.target, active.cancelled,
-          GesturePoint(active.anchorX, active.lockY), active.duration))
+        if (!active.cancelled) {
+          val capture = requireNotNull(active.seek)
+          active.cancelled = point.y - active.lockY >= 64
+          active.target = if (active.cancelled) capture.position
+          else (capture.position + dx / bounds.width * 120).coerceIn(0.0, active.duration)
+          show(GestureFeedback.Seek(capture.position, active.target, active.cancelled,
+            GesturePoint(point.x, active.lockY), active.duration))
+        }
       }
       Mode.Brightness, Mode.Volume -> {
         val brightness = active.mode == Mode.Brightness
@@ -164,7 +226,7 @@ internal class PlayerGestureMachine(
   }
 
   private fun tapped(active: Contact, now: Long) {
-    if (!shortcuts) { actions.toggleChrome(); return }
+    if (!singleTouchShortcuts) { actions.toggleChrome(); return }
     val previous = tap
     val chain = series?.takeIf { it.region == active.region && now - it.time <= 700 }
     if (chain != null || (previous != null && previous.region == active.region && active.time - previous.time <= 280)) {
@@ -176,20 +238,25 @@ internal class PlayerGestureMachine(
       }
       val origin = chain?.origin ?: playback.position
       val from = chain?.target ?: playback.position
-      val target = (from + if (active.region == Region.Left) -10 else 10).coerceIn(0.0, requireNotNull(playback.duration))
-      val anchor = chain?.anchor ?: previous?.point ?: active.start
+      val backwards = active.region == Region.Left
+      val target = (from + if (backwards) -10 else 10).coerceIn(0.0, requireNotNull(playback.duration))
+      val zoneCenter = if (backwards) LeftSeekBoundary / 2 else (RightSeekBoundary + 1) / 2
+      val center = GesturePoint(bounds.left + bounds.width * zoneCenter, (bounds.top + bounds.bottom) / 2)
       actions.seek(target)
-      series = Series(active.region, origin, target, anchor, now)
-      val feedback = GestureFeedback.Step(target - origin, anchor, active.region == Region.Left)
+      series = Series(active.region, origin, target, now)
+      val feedback = GestureFeedback.Step(target - origin, center, backwards)
       show(feedback)
       actions.completed(feedback)
       expires = now + 700
-    } else tap = Tap(active.region, now, active.start)
+    } else {
+      series = null
+      tap = Tap(active.region, now)
+    }
   }
 
   fun advance(now: Long) {
     if (contact == null && tap?.let { now >= it.time + 280 } == true) flushTap()
-    contact?.takeIf { shortcuts && it.mode == Mode.Pending && it.hold && it.region == Region.Center && now >= it.time + 400 }?.let { active ->
+    contact?.takeIf { singleTouchShortcuts && it.mode == Mode.Pending && it.hold && it.region == Region.Center && now >= it.time + 400 }?.let { active ->
       active.hold = false
       tap = null
       val current = actions.playback()
@@ -197,7 +264,10 @@ internal class PlayerGestureMachine(
       active.mode = if (active.speed != null) Mode.Speed else Mode.Ignored
       if (active.speed != null) show(GestureFeedback.Speed)
     }
-    if (contact == null && expires?.let { now >= it } == true) { series = null; show(null) }
+    if (expires?.let { now >= it } == true) {
+      if (contact == null) series = null
+      show(null)
+    }
     busy()
   }
 
@@ -211,12 +281,18 @@ internal class PlayerGestureMachine(
         else -> Unit
       }
     }
-    contact = null; tap = null; series = null
+    pinch?.let { active ->
+      if (active.changed && actions.playback().generation == active.generation) actions.cancelZoom()
+    }
+    contact = null; tap = null; series = null; pinch = null
     show(null)
     busy()
   }
 
   private fun flushTap() { if (tap != null) actions.toggleChrome(); tap = null; busy() }
   private fun show(value: GestureFeedback?) { cue = value; expires = null; actions.feedback(value) }
-  private fun busy() = actions.recognizing(contact != null || tap != null)
+  private fun busy() = actions.recognizing(contact != null || tap != null || pinch != null)
 }
+
+private const val LeftSeekBoundary = 0.4f
+private const val RightSeekBoundary = 0.6f

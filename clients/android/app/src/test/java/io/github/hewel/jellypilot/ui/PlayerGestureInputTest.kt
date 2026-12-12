@@ -26,14 +26,15 @@ class PlayerGestureInputTest {
   @get:Rule val compose = createComposeRule()
   private val actions = GestureRecorder()
   private val enabled = mutableStateOf(true)
+  private val shortcuts = mutableStateOf(true)
   private var clicks = 0
 
-  private fun mount() {
+  private fun mount(pinchOnly: Boolean = false) {
     compose.setContent {
       val arbitration = remember { PlayerGestureArbitration() }
       Box(Modifier.size(800.dp, 360.dp).testTag("picture").observePlayerMultitouch(arbitration)) {
-        PlayerGestureSurface(1, enabled.value, true, "Picture gestures", GestureBounds(24f, 24f, 776f, 336f), actions, arbitration,
-          Modifier.matchParentSize())
+        PlayerGestureSurface(1, enabled.value, shortcuts.value, "Picture gestures", GestureBounds(24f, 24f, 776f, 336f), actions, arbitration,
+          Modifier.matchParentSize(), pinchOnly = pinchOnly)
         PlayerGestureFeedback(GestureFeedback.Seek(399.0, 429.0, false, GesturePoint(400f, 200f), 1292.0),
           GestureBounds(24f, 24f, 776f, 336f), reducedMotion = true)
         Button(onClick = { clicks++ }, modifier = Modifier.align(Alignment.Center).size(100.dp, 56.dp)) { Text("Control") }
@@ -54,8 +55,9 @@ class PlayerGestureInputTest {
     compose.runOnIdle { assertEquals(1, actions.previews); assertEquals(1, actions.finishes.size); assertEquals(1, clicks) }
   }
 
-  @Test fun passiveSeekFeedbackAllowsPictureGestureThroughItsText() {
+  @Test fun passiveSeekFeedbackIsNotAnAccessibilityStopOrATouchTarget() {
     mount()
+    compose.onNodeWithText("07:09").assertDoesNotExist()
     compose.onNodeWithTag("picture").performTouchInput {
       down(Offset(width * 0.5f, height * 0.35f))
       moveTo(Offset(width * 0.7f, height * 0.35f)); up()
@@ -115,5 +117,119 @@ class PlayerGestureInputTest {
       down(1, center); up(0); up(1)
     }
     compose.runOnIdle { assertEquals(listOf(1L to null), actions.finishes); assertEquals(0, actions.toggles) }
+  }
+
+  private fun TouchInjectionScope.startPinch() {
+    down(0, Offset(width * 0.25f, height * 0.3f))
+    down(1, Offset(width * 0.55f, height * 0.3f))
+    moveTo(1, Offset(width * 0.70f, height * 0.3f))
+  }
+
+  @Test fun pinchReplacesPendingTapAndRemainingFingerCannotSeekOrChangeTheCommittedZoom() {
+    mount()
+    compose.onNodeWithTag("picture").performTouchInput {
+      click(Offset(width * 0.25f, height * 0.3f))
+      startPinch()
+    }
+    compose.runOnIdle {
+      assertEquals(1.5f, actions.state.zoom, 0.01f)
+      assertTrue(actions.announcements.isEmpty())
+    }
+    compose.onNodeWithTag("picture").performTouchInput {
+      up(0)
+      moveTo(1, Offset(width * 0.9f, height * 0.3f))
+      up(1)
+    }
+    compose.runOnIdle {
+      assertEquals(1.5f, actions.state.zoom, 0.01f)
+      assertEquals(1.5f, (actions.announcements.single() as GestureFeedback.Zoom).value, 0.01f)
+      assertEquals(0, actions.toggles)
+      assertEquals(0, actions.previews)
+      assertEquals(0, actions.speeds)
+    }
+  }
+
+  @Test fun thirdContactOnAControlRestoresZoomAndCannotRestartTheSamePinch() {
+    mount()
+    compose.onNodeWithTag("picture").performTouchInput { startPinch() }
+    compose.runOnIdle { assertEquals(1.5f, actions.state.zoom, 0.01f) }
+    compose.onNodeWithTag("picture").performTouchInput { down(2, center) }
+    compose.runOnIdle {
+      assertEquals(1f, actions.state.zoom, 0f)
+      assertNull(actions.cue)
+    }
+    compose.onNodeWithTag("picture").performTouchInput {
+      moveTo(2, center + Offset(width * 0.1f, 0f)); up(2)
+      moveTo(1, Offset(width * 0.85f, height * 0.3f))
+      up(0); up(1)
+    }
+    compose.runOnIdle {
+      assertEquals(1f, actions.state.zoom, 0f)
+      assertTrue(actions.announcements.isEmpty())
+      assertEquals(0, actions.toggles)
+    }
+  }
+
+  @Test fun edgeControlAndOverlayContactsCannotJoinAPinchEvenIfTheyMoveOntoThePicture() {
+    mount()
+    compose.onNodeWithTag("picture").performTouchInput {
+      down(0, Offset(width * 0.01f, height * 0.3f))
+      moveTo(0, Offset(width * 0.25f, height * 0.3f))
+      down(1, Offset(width * 0.55f, height * 0.3f))
+      moveTo(1, Offset(width * 0.75f, height * 0.3f))
+      up(0); up(1)
+
+      down(0, Offset(width * 0.25f, height * 0.3f))
+      down(1, center)
+      moveTo(1, Offset(width * 0.75f, height * 0.3f))
+      up(0); up(1)
+
+      down(0, Offset(width * 0.9f, height * 0.95f))
+      down(1, Offset(width * 0.55f, height * 0.3f))
+      moveTo(0, Offset(width * 0.25f, height * 0.3f))
+      up(0); up(1)
+    }
+    compose.runOnIdle {
+      assertTrue(actions.zoomValues.isEmpty())
+      assertEquals(0, actions.toggles)
+      assertEquals(0, actions.previews)
+    }
+  }
+
+  @Test fun disablingPointerInputRestoresTheZoomBeforeRelease() {
+    mount()
+    compose.onNodeWithTag("picture").performTouchInput { startPinch() }
+    compose.runOnIdle {
+      assertEquals(1.5f, actions.state.zoom, 0.01f)
+      enabled.value = false
+    }
+    compose.onNodeWithTag("picture").performTouchInput { up(1); up(0) }
+    compose.runOnIdle {
+      assertEquals(1f, actions.state.zoom, 0f)
+      assertTrue(actions.announcements.isEmpty())
+      assertEquals(0, actions.toggles)
+    }
+  }
+
+  @Test fun tabletModeKeepsSingleTapAndOnlyEnablesPinchWithShortcuts() {
+    mount(pinchOnly = true)
+    compose.onNodeWithTag("picture").performTouchInput {
+      click(Offset(width * 0.25f, height * 0.3f))
+      down(Offset(width * 0.25f, height * 0.3f))
+      moveTo(Offset(width * 0.75f, height * 0.3f)); up()
+      startPinch(); up(1); up(0)
+    }
+    compose.runOnIdle {
+      assertEquals(1, actions.toggles)
+      assertEquals(0, actions.previews)
+      assertEquals(1.5f, actions.state.zoom, 0.01f)
+      shortcuts.value = false
+    }
+    compose.onNodeWithTag("picture").performTouchInput { startPinch(); up(1); up(0) }
+    compose.runOnIdle {
+      assertEquals(1, actions.announcements.size)
+      assertEquals(1.5f, actions.state.zoom, 0.01f)
+      assertEquals(1, actions.toggles)
+    }
   }
 }

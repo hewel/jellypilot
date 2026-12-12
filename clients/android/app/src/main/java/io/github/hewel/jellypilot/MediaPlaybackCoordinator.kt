@@ -4,6 +4,7 @@ import io.github.hewel.jellypilot.ffi.*
 import io.github.hewel.jellypilot.player.ExternalSubtitle as NativeSubtitle
 import io.github.hewel.jellypilot.player.*
 import io.github.hewel.jellypilot.ui.PlaybackUi
+import io.github.hewel.jellypilot.ui.SkippedSegmentUi
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
@@ -63,10 +64,8 @@ internal class MediaPlaybackCoordinator(
     var loaded = false
     var finishing = false
     var latest = PlayerSnapshot()
-    var undoPosition: Double? = null
     var previousId: String? = null
     var nextId: String? = null
-    var seasonNumber: Int? = null
     var queueOffset = 0
     var ui = PlaybackUi(title = plan.title, currentItemId = plan.itemId)
     val pendingTracks = mutableMapOf<TrackKind, Int>()
@@ -440,18 +439,16 @@ internal class MediaPlaybackCoordinator(
   }
   fun undoSkip() {
     val entry = current ?: return
-    val position = entry.undoPosition ?: return
+    val position = entry.ui.skippedSegment?.fromSeconds ?: return
     try {
       entry.session.setIntroMode(IntroSkipMode.MANUAL)
       player.seek(position)
-      entry.undoPosition = null
-      publish(entry) { copy(autoSkipEnabled = false, skipUndoAvailable = false) }
+      publish(entry) { copy(autoSkipEnabled = false, skippedSegment = null) }
     } catch (_: Exception) { fail() }
   }
   fun dismissSkipUndo() {
     val entry = current ?: return
-    entry.undoPosition = null
-    publish(entry) { copy(skipUndoAvailable = false) }
+    publish(entry) { copy(skippedSegment = null) }
   }
 
   private suspend fun observe(entry: Playing, force: Boolean) {
@@ -467,10 +464,9 @@ internal class MediaPlaybackCoordinator(
         if (current !== entry || entry.finishing || player.gestureSeekActive || seekObservationRevision != seekRevision) return@withLock
         if (update.reportError != null) reportFailure(true) else if (update.reported) reportingError = false
         if (eligible.get() && entry.session.isActive()) {
-          update.seekTo?.let {
-            entry.undoPosition = snapshot.positionSeconds
-            player.seek(it)
-            publish(entry) { copy(skipUndoAvailable = true, skipUndoId = ++undoSequence) }
+          update.seekTo?.let { target ->
+            player.seek(target)
+            publish(entry) { copy(skippedSegment = SkippedSegmentUi(++undoSequence, snapshot.positionSeconds, target)) }
           }
           val label = update.skipPrompt?.let { player.message(if (it.kind == IntroSkipKind.CREDITS) R.string.skip_credits else R.string.skip_intro) }
           publish(entry) { copy(manualSkipLabel = label) }
@@ -533,12 +529,12 @@ internal class MediaPlaybackCoordinator(
     try {
       val detail = sdk.itemDetail(token, entry.plan.itemId)
       if (current !== entry || entry.finishing) return
-      entry.seasonNumber = detail.seasonNumber
       entry.previousId = entry.session.adjacent(false)
       entry.nextId = entry.session.adjacent(true)
       val episode = CatalogPresentation(entry.profile, emptySet()).item(detail)
       publish(entry) { copy(title = detail.seriesName?.takeIf { it.isNotBlank() } ?: entry.plan.title,
         episodeLabel = listOfNotNull(episode.episodeCode, detail.name).joinToString(" · "),
+        seasonNumber = detail.seasonNumber,
         canPrevious = entry.previousId != null, canNext = entry.nextId != null, queueHasMore = true) }
       loadQueue(entry)
     } catch (_: Exception) { if (current === entry) fail() }
@@ -552,7 +548,7 @@ internal class MediaPlaybackCoordinator(
     val token = try { sdk.newOperationToken() } catch (_: Exception) { return }
     publish(entry) { copy(queueLoading = true) }
     try {
-      val page = sdk.seasonEpisodesPage(token, VideoSeasonEpisodesPageRequest(series, null, entry.seasonNumber, entry.queueOffset, 60))
+      val page = sdk.seasonEpisodesPage(token, VideoSeasonEpisodesPageRequest(series, null, entry.ui.seasonNumber, entry.queueOffset, 60))
       if (current !== entry || entry.finishing) return
       entry.queueOffset = page.nextStartIndex
       val presentation = CatalogPresentation(entry.profile, emptySet())

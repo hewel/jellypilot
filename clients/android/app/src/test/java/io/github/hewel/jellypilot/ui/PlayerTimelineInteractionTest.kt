@@ -1,16 +1,28 @@
 package io.github.hewel.jellypilot.ui
 
 import android.app.Application
+import android.graphics.Insets
+import android.view.WindowInsets as PlatformInsets
+import android.view.View
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.hewel.jellypilot.R
@@ -28,6 +40,60 @@ import org.robolectric.annotation.Config
 class PlayerTimelineInteractionTest {
   @get:Rule val compose = createComposeRule()
   private val seekLabel get() = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.seek)
+
+  @Test fun asymmetricCutoutsDoNotInsetOrShiftThePlayerInEitherOrientation() {
+    lateinit var view: View
+    lateinit var safe: WindowInsets
+    lateinit var density: Density
+    val snapshot = PlayerSnapshot(status = PlayerStatus.READY, paused = true, seekable = true,
+      durationSeconds = 7200.0, positionSeconds = 30.0)
+    compose.setContent {
+      MaterialTheme {
+        view = LocalView.current
+        safe = WindowInsets.safeDrawing
+        density = LocalDensity.current
+        Box(Modifier.size(844.dp, 390.dp).testTag("video")) {
+          PlayerFullControls(snapshot, null, true, {}, {}, {}, {}, {}, {}, {}, phone = true) {}
+        }
+      }
+    }
+    val play = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.play)
+    val bottom = compose.onNodeWithTag("phone-player-bottom-chrome")
+    val original = bottom.getUnclippedBoundsInRoot()
+    for ((left, right) in listOf(84 to 0, 0 to 84, 84 to 32, 0 to 0)) {
+      compose.runOnIdle {
+        val cutout = PlatformInsets.Type.displayCutout()
+        view.dispatchApplyWindowInsets(PlatformInsets.Builder()
+          .setInsets(cutout, Insets.of(left, 0, right, 0))
+          .setVisible(cutout, true).build())
+        assertEquals(left, safe.getLeft(density, LayoutDirection.Ltr))
+        assertEquals(right, safe.getRight(density, LayoutDirection.Ltr))
+      }
+      assertEquals(original, bottom.getUnclippedBoundsInRoot())
+      val screen = compose.onNodeWithTag("video").getUnclippedBoundsInRoot()
+      for (label in listOf(play, seekLabel)) {
+        val control = compose.onNodeWithContentDescription(label).getUnclippedBoundsInRoot()
+        assertEquals(label, (screen.left + screen.right).value, (control.left + control.right).value, 1f)
+      }
+    }
+  }
+
+  @Test fun thumbCenterFollowsTheRailAcrossItsWholeRange() {
+    val snapshot = mutableStateOf(PlayerSnapshot(status = PlayerStatus.READY, seekable = true, durationSeconds = 100.0))
+    compose.setContent {
+      MaterialTheme {
+        Column(Modifier.width(501.dp)) { PlayerTimeline(snapshot.value, true, {}, {}, phone = true) }
+      }
+    }
+    compose.onNodeWithContentDescription(seekLabel).assertHeightIsAtLeast(48.dp)
+    for (position in listOf(0.0, 30.88, 50.0, 100.0)) {
+      compose.runOnIdle { snapshot.value = snapshot.value.copy(positionSeconds = position) }
+      val rail = compose.onNodeWithTag("player-slider-track", true).fetchSemanticsNode().boundsInRoot
+      val thumb = compose.onNodeWithTag("player-slider-thumb", true).fetchSemanticsNode().boundsInRoot
+      assertEquals(rail.center.y, thumb.center.y, 0.51f)
+      assertEquals(rail.left + rail.width * position.toFloat() / 100f, thumb.center.x, 1f)
+    }
+  }
 
   @Test fun playbackUpdatesCannotOverrideAnActiveDragAndReleaseSeeksOnce() {
     val snapshot = mutableStateOf(PlayerSnapshot(status = PlayerStatus.READY, seekable = true, durationSeconds = 100.0, positionSeconds = 10.0))

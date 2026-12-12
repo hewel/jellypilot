@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -28,10 +29,14 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.viewinterop.AndroidView
@@ -47,11 +52,14 @@ import io.github.hewel.jellypilot.PlayerDialogSystemBars
 import io.github.hewel.jellypilot.R
 import io.github.hewel.jellypilot.player.PlayerStatus
 import io.github.hewel.jellypilot.player.TrackKind
+import io.github.hewel.jellypilot.player.VideoBackdrop
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private val PhoneTopScrim = Brush.verticalGradient(*PilotPlayerTokens.phoneTopScrim.toTypedArray())
 private val PhoneBottomScrim = Brush.verticalGradient(*PilotPlayerTokens.phoneBottomScrim.toTypedArray())
+private val PhoneSideScrim = Brush.horizontalGradient(*PilotPlayerTokens.phoneSideScrim.toTypedArray())
 private val TabletTopScrim = Brush.verticalGradient(listOf(PilotPlayerTokens.topScrim, Color.Transparent))
 private val TabletBottomScrim = Brush.verticalGradient(*PilotPlayerTokens.bottomScrim.toTypedArray())
 
@@ -73,7 +81,10 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
   var showSeekGuide by remember(snapshot.generation) { mutableStateOf(false) }
   val gestureArbitration = remember(snapshot.generation) { PlayerGestureArbitration() }
   val panel = chrome.panel
-  val controls = (chrome.visible || touchExploration) && gestureFeedback == null && (!phone || panel == null)
+  val playbackError = error ?: snapshot.error?.message
+  // Keep the touch lock across episode changes, not across visits to the player.
+  var locked by rememberSaveable(phone, playbackError) { mutableStateOf(false) }
+  val controls = !locked && (chrome.visible || touchExploration) && gestureFeedback == null && (!phone || panel == null)
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   var foreground by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
   val windowFocused = LocalWindowInfo.current.isWindowFocused
@@ -86,14 +97,15 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
     lifecycle.addObserver(observer)
     onDispose { lifecycle.removeObserver(observer); model.cancelPlaybackGestures() }
   }
-  LaunchedEffect(windowFocused, foreground, panel, touchExploration, snapshot.status) {
-    if (!windowFocused || !foreground || panel != null || touchExploration ||
+  LaunchedEffect(windowFocused, foreground, panel, touchExploration, snapshot.status, locked) {
+    if (!windowFocused || !foreground || panel != null || touchExploration || locked ||
       snapshot.status == PlayerStatus.IDLE || snapshot.status == PlayerStatus.ENDED || snapshot.error != null) model.cancelPlaybackGestures()
   }
   val gestureActions = object : PlayerGestureActions {
     override fun playback() = GesturePlayback(snapshot.generation, snapshot.positionSeconds, snapshot.durationSeconds,
       snapshot.seekable && !player.gestureSeekActive, snapshot.isPlaying, snapshot.speed, snapshot.pictureBrightnessPercent,
-      snapshot.pictureBrightnessAvailable, snapshot.volumePercent, snapshot.volumeAvailable, snapshot.muted)
+      snapshot.pictureBrightnessAvailable, snapshot.volumePercent, snapshot.volumeAvailable, snapshot.muted,
+      zoom = snapshot.pictureFraming.zoom)
     override fun toggleChrome() { if (touchExploration) chrome.reveal() else chrome.toggle() }
     override fun seeking() = model.beginGestureSeek()?.let {
       chrome.gestureSeeking = true
@@ -104,6 +116,8 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
     override fun speed() = model.beginGestureSpeed()
     override fun finishSpeed(token: Long) { model.endGestureSpeed(token) }
     override fun brightness(value: Int) { player.pictureBrightness(value) }
+    override fun zoom(value: Float) { player.previewPictureZoom(snapshot.generation, value) }
+    override fun cancelZoom() { player.finishPictureZoom(snapshot.generation, commit = false) }
     override fun volume(value: Int) { model.setPlaybackVolume(value) }
     override fun restoreVolume(value: Int, muted: Boolean) { player.volume(value); player.mute(muted) }
     override fun feedback(value: GestureFeedback?) {
@@ -123,12 +137,16 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
         is GestureFeedback.Seek -> view.context.getString(R.string.gesture_seek_to, playbackClock(value.target))
         is GestureFeedback.Level -> if (!value.brightness && value.value == 0) view.context.getString(R.string.gesture_muted)
           else view.context.getString(if (value.brightness) R.string.gesture_brightness_value else R.string.gesture_volume_value, value.value)
+        is GestureFeedback.Zoom -> {
+          player.finishPictureZoom(snapshot.generation, commit = true)
+          view.context.getString(R.string.gesture_zoom_value, (value.value * 100).roundToInt())
+        }
         GestureFeedback.Speed -> return
       }
       view.announceForAccessibility(message)
     }
   }
-  var bottomHeight by remember { mutableStateOf(if (phone) 136.dp else 180.dp) }
+  var bottomHeight by remember { mutableStateOf(if (phone) 116.dp else 180.dp) }
   val inputMode = LocalInputModeManager.current
   var controlsFocused by remember { mutableStateOf(false) }
   LaunchedEffect(controlsFocused, inputMode.inputMode, phone, chrome) {
@@ -145,12 +163,13 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
   }
   BackHandler(panel != null) { chrome.back() }
   val skipLabel = playback?.manualSkipLabel
-  if (skipLabel != null) LaunchedEffect(playback.currentItemId, skipLabel) { model.acknowledgeSkipPrompt(true) }
-  val undoId = playback?.takeIf { it.skipUndoAvailable }?.skipUndoId
+  if (!locked && skipLabel != null && panel == null) LaunchedEffect(playback.currentItemId, skipLabel) { model.acknowledgeSkipPrompt(true) }
+  val skipped = playback?.skippedSegment
+  val undoId = skipped?.id
   var undoFocused by remember { mutableStateOf(false) }
   var undoRemaining by remember(undoId) { mutableLongStateOf(8_000L) }
-  LaunchedEffect(undoId, undoFocused, touchExploration) {
-    if (undoId != null && !undoFocused && !touchExploration) {
+  LaunchedEffect(undoId, undoFocused, touchExploration, panel) {
+    if (undoId != null && !undoFocused && !touchExploration && panel == null) {
       while (undoRemaining > 0) { delay(250); undoRemaining -= 250 }
       model.dismissSkipUndo()
     }
@@ -159,12 +178,32 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
       val landscape = maxWidth > maxHeight
       val panelHeight = maxHeight * 0.8f
-      val insets = WindowInsets.safeDrawing.asPaddingValues()
-      val topInset = insets.calculateTopPadding()
-      val bottomInset = insets.calculateBottomPadding()
-      val direction = LocalLayoutDirection.current
-      val availableWidth = maxWidth - insets.calculateLeftPadding(direction) - insets.calculateRightPadding(direction)
-      val compact = playerControlsReflow(availableWidth, maxHeight - topInset - bottomInset, LocalDensity.current.fontScale)
+      val density = LocalDensity.current
+      val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+      val compact = playerControlsReflow(maxWidth, maxHeight, density.fontScale)
+      val topShade = if (phone) 112.dp else 96.dp
+      val bottomShade = if (phone) maxOf(188.dp, bottomHeight + 72.dp) else maxOf(230.dp, bottomHeight + 40.dp)
+      val sideShade = minOf(maxWidth, if (maxWidth < 720.dp) 490.dp else 545.dp)
+      // SurfaceView is composited outside Compose. Send only the scrim geometry;
+      // mpv filters the live image before it draws subtitles.
+      val width = constraints.maxWidth
+      val height = constraints.maxHeight
+      val backdrop = remember(width, height, density, controls, panel != null, phone, rtl, bottomShade) {
+        with(density) {
+          when {
+            phone && landscape && panel != null -> VideoBackdrop(width, height,
+              side = sideShade.roundToPx() * if (rtl) -1 else 1)
+            controls && panel == null -> VideoBackdrop(width, height, top = minOf(topShade.roundToPx(), height / 2),
+              bottom = minOf(bottomShade.roundToPx(), height / 2))
+            else -> null
+          }
+        }
+      }
+      val generation = snapshot.generation
+      LaunchedEffect(player, generation, backdrop) { player.videoBackdrop(generation, backdrop) }
+      DisposableEffect(player, generation) {
+        onDispose { player.videoBackdrop(generation, null) }
+      }
       val gestureBounds = playerGestureBounds(maxWidth.value, maxHeight.value)
       val feedbackBounds = playerGestureBounds(maxWidth.value, maxHeight.value, minimumEdge = 0f)
       Box(Modifier.fillMaxSize().observePlayerMultitouch(gestureArbitration)
@@ -174,7 +213,7 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
           factory = { context -> SurfaceView(context).apply {
             holder.addCallback(object : SurfaceHolder.Callback {
               override fun surfaceCreated(holder: SurfaceHolder) { player.attach(holder.surface) }
-              override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { player.attach(holder.surface) }
+              override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { player.resize(width, height) }
               override fun surfaceDestroyed(holder: SurfaceHolder) { player.detach() }
             })
           } },
@@ -182,17 +221,25 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
           onRelease = { player.detach() },
         )
         val controlsLabel = if (controls) stringResource(R.string.player_hide_controls) else showControls
-        if (phone && !touchExploration) PlayerGestureSurface(
+        if (locked) LockedPlayerSurface(
+          active = foreground && windowFocused,
+          accessible = touchExploration || inputMode.inputMode == InputMode.Keyboard,
+          reducedMotion = app.preferences.reducedMotion,
+        ) {
+          locked = false
+          chrome.reveal()
+        } else if (!touchExploration) PlayerGestureSurface(
           generation = snapshot.generation,
           enabled = ready && foreground && windowFocused && panel == null && error == null &&
             snapshot.status in listOf(PlayerStatus.READY, PlayerStatus.BUFFERING) && snapshot.error == null &&
             (gestureFeedback != GestureFeedback.Speed || snapshot.isPlaying),
           shortcuts = app.preferences.playerGestures, label = controlsLabel,
           bounds = gestureBounds, actions = gestureActions, arbitration = gestureArbitration, modifier = Modifier.matchParentSize(),
+          pinchOnly = !phone,
         ) else Box(Modifier.matchParentSize().clickable(interactionSource = null, indication = null,
           onClickLabel = controlsLabel, onClick = { if (touchExploration) chrome.reveal() else chrome.toggle() })
           .semantics { contentDescription = controlsLabel })
-        if (phone) PlayerGestureFeedback(gestureFeedback, feedbackBounds, app.preferences.reducedMotion,
+        if (!locked) PlayerGestureFeedback(gestureFeedback, feedbackBounds, app.preferences.reducedMotion,
           showSeekGuide = showSeekGuide)
         if (!controls && !phone) {
           Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(72.dp)
@@ -214,31 +261,34 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
             }
           }
         }
-        val notices: (@Composable () -> Unit)? = if (skipLabel == null && !(phone && undoId != null)) null else {
+        val notices: (@Composable () -> Unit)? = if (locked || panel != null || (skipLabel == null && !(phone && skipped != null))) null else {
           {
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              if (skipLabel != null) Surface(
-                onClick = { model.skipSegment(); chrome.interacted() },
-                shape = if (phone) MaterialTheme.shapes.medium else CircleShape,
-                color = if (phone) PilotPlayerTokens.phoneFeedback else PilotPlayerTokens.chip,
-                contentColor = PilotPlayerTokens.foreground,
-                border = if (phone) null else BorderStroke(1.dp, PilotPlayerTokens.border),
-              ) {
-                Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-                  Text(skipLabel, style = MaterialTheme.typography.labelMedium)
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = if (phone) Modifier.skipShading() else Modifier) {
+              if (skipLabel != null) {
+                val skip = { model.skipSegment(); chrome.interacted() }
+                if (phone) SkipAction(skipLabel, undo = false, onClick = skip)
+                else Surface(onClick = skip, shape = CircleShape, color = PilotPlayerTokens.chip,
+                  contentColor = PilotPlayerTokens.foreground, border = BorderStroke(1.dp, PilotPlayerTokens.border)) {
+                  Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                    Text(skipLabel, style = MaterialTheme.typography.labelMedium)
+                  }
                 }
               }
-              if (phone && undoId != null) SkipUndo(model, Modifier, phone = true) { undoFocused = it }
+              if (phone && skipped != null) SkipUndo(model, skipped) { undoFocused = it }
             }
           }
         }
         if (controls) {
           if (phone) Box(Modifier.matchParentSize().background(PilotPlayerTokens.phoneVeil))
-          Box(Modifier.fillMaxWidth().height(96.dp + topInset).align(Alignment.TopCenter)
+          Box(Modifier.fillMaxWidth().height(topShade).align(Alignment.TopCenter)
             .background(if (phone) PhoneTopScrim else TabletTopScrim))
           Box(Modifier.fillMaxWidth()
-            .height(maxOf(if (phone) 152.dp else 230.dp, bottomHeight + if (phone) 16.dp else 40.dp) + bottomInset)
+            .height(bottomShade)
             .align(Alignment.BottomCenter).background(if (phone) PhoneBottomScrim else TabletBottomScrim))
+          val canLock = phone && ready && playbackError == null &&
+            (snapshot.status == PlayerStatus.READY || snapshot.status == PlayerStatus.BUFFERING)
+          val lock = { chrome.hide(); locked = true }
           PlayerFullControls(
             snapshot.copy(seekable = snapshot.seekable && !gestureSeeking), playback, ready, back,
             playPause = { if (snapshot.paused) model.playPlayback() else model.pausePlayback(); chrome.interacted() },
@@ -248,36 +298,31 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
             phone = phone,
             notices = notices,
             more = {
-              val focus = Modifier.focusRequester(panelTriggers.getValue(PlayerPanel.More))
-              if (phone) TextButton(onClick = { chrome.open(PlayerPanel.More) },
-                modifier = focus.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                colors = ButtonDefaults.textButtonColors(contentColor = PilotPlayerTokens.foreground)) {
-                Text(stringResource(R.string.player_settings), style = phoneChromeTextStyle(MaterialTheme.typography.bodyMedium))
-              } else IconButton(onClick = { chrome.open(PlayerPanel.More) }, modifier = focus.size(48.dp)) {
-                PilotIcon(R.drawable.ic_settings, stringResource(R.string.player_settings), tint = PilotPlayerTokens.foreground)
-              }
+              if (canLock && compact) PlayerLockButton(lock = lock)
+              PanelButton(PlayerPanel.More, R.drawable.ic_settings, stringResource(R.string.player_settings),
+                panelTriggers, enabled = true, phone = phone, open = chrome::open)
             },
           ) {
             PanelButton(PlayerPanel.Queue, R.drawable.ic_playlist,
               stringResource(if (phone) R.string.player_episodes else R.string.queue), panelTriggers,
               playback?.let { it.queue.isNotEmpty() || it.queueHasMore || it.canPrevious || it.canNext } == true,
-              labelled = phone, open = chrome::open)
+              phone = phone, open = chrome::open)
             PanelButton(PlayerPanel.Audio, R.drawable.ic_headphones,
               stringResource(if (phone) R.string.player_audio else R.string.audio_tracks),
-              panelTriggers, snapshot.tracks.any { it.kind == TrackKind.AUDIO }, labelled = phone, open = chrome::open)
+              panelTriggers, snapshot.tracks.any { it.kind == TrackKind.AUDIO }, phone = phone, open = chrome::open)
             PanelButton(PlayerPanel.Subtitles, R.drawable.ic_subtitles,
               stringResource(if (phone) R.string.player_subtitles else R.string.subtitle_tracks), panelTriggers,
-              ready && snapshot.status in listOf(PlayerStatus.READY, PlayerStatus.BUFFERING), labelled = phone, open = chrome::open)
+              ready && snapshot.status in listOf(PlayerStatus.READY, PlayerStatus.BUFFERING), phone = phone, open = chrome::open)
             if (!phone) PanelButton(PlayerPanel.Video, R.drawable.ic_adjustments, stringResource(R.string.video_options),
               panelTriggers, true, open = chrome::open)
           }
+          if (canLock && !compact) PlayerLockButton(
+            Modifier.align(AbsoluteAlignment.CenterLeft).absoluteOffset(x = 24.dp, y = (-8).dp), lock)
         }
-        val playbackError = error ?: snapshot.error?.message
         if (playbackError == null && (snapshot.status == PlayerStatus.LOADING || snapshot.status == PlayerStatus.BUFFERING || !ready)) {
           CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp))
         }
-        if (playbackError != null) Surface(Modifier.align(Alignment.Center).windowInsetsPadding(WindowInsets.safeDrawing)
+        if (playbackError != null) Surface(Modifier.align(Alignment.Center)
           .padding(16.dp).widthIn(max = 500.dp).reservePlayerOverlayTouchArea(),
           color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium) {
           Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -287,35 +332,47 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
           }
         }
         if (notices != null && !(phone && controls && compact)) {
-          Box(Modifier.align(Alignment.BottomEnd).windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(start = 16.dp, end = 16.dp, bottom = if (controls) bottomHeight + 12.dp else 16.dp)) {
+          // A wide Undo row must not overlap transport on a short landscape display.
+          val aboveTransport = phone && controls && skipped != null
+          Box(Modifier.align(if (aboveTransport) Alignment.TopEnd else Alignment.BottomEnd)
+            .padding(horizontal = if (phone) 24.dp else 16.dp)
+            .then(if (aboveTransport) Modifier.padding(top = 64.dp)
+              else Modifier.padding(bottom = if (controls) bottomHeight + 12.dp else if (phone) 24.dp else 16.dp))) {
             notices()
           }
         }
-        Column(Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing)
+        Column(Modifier.align(Alignment.TopCenter)
           .padding(top = if (controls) 80.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
           app.error?.let { message ->
             Snackbar(modifier = Modifier.widthIn(max = 480.dp).padding(horizontal = 16.dp).reservePlayerOverlayTouchArea().semantics { liveRegion = LiveRegionMode.Polite },
               dismissAction = { IconButton(onClick = model::dismissError) { PilotIcon(R.drawable.ic_x, stringResource(R.string.close)) } },
             ) { Text(message) }
           }
-          if (!phone && undoId != null) SkipUndo(model, Modifier) { undoFocused = it }
+          if (!phone && skipped != null) SkipUndo(model, null) { undoFocused = it }
         }
       }
       panel?.let { selected ->
         if (landscape) Dialog(onDismissRequest = chrome::back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
           PlayerDialogSystemBars()
           Box(Modifier.fillMaxSize()) {
-            Box(Modifier.matchParentSize().background(PilotPlayerTokens.backdrop)
+            Box(Modifier.matchParentSize().background(if (phone) PilotPlayerTokens.phoneVeil else PilotPlayerTokens.backdrop)
               .clickable(interactionSource = null, indication = null, onClick = chrome::close).clearAndSetSemantics { })
-            Surface(Modifier.align(Alignment.CenterEnd).windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp)
-              .widthIn(max = 340.dp).fillMaxWidth().fillMaxHeight(),
-              shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
-              PlayerPanelContent(selected, snapshot, playback, model, chrome::close,
-                open = chrome::open,
+            if (phone) {
+              Spacer(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(sideShade).drawWithCache {
+                onDrawBehind { scale(if (rtl) -1f else 1f, 1f) { drawRect(PhoneSideScrim) } }
+              })
+            }
+            val panelModifier = Modifier.align(Alignment.CenterEnd).padding(16.dp)
+              .widthIn(max = 340.dp).fillMaxWidth()
+            val content: @Composable () -> Unit = {
+              PlayerPanelContent(selected, snapshot, playback, model, chrome::close, open = chrome::open,
                 back = if (chrome.panelOrigin != null && selected != chrome.panelOrigin) chrome::back else null,
                 restoreRow = chrome.restoreRow, phone = phone)
             }
+            if (phone) Box(panelModifier.reservePlayerOverlayTouchArea()) {
+              CompositionLocalProvider(LocalContentColor provides PilotPlayerTokens.foreground) { content() }
+            } else Surface(panelModifier.fillMaxHeight(), shape = MaterialTheme.shapes.large,
+              color = MaterialTheme.colorScheme.surfaceContainer, content = content)
           }
         } else ModalBottomSheet(onDismissRequest = chrome::close,
           properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
@@ -335,37 +392,63 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
 
 @Composable
 private fun PanelButton(panel: PlayerPanel, icon: Int, title: String, triggers: Map<PlayerPanel, FocusRequester>,
-  enabled: Boolean, labelled: Boolean = false, open: (PlayerPanel) -> Unit) {
-  val tint = if (enabled) PilotPlayerTokens.foreground else PilotPlayerTokens.disabled
-  if (labelled) TextButton(onClick = { open(panel) }, enabled = enabled,
-    modifier = Modifier.widthIn(min = 72.dp).heightIn(min = 48.dp).focusRequester(triggers.getValue(panel)),
-    contentPadding = PaddingValues(horizontal = 4.dp), colors = ButtonDefaults.textButtonColors(contentColor = tint),
-  ) {
-    PhoneChromeIcon(icon, tint = tint, modifier = Modifier.size(20.dp))
-    Spacer(Modifier.width(6.dp))
-    Text(title, style = phoneChromeTextStyle(MaterialTheme.typography.bodyMedium))
-  } else IconButton(onClick = { open(panel) }, enabled = enabled,
+  enabled: Boolean, phone: Boolean = false, open: (PlayerPanel) -> Unit) {
+  val tint = if (!enabled) PilotPlayerTokens.disabled else if (phone) PilotPlayerTokens.foreground else PilotPlayerTokens.secondary
+  IconButton(onClick = { open(panel) }, enabled = enabled,
     modifier = Modifier.size(48.dp).focusRequester(triggers.getValue(panel))) {
-    PilotIcon(icon, title, tint = if (enabled) PilotPlayerTokens.secondary else PilotPlayerTokens.disabled)
+    if (phone) PhoneChromeIcon(icon, title, Modifier.size(24.dp), tint)
+    else PilotIcon(icon, title, tint = tint)
+  }
+}
+
+private fun Modifier.skipShading() = drawWithCache {
+  val anchor = Offset(size.width + 24.dp.toPx(), size.height + 24.dp.toPx())
+  val width = maxOf(280.dp.toPx(), anchor.x * 1.8f)
+  val height = anchor.y + 96.dp.toPx()
+  val shade = Brush.radialGradient(*PilotPlayerTokens.phoneCornerScrim.toTypedArray(), center = anchor, radius = width * 1.42f)
+  onDrawBehind {
+    scale(1f, height / width, anchor) { drawCircle(shade, width * 1.42f, anchor) }
   }
 }
 
 @Composable
-private fun SkipUndo(model: AppViewModel, modifier: Modifier, phone: Boolean = false, focusChanged: (Boolean) -> Unit) {
+private fun SkipAction(label: String, undo: Boolean, onClick: () -> Unit) {
+  IconButton(onClick, modifier = Modifier.size(48.dp).playerActionDisc().background(PilotPlayerTokens.foreground, CircleShape)) {
+    PilotIcon(if (undo) R.drawable.ic_undo else R.drawable.ic_player_skip_forward, label,
+      Modifier.size(if (undo) 23.dp else 24.dp), PilotPlayerTokens.onControl)
+  }
+}
+
+@Composable
+private fun SkipUndo(model: AppViewModel, phoneSegment: SkippedSegmentUi?, focusChanged: (Boolean) -> Unit) {
   val currentFocusChanged by rememberUpdatedState(focusChanged)
   DisposableEffect(Unit) { onDispose { currentFocusChanged(false) } }
-  Surface(modifier = modifier.then(if (phone) Modifier.widthIn(max = 264.dp) else Modifier.padding(horizontal = 16.dp).widthIn(max = 360.dp))
-    .reservePlayerOverlayTouchArea().onFocusChanged { focusChanged(it.hasFocus) }.focusGroup().semantics { liveRegion = LiveRegionMode.Polite },
-    color = if (phone) PilotPlayerTokens.phoneFeedback else PilotPlayerTokens.notice,
-    contentColor = PilotPlayerTokens.foreground, shape = MaterialTheme.shapes.medium,
-  ) {
-    Row(Modifier.padding(start = 16.dp, end = if (phone) 8.dp else 16.dp, top = if (phone) 4.dp else 12.dp, bottom = if (phone) 4.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
+  val modifier = Modifier.reservePlayerOverlayTouchArea().onFocusChanged { focusChanged(it.hasFocus) }
+    .focusGroup().semantics { liveRegion = LiveRegionMode.Polite }
+  val close: @Composable () -> Unit = {
+    IconButton(onClick = model::dismissSkipUndo, modifier = Modifier.size(48.dp)) {
+      PilotIcon(R.drawable.ic_x, stringResource(R.string.close), Modifier.size(20.dp), PilotPlayerTokens.foreground)
+    }
+  }
+  if (phoneSegment != null) {
+    Row(modifier.widthIn(max = 360.dp), verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(Modifier.weight(1f, fill = false)) {
+        Text(stringResource(R.string.player_skipped), style = phoneChromeTextStyle(MaterialTheme.typography.titleSmall),
+          color = PilotPlayerTokens.foreground)
+        Text(stringResource(R.string.player_skipped_range, playbackClock(phoneSegment.fromSeconds), playbackClock(phoneSegment.toSeconds)),
+          style = phoneChromeTextStyle(MaterialTheme.typography.bodySmall), color = PilotPlayerTokens.phoneMeta)
+      }
+      SkipAction(stringResource(R.string.undo), undo = true, onClick = model::undoSkip)
+      close()
+    }
+  } else Surface(modifier.padding(horizontal = 16.dp).widthIn(max = 360.dp), color = PilotPlayerTokens.notice,
+    contentColor = PilotPlayerTokens.foreground, shape = MaterialTheme.shapes.medium) {
+    Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
       Text(stringResource(R.string.skip_undone), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
       TextButton(onClick = model::undoSkip, modifier = Modifier.heightIn(min = 48.dp),
         colors = ButtonDefaults.textButtonColors(contentColor = PilotPlayerTokens.foreground)) { Text(stringResource(R.string.undo)) }
-      IconButton(onClick = model::dismissSkipUndo, modifier = Modifier.size(48.dp)) {
-        PilotIcon(R.drawable.ic_x, stringResource(R.string.close))
-      }
+      close()
     }
   }
 }

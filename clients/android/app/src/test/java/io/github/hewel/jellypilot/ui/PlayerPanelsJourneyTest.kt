@@ -67,6 +67,12 @@ class PlayerPanelsJourneyTest {
     // More -> Picture -> GestureHelp -> Back -> Back restores focus along stack -> Close exits to More.
     compose.onNode(hasScrollAction()).performScrollToNode(hasText(text(R.string.player_gestures_picture_title)))
     compose.onNodeWithText(text(R.string.player_gestures_picture_title)).performClick()
+    compose.onNode(hasScrollAction()).performScrollToNode(hasText(text(R.string.picture_scale)))
+    compose.onNodeWithText(text(R.string.picture_scale)).performClick()
+    compose.onNode(hasScrollAction()).performScrollToNode(hasText(text(R.string.picture_scale_smart)))
+    compose.onNodeWithText(text(R.string.picture_scale_smart)).assertIsSelected()
+    compose.onNodeWithContentDescription(text(R.string.back)).performClick()
+    compose.onNodeWithText(text(R.string.picture_scale)).assertIsFocused()
     compose.onNode(hasScrollAction()).performScrollToNode(hasText(text(R.string.player_gestures_view_help)))
     compose.onNodeWithText(text(R.string.player_gestures_view_help)).performClick()
     compose.onNode(hasScrollAction()).performScrollToNode(hasText(text(R.string.player_gestures_hold_detail)))
@@ -158,6 +164,70 @@ class PlayerPanelsJourneyTest {
     }
   }
 
+  @Test fun subtitleSizeTracksConfirmedStepsAndDisablesWhenSubtitlesTurnOff() {
+    val chrome = PlayerChromeState(visible = true, paused = true).apply { open(PlayerPanel.Subtitles) }
+    val current = mutableStateOf(PlayerSnapshot(status = PlayerStatus.READY, paused = true,
+      tracks = listOf(track(8, TrackKind.SUBTITLE, "English", true)),
+      subtitleSizeAvailable = true, subtitleSizePercent = 100))
+    val requests = mutableListOf<Int>()
+    compose.setContent {
+      PanelHost {
+        PlayerPanelContent(requireNotNull(chrome.panel), current.value, null,
+          actions(open = chrome::open, back = if (chrome.panel == PlayerPanel.SubtitleSize) chrome::back else null)
+            .copy(setSubtitleSize = { requests += it }), restoreRow = chrome.restoreRow, phone = true)
+      }
+    }
+    val entry = compose.onNodeWithTag("subtitle-size-entry")
+    entry.assertIsDisplayed().performClick()
+    val reset = compose.onNodeWithContentDescription(text(R.string.subtitle_size_reset))
+    reset.assertIsNotEnabled()
+    val larger = compose.onNodeWithContentDescription(text(R.string.subtitle_size_increase))
+    larger.performClick()
+    compose.runOnIdle {
+      assertEquals(listOf(110), requests)
+      current.value = current.value.copy(subtitleSizePercent = 110)
+    }
+    val slider = compose.onNodeWithContentDescription(text(R.string.subtitle_size_title))
+    slider.performSemanticsAction(SemanticsActions.SetProgress) { it(197f) }
+    compose.runOnIdle {
+      assertEquals(200, requests.last())
+      current.value = current.value.copy(subtitleSizePercent = 200)
+    }
+    larger.assertIsNotEnabled()
+    reset.performClick()
+    compose.runOnIdle {
+      assertEquals(100, requests.last())
+      current.value = current.value.copy(subtitleSizePercent = 50)
+    }
+    compose.onNodeWithContentDescription(text(R.string.subtitle_size_decrease)).assertIsNotEnabled()
+    compose.onNodeWithContentDescription(text(R.string.back)).performClick()
+    entry.assertIsFocused()
+    compose.runOnIdle {
+      current.value = current.value.copy(subtitleSizeAvailable = false,
+        tracks = current.value.tracks.map { it.copy(isSelected = false) })
+    }
+    entry.assertIsNotEnabled()
+    compose.onNodeWithTag("subtitle-timing-entry").assertIsNotEnabled()
+  }
+
+  @Test fun phoneEpisodeNavigationRemainsVisibleWhenScrollingToAnotherEpisode() {
+    val queue = List(18) { MediaUi("$it", "Episode $it", "Episode", "", null, "", false, false) }
+    compose.setContent {
+      MaterialTheme {
+        Box(Modifier.size(340.dp, 358.dp)) {
+          PlayerPanelContent(PlayerPanel.Queue, PlayerSnapshot(),
+            PlaybackUi("Series", queue = queue, currentItemId = "12", canPrevious = true, canNext = true),
+            actions(), phone = true)
+        }
+      }
+    }
+    compose.onNodeWithText("Episode 12").assertIsDisplayed().assertIsSelected()
+    compose.onNode(hasScrollAction()).performScrollToNode(hasText("Episode 0"))
+    compose.onNodeWithText("Episode 0").assertIsDisplayed()
+    compose.onNodeWithContentDescription(text(R.string.previous_episode)).assertIsDisplayed().assertIsEnabled()
+    compose.onNodeWithContentDescription(text(R.string.next_episode)).assertIsDisplayed().assertIsEnabled()
+  }
+
   @Test fun loadedFileGatesPictureAndSpeedCommandsAndRequiresObservedConfirmation() {
     val snapshot = mutableStateOf(PlayerSnapshot(
       status = PlayerStatus.LOADING, paused = true, speed = 1.5, pictureBrightnessAvailable = true, pictureBrightnessPercent = 80,
@@ -192,17 +262,41 @@ class PlayerPanelsJourneyTest {
     compose.runOnIdle { snapshot.value = snapshot.value.copy(pictureBrightnessPercent = 35) }
     compose.onNodeWithText(text(R.string.player_volume_percent, 35)).assertIsDisplayed()
 
+    compose.onNode(hasScrollAction()).performScrollToNode(hasText(text(R.string.player_gestures_title)))
     compose.onNodeWithText(text(R.string.player_gestures_title)).assertIsOn().performClick()
     compose.runOnIdle { assertEquals(listOf(false), gestureRequests); assertEquals(listOf(35), brightnessRequests) }
     compose.onNodeWithText(text(R.string.player_gestures_title)).assertIsOn()
     compose.runOnIdle { gesturesEnabled.value = false }
     compose.onNodeWithText(text(R.string.player_gestures_title)).assertIsOff()
 
+    compose.onNode(hasScrollAction()).performScrollToIndex(0)
     compose.runOnIdle { snapshot.value = snapshot.value.copy(pictureBrightnessAvailable = false) }
     compose.onNodeWithContentDescription(brightness).assertIsNotEnabled()
     compose.onNodeWithText(text(R.string.player_picture_unavailable)).assertIsDisplayed()
     compose.runOnIdle { snapshot.value = snapshot.value.copy(status = PlayerStatus.IDLE, pictureBrightnessAvailable = true) }
     compose.onNodeWithContentDescription(brightness).assertIsNotEnabled()
+  }
+
+  @Test fun choosingAPresetReplacesManualZoomOnlyAfterTheHostAcceptsIt() {
+    val snapshot = mutableStateOf(PlayerSnapshot(status = PlayerStatus.LOADING,
+      pictureFraming = PictureFraming(zoom = 1.4f, manual = true)))
+    val requested = mutableListOf<PictureMode>()
+    compose.setContent {
+      PanelHost {
+        PlayerPanelContent(PlayerPanel.PictureScale, snapshot.value, null,
+          actions().copy(setPictureMode = requested::add), phone = true)
+      }
+    }
+    compose.onNodeWithText(text(R.string.picture_scale_smart)).assertIsNotSelected().assertIsNotEnabled()
+    compose.runOnIdle { snapshot.value = snapshot.value.copy(status = PlayerStatus.READY) }
+    compose.onNode(hasScrollAction()).performScrollToNode(hasText(text(R.string.picture_scale_fill)))
+    compose.onNodeWithText(text(R.string.picture_scale_fill)).performClick().assertIsNotSelected()
+    compose.runOnIdle {
+      assertEquals(listOf(PictureMode.FILL), requested)
+      snapshot.value = snapshot.value.copy(pictureFraming = PictureFraming(PictureMode.FILL, 1.25f))
+    }
+    compose.onNodeWithText(text(R.string.picture_scale_fill)).assertIsSelected()
+    compose.onNodeWithText(text(R.string.picture_scale_reset)).assertDoesNotExist()
   }
 
   @Test fun queuePanelPaginatesAndSelectingAnEpisodeClosesThePanel() {

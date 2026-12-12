@@ -16,19 +16,22 @@ import androidx.core.view.WindowInsetsControllerCompat
 
 /** Owns the system-bar policy only while this window presents the player. */
 internal class PlayerSystemBars(private val window: Window) {
-  private data class Previous(val behavior: Int, val navigationContrast: Boolean?)
+  private data class Previous(val behavior: Int, val navigationContrast: Boolean?, val cutoutMode: Int?)
   private var previous: Previous? = null
 
   fun saveBrowsingPolicy(): Bundle? = previous?.let { saved ->
     Bundle().apply {
       putInt("behavior", saved.behavior)
       saved.navigationContrast?.let { putBoolean("navigation_contrast", it) }
+      saved.cutoutMode?.let { putInt("cutout", it) }
     }
   }
 
   fun restoreBrowsingPolicy(state: Bundle?) {
     previous = state?.let {
-      Previous(it.getInt("behavior"), if (it.containsKey("navigation_contrast")) it.getBoolean("navigation_contrast") else null)
+      Previous(it.getInt("behavior"),
+        if (it.containsKey("navigation_contrast")) it.getBoolean("navigation_contrast") else null,
+        if (it.containsKey("cutout")) it.getInt("cutout") else null)
     }
   }
 
@@ -37,7 +40,15 @@ internal class PlayerSystemBars(private val window: Window) {
     val controller = WindowCompat.getInsetsController(window, window.decorView)
     if (previous == null) {
       previous = Previous(controller.systemBarsBehavior,
-        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced else null)
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced else null,
+        if (Build.VERSION.SDK_INT >= 28) window.attributes.layoutInDisplayCutoutMode else null)
+    }
+    if (Build.VERSION.SDK_INT >= 28) {
+      val mode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      if (window.attributes.layoutInDisplayCutoutMode != mode) {
+        window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = mode }
+      }
     }
     controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
@@ -55,6 +66,9 @@ internal class PlayerSystemBars(private val window: Window) {
       show(WindowInsetsCompat.Type.systemBars())
     }
     if (Build.VERSION.SDK_INT >= 29) saved.navigationContrast?.let { window.isNavigationBarContrastEnforced = it }
+    if (Build.VERSION.SDK_INT >= 28 && saved.cutoutMode != null) {
+      window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = saved.cutoutMode }
+    }
   }
 }
 

@@ -30,6 +30,18 @@ The Android client uses the same bundled typefaces and Reicon artwork, with a li
 
 See [Android phone navigation and browsing](specs/android.md#phone-navigation-and-browsing) for platform fallbacks and behavior.
 
+The Android launcher uses the application icon from `assets/icons` with a full-bleed graphite background, a shadowed color mark, and a separate shadow-free silhouette for themed icons. The launcher supplies the outer mask.
+
+### Android phone player
+
+- Use the full window, including the camera cutout area. Center the transport, timeline and gesture zones on the video axis. Do not add cutout clearance to either side of the player.
+- With controls visible, apply a 19% dark veil. Progressively blur and darken the video toward the top and bottom edges (112 and 188 dp at normal size). Soften the image strongly under the controls without darkening the middle or blurring it. Use a 64 dp white play or pause disc between 48 dp translucent seek discs. Place the title and track actions above the timeline. Equal-width time labels flank the 4 dp gradient rail. Center its 12 dp white thumb on the rail in a 48 dp touch target.
+- Use 24 dp icons in 48 dp targets for settings, episodes, audio and subtitles. Keep the bottom actions 8 dp apart. Use icons for adjacent episodes, skip, undo and reset. Pair icons with values for levels, speed, zoom, subtitle size and timing. Keep text for named choices, hints and screen readers.
+- Align the 23 dp touch lock with the transport, 24 dp from the left edge, moving it into the top row when controls reflow. A closed lock uses only a local radial shade; a 3 dp progress arc traces the hold to unlock.
+- Landscape panels have no card edge. Replace the top and bottom effect with a progressive blur and shade behind a 340 dp column inset 16 dp from the trailing window edge. Center short lists vertically; keep the header, episode navigation and subtitle actions outside scrolling lists. Mark selections with a subtle fill, `#ADB4FF` text and a checked disc. Use a local lower-right shade for Skip and Undo. Never blur separate subtitle tracks or controls. Clean playback has no blur.
+- Double taps use a dark arc on the active side. Brightness and volume follow edge scales; seeking uses a borderless ruler. Speed and zoom appear at the top. Keep passive feedback clear of the bottom subtitle lane.
+- **Picture zoom** is a nested single-selection list. Show the active mode in its parent row, or the percentage with no preset checked during manual zoom. **Subtitle size** has a marked default at 100%, a live percentage, and a reset action. **Subtitle timing** uses a separate 0.1-second scale.
+
 ## Color tokens
 
 The palette pairs a Neon Indigo brand accent (`#6366f1`) with Charcoal (dark) and Light Clean (light) theme systems. Filled primary actions use dedicated `action` roles (`#4f46e5`, `#5b55e7`, and `#4338ca`) in both themes, independent of the `primary` accent. Brand identity, playback progress bars, on-state switch tracks, and non-primary keyboard focus rings use `primary`. Active and selected accent text uses `secondary` (`#818cf8` in dark mode and `#4f46e5` in light mode) rather than `primary`.

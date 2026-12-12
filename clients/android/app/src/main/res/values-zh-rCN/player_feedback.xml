@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_lock">锁定播放器</string>
+    <string name="player_unlock">解锁播放器</string>
+    <string name="player_lock_help">单击唤出锁图标，长按解锁</string>
+</resources>

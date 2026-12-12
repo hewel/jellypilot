@@ -102,6 +102,9 @@ class PlayerOrientationTest {
         val attributes = requireNotNull(dialogView.get()).rootView.layoutParams as WindowManager.LayoutParams
         assertEquals("assertions must inspect the real dialog window", WindowManager.LayoutParams.TYPE_APPLICATION, attributes.type)
         assertEquals("Compose content owns the scrim", 0, attributes.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        if (Build.VERSION.SDK_INT >= 30) {
+          assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS, attributes.layoutInDisplayCutoutMode)
+        }
         showing.value = false
       }
       awaitSystemBars(scenario, false)
@@ -121,10 +124,12 @@ class PlayerOrientationTest {
       var previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
       var browsingBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
       var browsingNavigationContrast: Boolean? = null
+      var browsingCutoutMode: Int? = null
       scenario.onActivity {
         previousOrientation = it.requestedOrientation
         browsingBarsBehavior = WindowCompat.getInsetsController(it.window, it.window.decorView).systemBarsBehavior
         if (Build.VERSION.SDK_INT >= 29) browsingNavigationContrast = it.window.isNavigationBarContrastEnforced
+        if (Build.VERSION.SDK_INT >= 28) browsingCutoutMode = it.window.attributes.layoutInDisplayCutoutMode
         it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
       }
       awaitOrientation(scenario, Configuration.ORIENTATION_PORTRAIT)
@@ -141,6 +146,11 @@ class PlayerOrientationTest {
         awaitSystemBars(scenario, false)
         scenario.onActivity {
           assertSame("rotation must not recreate the Activity or revoke playback admission", original, it)
+          if (Build.VERSION.SDK_INT >= 30) {
+            assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS, it.window.attributes.layoutInDisplayCutoutMode)
+          } else if (Build.VERSION.SDK_INT >= 28) {
+            assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES, it.window.attributes.layoutInDisplayCutoutMode)
+          }
           assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, it.requestedOrientation)
           assertEquals(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE,
             WindowCompat.getInsetsController(it.window, it.window.decorView).systemBarsBehavior)
@@ -176,6 +186,7 @@ class PlayerOrientationTest {
           assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, it.requestedOrientation)
           assertEquals(browsingBarsBehavior, WindowCompat.getInsetsController(it.window, it.window.decorView).systemBarsBehavior)
           if (Build.VERSION.SDK_INT >= 29) assertEquals(browsingNavigationContrast, it.window.isNavigationBarContrastEnforced)
+          if (Build.VERSION.SDK_INT >= 28) assertEquals(browsingCutoutMode, it.window.attributes.layoutInDisplayCutoutMode)
         }
         await(player) { it.status == PlayerStatus.IDLE }
       } finally {

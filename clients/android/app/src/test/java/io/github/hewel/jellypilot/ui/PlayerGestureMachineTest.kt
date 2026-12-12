@@ -16,6 +16,9 @@ internal class GestureRecorder : PlayerGestureActions {
   val brightnessValues = mutableListOf<Int>()
   val volumeValues = mutableListOf<Int>()
   val volumeRestores = mutableListOf<Pair<Int, Boolean>>()
+  val zoomValues = mutableListOf<Float>()
+  var zoomCancellations = 0
+  private var zoomBeforePreview: Float? = null
   val announcements = mutableListOf<GestureFeedback>()
   override fun playback() = state
   override fun toggleChrome() { toggles++ }
@@ -27,9 +30,22 @@ internal class GestureRecorder : PlayerGestureActions {
   override fun brightness(value: Int) { brightnessValues += value }
   override fun volume(value: Int) { volumeValues += value }
   override fun restoreVolume(value: Int, muted: Boolean) { volumeRestores += value to muted }
+  override fun zoom(value: Float) {
+    if (zoomBeforePreview == null) zoomBeforePreview = state.zoom
+    zoomValues += value
+    state = state.copy(zoom = value)
+  }
+  override fun cancelZoom() {
+    zoomCancellations++
+    state = state.copy(zoom = requireNotNull(zoomBeforePreview))
+    zoomBeforePreview = null
+  }
   override fun feedback(value: GestureFeedback?) { cue = value }
   override fun recognizing(active: Boolean) { this.active = active }
-  override fun completed(value: GestureFeedback) { announcements += value }
+  override fun completed(value: GestureFeedback) {
+    if (value is GestureFeedback.Zoom) zoomBeforePreview = null
+    announcements += value
+  }
 }
 
 class PlayerGestureMachineTest {
@@ -46,7 +62,8 @@ class PlayerGestureMachineTest {
     assertEquals(0, actions.toggles)
     machine.tap(720f, 500)
     assertEquals(listOf(409.0, 419.0), actions.seeks)
-    assertEquals(GestureFeedback.Step(20.0, GesturePoint(700f, 180f)), actions.cue)
+    assertEquals(GestureFeedback.Step(20.0, GesturePoint(664f, 224f), backwards = false), actions.cue)
+    machine.down(GesturePoint(750f, 220f), 1100)
     machine.advance(1219); assertNotNull(actions.cue)
     machine.advance(1220); assertNull(actions.cue)
   }
@@ -55,12 +72,13 @@ class PlayerGestureMachineTest {
     actions.state = actions.state.copy(position = 1288.0)
     val machine = machine()
     machine.tap(700f, 0); machine.tap(700f, 150)
-    assertEquals(GestureFeedback.Step(4.0, GesturePoint(700f, 180f)), actions.cue)
+    assertEquals(GestureFeedback.Step(4.0, GesturePoint(664f, 224f), backwards = false), actions.cue)
     machine.tap(100f, 300)
     assertNull(actions.cue)
     assertEquals(1, actions.seeks.size)
     machine.tap(100f, 450)
     assertEquals(1278.0, actions.seeks.last(), 0.0)
+    assertEquals(GestureFeedback.Step(-10.0, GesturePoint(184f, 224f), backwards = true), actions.cue)
   }
 
   @Test fun centerPairTogglesOnceAndSingleTapWaitsForArbitration() {
@@ -93,7 +111,7 @@ class PlayerGestureMachineTest {
     machine.move(GesturePoint(450f, 102f), 30)
     machine.move(GesturePoint(600f, 166f), 90)
     machine.move(GesturePoint(624f, 100f), 150)
-    assertEquals(GestureFeedback.Seek(399.0, 429.0, true, GesturePoint(600f, 102f), 1292.0), actions.cue)
+    assertEquals(GestureFeedback.Seek(399.0, 399.0, true, GesturePoint(600f, 102f), 1292.0), actions.cue)
     machine.up(GesturePoint(624f, 100f), 200)
     assertEquals(listOf(1L to null), actions.finishes)
     assertTrue(actions.announcements.isEmpty())
@@ -221,5 +239,63 @@ class PlayerGestureMachineTest {
     machine.move(GesturePoint(624f, 200f), 100)
     machine.up(GesturePoint(624f, 200f), 200)
     assertEquals(listOf(1L to 429.0), actions.finishes)
+  }
+
+  private fun PlayerGestureMachine.beginPinch() =
+    beginPinch(GesturePoint(300f, 200f), GesturePoint(400f, 200f), touchSlop = 8f, generation = actions.state.generation)
+
+  @Test fun pinchIgnoresJitterScalesFromCurrentZoomAndKeepsClampedResultOnRelease() {
+    actions.state = actions.state.copy(zoom = 1.5f)
+    val machine = machine()
+    machine.beginPinch()
+    machine.movePinch(112f)
+    assertTrue(actions.zoomValues.isEmpty())
+    assertNull(actions.cue)
+
+    machine.movePinch(150f)
+    assertEquals(GestureFeedback.Zoom(2.25f), actions.cue)
+    machine.movePinch(300f)
+    machine.movePinch(40f)
+    assertEquals(listOf(2.25f, 4f, 1f), actions.zoomValues)
+    assertTrue(actions.announcements.isEmpty())
+
+    machine.endPinch(100)
+    machine.cancel()
+    assertEquals(1f, actions.state.zoom, 0f)
+    assertEquals(listOf(GestureFeedback.Zoom(1f)), actions.announcements)
+    assertEquals(0, actions.zoomCancellations)
+  }
+
+  @Test fun existingScaleAboveManualLimitDoesNotSnapAndInterruptionRestoresIt() {
+    actions.state = actions.state.copy(zoom = 8f)
+    val machine = machine()
+    machine.beginPinch()
+    machine.movePinch(120f)
+    machine.movePinch(75f)
+    assertTrue(actions.zoomValues.isEmpty())
+    assertEquals(8f, actions.state.zoom, 0f)
+
+    machine.movePinch(50f)
+    machine.movePinch(25f)
+    machine.movePinch(75f)
+    assertEquals(listOf(4f, 2f, 4f), actions.zoomValues)
+    machine.cancel()
+    assertEquals(8f, actions.state.zoom, 0f)
+    assertNull(actions.cue)
+    assertTrue(actions.announcements.isEmpty())
+  }
+
+  @Test fun pinchReleaseAfterMediaReplacementDoesNotCommitOrRestoreOldZoom() {
+    val machine = machine()
+    machine.beginPinch()
+    machine.movePinch(200f)
+    assertEquals(2f, actions.state.zoom, 0f)
+
+    actions.state = actions.state.copy(generation = 2, zoom = 1.25f)
+    machine.endPinch(100)
+    assertEquals(1.25f, actions.state.zoom, 0f)
+    assertEquals(0, actions.zoomCancellations)
+    assertTrue(actions.announcements.isEmpty())
+    assertNull(actions.cue)
   }
 }

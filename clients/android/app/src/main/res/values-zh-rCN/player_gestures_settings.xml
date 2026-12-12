@@ -9,7 +9,7 @@
     <string name="player_gestures_double_tap_detail">快退 / 快进 10 秒</string>
     <string name="player_gestures_seek_title">左右滑动</string>
     <string name="player_gestures_seek_detail">松手跳转，下滑取消</string>
-    <string name="player_gestures_seek_first_hint">松手跳转，下滑取消</string>
+    <string name="player_gestures_seek_first_hint">松手跳转 · 下滑取消</string>
     <string name="player_gestures_brightness_title">左侧上下滑动</string>
     <string name="player_gestures_brightness_detail">调节画面亮度</string>
     <string name="player_gestures_volume_title">右侧上下滑动</string>

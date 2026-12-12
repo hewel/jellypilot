@@ -44,12 +44,12 @@ internal class PlayerChromeState(visible: Boolean, paused: Boolean) {
     reveal()
   }
   fun back() {
-    if (panel == PlayerPanel.SubtitleTiming) {
-      restoreRow = PlayerPanel.SubtitleTiming
+    if (panel == PlayerPanel.SubtitleTiming || panel == PlayerPanel.SubtitleSize) {
+      restoreRow = panel
       panel = PlayerPanel.Subtitles
       interacted()
-    } else if (panel == PlayerPanel.GestureHelp) {
-      restoreRow = PlayerPanel.GestureHelp
+    } else if (panel == PlayerPanel.GestureHelp || panel == PlayerPanel.PictureScale) {
+      restoreRow = panel
       panel = PlayerPanel.Picture
       interacted()
     } else if (panelOrigin == PlayerPanel.More && panel != PlayerPanel.More) {

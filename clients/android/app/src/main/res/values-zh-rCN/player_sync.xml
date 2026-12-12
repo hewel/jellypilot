@@ -4,6 +4,7 @@
     <string name="player_audio">音轨</string>
     <string name="player_episodes">选集</string>
     <string name="player_subtitles">字幕</string>
+    <string name="player_subtitles_disabled">已关闭</string>
     <string name="player_playback_settings">播放设置</string>
     <string name="player_playback_speed">播放速度</string>
     <string name="player_picture">画面</string>
@@ -18,4 +19,15 @@
     <string name="player_speed_value">%1$s×</string>
     <string name="player_volume_percent">%1$d%%</string>
     <string name="player_hide_controls">隐藏控件</string>
+    <string name="player_timing_help">字幕出现太早按加号，太晚按减号\n按住可连续调整</string>
+    <string name="player_skipped">已跳过片段</string>
+    <string name="player_skipped_range">%1$s → %2$s</string>
+    <string name="player_season">%1$s · 第 %2$d 季</string>
+    <string name="player_current_episode">正在播放</string>
+    <string name="subtitle_size_title">字幕大小</string>
+    <string name="subtitle_size_decrease">减小字幕 10%</string>
+    <string name="subtitle_size_increase">增大字幕 10%</string>
+    <string name="subtitle_size_reset">恢复默认</string>
+    <string name="subtitle_size_unavailable">当前字幕不支持调整大小</string>
+    <string name="subtitle_size_failed">字幕大小调整失败，请重试</string>
 </resources>

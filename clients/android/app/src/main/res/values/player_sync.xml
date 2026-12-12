@@ -4,6 +4,7 @@
     <string name="player_audio">Audio</string>
     <string name="player_episodes">Episodes</string>
     <string name="player_subtitles">Subtitles</string>
+    <string name="player_subtitles_disabled">Subtitles off</string>
     <string name="player_playback_settings">Playback settings</string>
     <string name="player_playback_speed">Playback speed</string>
     <string name="player_picture">Picture</string>
@@ -18,4 +19,15 @@
     <string name="player_speed_value">%1$s×</string>
     <string name="player_volume_percent">%1$d%%</string>
     <string name="player_hide_controls">Hide controls</string>
+    <string name="player_timing_help">Subtitles too early? Tap plus. Too late? Tap minus.\nHold to keep adjusting.</string>
+    <string name="player_skipped">Skipped segment</string>
+    <string name="player_skipped_range">%1$s → %2$s</string>
+    <string name="player_season">%1$s · Season %2$d</string>
+    <string name="player_current_episode">Now playing</string>
+    <string name="subtitle_size_title">Subtitle size</string>
+    <string name="subtitle_size_decrease">Decrease subtitle size by 10%</string>
+    <string name="subtitle_size_increase">Increase subtitle size by 10%</string>
+    <string name="subtitle_size_reset">Restore default</string>
+    <string name="subtitle_size_unavailable">These subtitles can’t be resized.</string>
+    <string name="subtitle_size_failed">Couldn’t resize the subtitles. Try again.</string>
 </resources>

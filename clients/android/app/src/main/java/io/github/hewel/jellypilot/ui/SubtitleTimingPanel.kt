@@ -1,6 +1,7 @@
 package io.github.hewel.jellypilot.ui
 
 import android.icu.util.ULocale
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -13,6 +14,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -20,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -100,19 +107,25 @@ internal fun SubtitleTimingEntry(state: SubtitleTimingState, modifier: Modifier 
 }
 
 @Composable
-internal fun SubtitleTimingContent(snapshot: PlayerSnapshot, apply: (SubtitleTimingContext, Int) -> Boolean, modifier: Modifier = Modifier) {
-  val state = snapshot.subtitleTiming
+internal fun currentSubtitleLabel(snapshot: PlayerSnapshot): String? {
   val locale = LocalConfiguration.current.locales[0]
-  val track = snapshot.tracks.firstOrNull { it.kind == TrackKind.SUBTITLE && it.mpvId == state.context?.trackId }
+  val track = snapshot.tracks.firstOrNull { it.kind == TrackKind.SUBTITLE && it.isSelected }
   val language = remember(track?.language, locale) {
     track?.language?.trim()?.takeIf(String::isNotEmpty)?.let {
       ULocale.createCanonical(it.replace('-', '_')).getDisplayName(ULocale.forLocale(locale))
     }
   }
-  val trackName = track?.let {
+  return track?.let {
     listOfNotNull(it.title?.trim()?.takeIf(String::isNotEmpty) ?: language
       ?: stringResource(R.string.player_track_number, it.mpvId), it.codec?.takeIf(String::isNotBlank)).joinToString(" · ")
   }
+}
+
+@Composable
+internal fun SubtitleTimingContent(snapshot: PlayerSnapshot, apply: (SubtitleTimingContext, Int) -> Boolean,
+  modifier: Modifier = Modifier, phone: Boolean = false) {
+  val state = snapshot.subtitleTiming
+  val trackName = if (phone) null else currentSubtitleLabel(snapshot)
   val foreground = subtitleTimingForeground()
   val available = state.availability == SubtitleTimingAvailability.AVAILABLE && state.context != null &&
     (snapshot.status == PlayerStatus.READY || snapshot.status == PlayerStatus.BUFFERING)
@@ -145,16 +158,19 @@ internal fun SubtitleTimingContent(snapshot: PlayerSnapshot, apply: (SubtitleTim
     }
   }
   Column(modifier.fillMaxWidth()) {
-    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+    Column(Modifier.weight(1f, fill = !phone).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
       horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
       trackName?.let {
         Text(it, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
           textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
       }
       Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(value, Modifier.fillMaxWidth().testTag("subtitle-timing-value").semantics { stateDescription = value },
-          style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), textAlign = TextAlign.Center)
-        Text(description, Modifier.fillMaxWidth().clearAndSetSemantics {
+        Text(value, Modifier.fillMaxWidth().testTag("subtitle-timing-value").semantics {
+          stateDescription = if (phone) announcement else value
+          if (phone) liveRegion = LiveRegionMode.Polite
+        }, style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), textAlign = TextAlign.Center)
+        if (phone) SubtitleTimingScale(state.offsetTenths)
+        else Text(description, Modifier.fillMaxWidth().clearAndSetSemantics {
           contentDescription = announcement
           liveRegion = LiveRegionMode.Polite
         }, style = MaterialTheme.typography.bodySmall,
@@ -168,30 +184,61 @@ internal fun SubtitleTimingContent(snapshot: PlayerSnapshot, apply: (SubtitleTim
           val inBounds = if (earlier) state.offsetTenths > -100 else state.offsetTenths < 100
           val active = available && foreground && inBounds
           SubtitleTimingRepeatButton(
-            text = stringResource(if (earlier) R.string.subtitle_timing_earlier else R.string.subtitle_timing_later),
+            text = if (phone) stringResource(R.string.subtitle_timing_seconds, subtitleTimingNumber(1)) else stringResource(
+              if (earlier) R.string.subtitle_timing_earlier else R.string.subtitle_timing_later),
             label = stringResource(if (earlier) R.string.subtitle_timing_earlier_accessibility else R.string.subtitle_timing_later_accessibility),
             value = if (busy) stringResource(R.string.subtitle_timing_pending) else value,
             context = state.context, active = active, enabled = active && !busy,
             cancelRevision = state.requestRevision.takeIf { state.failed },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f), earlier = if (phone) earlier else null,
             holding = { heldDirections = if (it) heldDirections + direction else heldDirections - direction },
             adjust = { request(currentState.offsetTenths + direction) },
           )
         }
       }
-      Text(stringResource(R.string.subtitle_timing_help), Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
-        textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
+      Text(stringResource(if (phone) R.string.player_timing_help else R.string.subtitle_timing_help),
+        Modifier.fillMaxWidth().padding(vertical = if (phone) 8.dp else 0.dp),
+        style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
+        color = if (phone) PilotPlayerTokens.phoneMeta else LocalPilotColors.current.metadata)
       if (state.failed) Text(failure, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
         style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error)
     }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    if (!phone) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     TextButton(onClick = { request(0) }, enabled = available && foreground && !busy && state.offsetTenths != 0,
-      colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface,
-        disabledContentColor = LocalPilotColors.current.metadata),
+      colors = ButtonDefaults.textButtonColors(contentColor = if (phone) PilotPlayerTokens.active else MaterialTheme.colorScheme.onSurface,
+        disabledContentColor = if (phone) PilotPlayerTokens.phoneOff else LocalPilotColors.current.metadata),
       modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
         contentDescription = resetLabel
       }) {
-      Text(stringResource(R.string.subtitle_timing_reset))
+      if (phone) PilotIcon(R.drawable.ic_refresh, modifier = Modifier.size(22.dp), tint = LocalContentColor.current)
+      else Text(stringResource(R.string.subtitle_timing_reset))
+    }
+  }
+}
+
+@Composable
+private fun SubtitleTimingScale(tenths: Int) {
+  Canvas(Modifier.width(260.dp).height(28.dp)) {
+    // Follow larger offsets in whole-second windows, keeping zero centered for small adjustments.
+    val middle = if (abs(tenths) <= 10) 0 else (tenths / 10 * 10).coerceIn(-90, 90)
+    for (tick in -10..10) {
+      val offset = middle + tick
+      val selected = offset == tenths
+      val major = offset % 5 == 0
+      val height = when {
+        selected -> 22.dp
+        offset == 0 -> 18.dp
+        major -> 14.dp
+        else -> 8.dp
+      }.toPx() / 2
+      val color = when {
+        selected || (offset != 0 && offset in minOf(0, tenths)..maxOf(0, tenths)) -> PilotPlayerTokens.active
+        offset == 0 -> PilotPlayerTokens.foreground
+        else -> PilotPlayerTokens.foreground.copy(alpha = if (major) 0.6f else 0.35f)
+      }
+      val x = center.x + tick * (size.width - 20.dp.toPx()) / 20
+      drawLine(color, Offset(x, center.y - height), Offset(x, center.y + height),
+        if (selected) 3.dp.toPx() else 1.8.dp.toPx(), StrokeCap.Round)
     }
   }
 }
@@ -200,7 +247,7 @@ internal fun SubtitleTimingContent(snapshot: PlayerSnapshot, apply: (SubtitleTim
 @Composable
 private fun SubtitleTimingRepeatButton(
   text: String, label: String, value: String, context: SubtitleTimingContext?, active: Boolean,
-  enabled: Boolean, cancelRevision: Long?, modifier: Modifier, holding: (Boolean) -> Unit, adjust: () -> Boolean,
+  enabled: Boolean, cancelRevision: Long?, modifier: Modifier, earlier: Boolean?, holding: (Boolean) -> Unit, adjust: () -> Boolean,
 ) {
   val scope = rememberCoroutineScope()
   var job by remember { mutableStateOf<Job?>(null) }
@@ -234,7 +281,7 @@ private fun SubtitleTimingRepeatButton(
   val currentStop by rememberUpdatedState(::stop)
   DisposableEffect(context, active) { onDispose { stop() } }
   LaunchedEffect(cancelRevision) { if (cancelRevision != null) stop() }
-  Box(modifier.clip(RoundedCornerShape(12.dp)).background(PilotPlayerTokens.phonePanelSelected)
+  Box(modifier.clip(RoundedCornerShape(12.dp)).background(PilotPlayerTokens.subtle)
     .semantics(mergeDescendants = true) {
       role = Role.Button
       contentDescription = label
@@ -262,9 +309,11 @@ private fun SubtitleTimingRepeatButton(
         try { waitForUpOrCancellation()?.consume() } finally { currentStop() }
       }
     }.heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
-    Text(text, style = MaterialTheme.typography.labelLarge,
-      textAlign = TextAlign.Center,
-      color = if (enabled) MaterialTheme.colorScheme.onSurface else LocalPilotColors.current.metadata)
+    val tint = if (enabled) MaterialTheme.colorScheme.onSurface else LocalPilotColors.current.metadata
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      if (earlier != null) PilotIcon(if (earlier) R.drawable.ic_minus else R.drawable.ic_plus, modifier = Modifier.size(16.dp), tint = tint)
+      Text(text, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, color = tint)
+    }
   }
 }
 
@@ -299,7 +348,7 @@ private fun subtitleTimingNumber(offsetTenths: Int): String {
 }
 
 @Composable
-private fun subtitleTimingValue(offsetTenths: Int): String {
+internal fun subtitleTimingValue(offsetTenths: Int): String {
   val number = subtitleTimingNumber(offsetTenths)
   return stringResource(R.string.subtitle_timing_seconds, if (offsetTenths > 0) "+$number" else number)
 }

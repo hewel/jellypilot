@@ -9,7 +9,7 @@
     <string name="player_gestures_double_tap_detail">Back or forward 10 seconds</string>
     <string name="player_gestures_seek_title">Drag left or right</string>
     <string name="player_gestures_seek_detail">Release to seek; drag down to cancel</string>
-    <string name="player_gestures_seek_first_hint">Release to seek\nDrag down to cancel</string>
+    <string name="player_gestures_seek_first_hint">Release to seek · Drag down to cancel</string>
     <string name="player_gestures_brightness_title">Drag up or down on the left</string>
     <string name="player_gestures_brightness_detail">Adjust picture brightness</string>
     <string name="player_gestures_volume_title">Drag up or down on the right</string>

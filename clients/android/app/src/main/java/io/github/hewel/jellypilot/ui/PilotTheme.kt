@@ -119,7 +119,7 @@ internal val LocalPilotColors = staticCompositionLocalOf { LightPilot }
 internal val Typography.sectionHeading: TextStyle
   get() = titleSmall.copy(fontSize = 18.sp, lineHeight = 24.sp)
 
-// Cinema-only roles from Paper Mobile. Flat translucency avoids blurring the video Surface.
+// Compose supplies contrast above the native player's progressive video blur.
 internal object PilotPlayerTokens {
   val foreground = Color.White
   val secondary = Color.White.copy(alpha = 0.85f)
@@ -134,16 +134,29 @@ internal object PilotPlayerTokens {
   val backdrop = Color.Black.copy(alpha = 0.5f)
   val back = Color(0xFF0A0B0E).copy(alpha = 0.4f)
   val play = DarkColors.primary.copy(alpha = 0.65f)
-  val phoneVeil = Color.Black.copy(alpha = 0.24f)
-  val phonePanelSelected = Color.White.copy(alpha = 0.06f)
+  val active = Color(0xFFADB4FF)
+  val muted = Color(0xFFBEC1CE)
+  val phoneMeta = Color(0xFFE2E3E9)
+  val phoneOff = Color(0xFF858894)
+  val onControl = Color(0xFF0A0B0E)
+  val hud = Color(0xFF0C0D13).copy(alpha = 0.84f)
+  val subtle = Color.White.copy(alpha = 0.10f)
+  val track = Color.White.copy(alpha = 0.30f)
+  val played = listOf(Color(0xFF6366F1), Color(0xFF9FAAFF))
+  val phoneVeil = Color(0xFF030409).copy(alpha = 0.19f)
+  val phonePanelSelected = Color(0xFFE3E4FF).copy(alpha = 0.10f)
   val phoneFeedback = Color.Black.copy(alpha = 0.7f)
-  val gestureStep = Color.Black.copy(alpha = 0.65f)
-  val gestureRail = Color.White.copy(alpha = 0.25f)
-  val phoneRail = Color.White.copy(alpha = 0.25f)
-  val phoneTopScrim = listOf(0f to Color.Black.copy(alpha = 0.4f), 0.25f to Color.Black.copy(alpha = 0.3f),
-    0.5f to Color.Black.copy(alpha = 0.15f), 0.75f to Color.Black.copy(alpha = 0.04f), 1f to Color.Transparent)
-  val phoneBottomScrim = listOf(0f to Color.Transparent, 0.25f to Color.Black.copy(alpha = 0.14f),
-    0.5f to Color.Black.copy(alpha = 0.42f), 0.75f to Color.Black.copy(alpha = 0.64f), 1f to Color.Black.copy(alpha = 0.76f))
+  val seekDisc = Color(0xFF090A0F).copy(alpha = 0.52f)
+  val lockScrim = listOf(0f to Color(0xE606070C), 0.30f to Color(0xC406070C),
+    0.46f to Color(0x7D06070C), 0.71f to Color(0x0006070C))
+  val phoneTopScrim = listOf(0f to Color(0xB8020309), 0.4f to Color(0x61020309),
+    0.78f to Color(0x14020309), 1f to Color(0x00020309))
+  val phoneBottomScrim = listOf(0f to Color(0x0003040A), 0.18f to Color(0x2103040A),
+    0.48f to Color(0x7A03040A), 0.72f to Color(0xAA03040A), 1f to Color(0xD603040A))
+  val phoneSideScrim = listOf(0f to Color(0x0007080D), 0.15f to Color(0x2E07080D),
+    0.35f to Color(0xB5090A0F), 0.60f to Color(0xCB0A0B10), 1f to Color(0xDF0A0B10))
+  val phoneCornerScrim = listOf(0f to Color(0xD605060A), 0.28f to Color(0xB306070C),
+    0.53f to Color(0x4006070C), 0.71f to Color(0x0006070C))
   val topScrim = Color(0xFF0A0B0E).copy(alpha = 0.65f)
   val bottomScrim = listOf(0f to Color.Transparent, 0.35f to Color.Black.copy(alpha = 0.22f),
     0.65f to Color.Black.copy(alpha = 0.55f), 1f to Color.Black.copy(alpha = 0.82f))
