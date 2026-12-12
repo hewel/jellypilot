@@ -9,6 +9,7 @@ extensions.configure<com.android.build.api.dsl.LibraryExtension> {
   defaultConfig {
     minSdk = 26
     ndk { abiFilters += "arm64-v8a" }
+    consumerProguardFiles("consumer-rules.pro")
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17

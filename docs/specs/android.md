@@ -35,7 +35,9 @@ Dependency versions are authoritative in `clients/android/gradle/libs.versions.t
 | UniFFI | `0.32.1` (Cargo spec `0.32.0`) |
 | JNA (`jna` AAR) | `5.19.1` |
 | Target ABI | `arm64-v8a` only |
-| Native library packaging | Uncompressed (`useLegacyPackaging = false`), 16 KB ELF load-segment alignment, 16 KB ZIP alignment, debug symbols retained |
+| Native library packaging | Uncompressed (`useLegacyPackaging = false`), 16 KB ELF load-segment alignment and ZIP alignment. Debug APKs retain symbols; Release APKs ship stripped libraries with a separate symbol archive. |
+
+Release builds shrink code and resources while retaining the name-based UniFFI/JNA and MPV JNI entry points. A locally test-signed Release APK is not a distribution build. See the [Android build instructions](../guides/building-and-packaging.md#build-the-android-client) for installation and symbol files.
 
 The native `libmpv` pipeline (`clients/android/mpv/mpv-deps.json`) builds the pinned `mpv` fork as a shared library with Vulkan-first `gpu-next` and GLES fallback. Lua and curl are disabled, and the Android forced-demuxer-directory patch is applied. Transitive native pins are `ffmpeg 9.0`, `libplacebo 7.387.0`, `glslang 16.6.0`, `libass 0.17.5`, `dav1d 1.5.4`, and `mbedtls 3.6.7`. Text shaping and XML pins are `freetype2 2.14.3`, `fontconfig 2.18.2`, `fribidi 1.0.16`, `harfbuzz 14.3.1`, `libunibreak 7.0`, and `libxml2 2.15.3`.
 

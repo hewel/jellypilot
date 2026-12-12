@@ -288,7 +288,16 @@ cargo xtask android check
 cargo xtask android build
 ```
 
-Pass `--release` to `cargo xtask android build` for a release assembly. The debug APK is written to `clients/android/app/build/outputs/apk/debug/app-debug.apk`. You can also run individual stages with `cargo xtask android bindings`, `cargo xtask android rust [--release]`, and `cargo xtask android mpv`.
+The debug APK is written to `clients/android/app/build/outputs/apk/debug/app-debug.apk`. You can also run individual stages with `cargo xtask android bindings`, `cargo xtask android rust [--release]`, and `cargo xtask android mpv`.
+
+`cargo xtask android build --release` builds an optimized, unsigned APK by default. To test the same optimizations on a phone with the local debug signing certificate:
+
+```bash
+JELLYPILOT_ANDROID_TEST_SIGNING=1 cargo xtask android build --release
+adb install -r clients/android/app/build/outputs/apk/release/app-release.apk
+```
+
+Use this only for local testing, not distribution. An in-place update requires the same signing certificate and a compatible version code. Keep `clients/android/app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip` and `clients/android/app/build/outputs/mapping/release/mapping.txt` alongside the matching build for crash diagnosis. Neither file is needed on the device.
 
 ## Trigger manual test builds in GitHub Actions
 

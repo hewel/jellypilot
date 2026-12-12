@@ -136,7 +136,13 @@ fn rust(release: bool) -> Result<()> {
     RUST_TARGET,
   ]);
   if release {
-    command.arg("--release");
+    // Scope size tuning to the Android cdylib. Gradle archives the line tables
+    // before stripping the APK, leaving the staged library available to debuggers.
+    command
+      .arg("--release")
+      .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s")
+      .env("CARGO_PROFILE_RELEASE_LTO", "thin")
+      .env("CARGO_PROFILE_RELEASE_DEBUG", "line-tables-only");
   }
   let clang = toolchain::executable(
     &toolchain.llvm_bin_dir,

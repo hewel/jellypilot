@@ -132,6 +132,10 @@ androidComponents.onVariants { variant ->
   variant.androidTest?.sources?.assets?.addGeneratedSourceDirectory(stageTestMedia, StageTestMedia::outputDirectory)
 }
 
+androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
+  variant.packaging.jniLibs.keepDebugSymbols.add("**/*.so")
+}
+
 android {
   namespace = "io.github.hewel.jellypilot"
   compileSdk = 37
@@ -150,8 +154,20 @@ android {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
   }
+  buildTypes {
+    release {
+      isMinifyEnabled = true
+      isShrinkResources = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+      ndk.debugSymbolLevel = "FULL"
+      // Local upgrade tests only. Distribution builds must supply their own signature.
+      if (providers.environmentVariable("JELLYPILOT_ANDROID_TEST_SIGNING").orNull == "1") {
+        signingConfig = signingConfigs.getByName("debug")
+      }
+    }
+  }
   packaging {
-    jniLibs { useLegacyPackaging = false; keepDebugSymbols += "**/*.so" }
+    jniLibs { useLegacyPackaging = false }
     resources { merges += setOf("META-INF/AL2.0", "META-INF/LGPL2.1") }
   }
   lint { abortOnError = true; checkReleaseBuilds = true }
