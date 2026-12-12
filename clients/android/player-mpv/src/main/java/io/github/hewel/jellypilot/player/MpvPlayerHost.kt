@@ -3,9 +3,11 @@ package io.github.hewel.jellypilot.player
 import android.content.Context
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -124,8 +126,20 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
   private var pausedForCache = false
   private var eofReached = false
   private var surfaceAttached = false
+  private var videoBackdrop: VideoBackdrop? = null
+  private val framing = PictureFramingSession(
+    readSample = { MpvJni.nativePictureSample(handle, it) },
+    writeZoom = { MpvJni.nativeSetPropertyDouble(handle, "video-zoom", it) >= 0 },
+  )
   private data class TemporarySpeed(val token: Long, val generation: Long, val original: Double)
   private var temporarySpeed: TemporarySpeed? = null
+  private data class SubtitleSizeRequest(val generation: Long, val percent: Int)
+  private val subtitleSizeLock = Any()
+  private var pendingSubtitleSize: SubtitleSizeRequest? = null
+  private var subtitleSizeQueued = false
+  // The session preference stays in the snapshot even when native scale is
+  // temporarily neutral because there is no eligible track.
+  private var nativeSubtitleSizePercent: Int? = null
   private val subtitleTiming = SubtitleTimingSession()
   private data class TimingRequest(val context: SubtitleTimingContext, val tenths: Int, val epoch: Long)
   private val timingRequest = AtomicReference<TimingRequest?>(null)
@@ -190,6 +204,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     // after it must observe the revocation, not the stale snapshot value.
     admissionEligible = eligible
     if (!eligible) {
+      synchronized(subtitleSizeLock) { pendingSubtitleSize = null }
       timingEpoch.incrementAndGet()
       // Losing admission revokes play intent immediately, so a queued
       // play/load or a FILE_LOADED callback cannot resurrect it.
@@ -197,7 +212,10 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
     enqueue {
       if (released) return@enqueue
-      if (!eligible) restoreTemporarySpeed()
+      if (!eligible) {
+        restoreTemporarySpeed()
+        cancelPictureZoom()
+      }
       val wasEligible = current.admissionEligible
       if (!eligible && current.playWhenReady) {
         // Queued starts are revoked synchronously above. Admission-only policy
@@ -379,6 +397,37 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
   }
 
+  fun setPictureMode(generation: Long, mode: PictureMode) = changeFraming(generation) { select(mode) }
+
+  fun previewPictureZoom(generation: Long, zoom: Float) = changeFraming(generation) { previewZoom(zoom) }
+
+  fun finishPictureZoom(generation: Long, commit: Boolean) = changeFraming(generation) { finishZoom(commit) }
+
+  private fun changeFraming(generation: Long, change: PictureFramingSession.() -> Unit) = enqueue {
+    if (released || shuttingDown || !admissionEligible || current.generation != generation ||
+      liveStartedRecord()?.fileLoaded != true) return@enqueue
+    framing.change()
+    publishFraming()
+  }
+
+  private fun cancelPictureZoom() {
+    framing.finishZoom(commit = false)
+    publishFraming()
+  }
+
+  private fun publishFraming() {
+    if (current.pictureFraming != framing.state) mutate { copy(pictureFraming = framing.state) }
+  }
+
+  private fun refreshVideoGeometry() {
+    if (liveStartedRecord()?.fileLoaded != true) return
+    val aspect = MpvJni.nativeGetPropertyString(handle, "video-out-params/aspect")?.toDoubleOrNull() ?: return
+    val rotation = MpvJni.nativeGetPropertyString(handle, "video-out-params/rotate")?.toIntOrNull() ?: return
+    if (!aspect.isFinite() || aspect <= 0.0) return
+    framing.source(aspect, rotation)
+    publishFraming()
+  }
+
   override fun setPictureBrightness(percent: Int) {
     if (ifReleased("pictureBrightness")) return
     enqueue {
@@ -407,11 +456,34 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     mutate { copy(pictureBrightnessAvailable = true) }
   }
 
-  private fun writePictureBrightness(percent: Int): Boolean {
-    val gain = percent / 100.0
-    if (MpvJni.nativeSetPropertyString(handle, "glsl-shader-opts", "picture-dim/gain=$gain") < 0) return false
-    return readPictureBrightness() == percent
+  fun setVideoBackdrop(generation: Long, backdrop: VideoBackdrop?) = enqueue {
+    if (released || shuttingDown || current.generation != generation || current.status == PlayerStatus.IDLE ||
+      videoBackdrop == backdrop) return@enqueue
+    if (!writePictureOptions(current.pictureBrightnessPercent, backdrop)) {
+      mutate { copy(error = PlayerError.CommandFailed("videoBackdrop", "mpv rejected the video backdrop")) }
+    }
   }
+
+  // Setting glsl-shader-opts replaces the entire map. Always submit gain and the
+  // current mask together, including while paused or adjusting brightness.
+  private fun writePictureOptions(percent: Int, backdrop: VideoBackdrop?): Boolean {
+    val options = buildString {
+      append("picture-dim/gain=").append(percent / 100.0)
+      if (backdrop != null) {
+        append(",picture-dim/view_w=").append(backdrop.width)
+        append(",picture-dim/view_h=").append(backdrop.height)
+        append(",picture-dim/top_fade=").append(backdrop.top)
+        append(",picture-dim/bottom_fade=").append(backdrop.bottom)
+        append(",picture-dim/side_fade=").append(backdrop.side)
+      }
+    }
+    if (MpvJni.nativeSetPropertyString(handle, "glsl-shader-opts", options) < 0) return false
+    videoBackdrop = backdrop
+    return true
+  }
+
+  private fun writePictureBrightness(percent: Int): Boolean =
+    writePictureOptions(percent, videoBackdrop) && readPictureBrightness() == percent
 
   private fun readPictureBrightness(): Int? {
     val options = MpvJni.nativeGetPropertyString(handle, "glsl-shader-opts") ?: return null
@@ -452,6 +524,58 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
         }
       }
     }
+  }
+
+  override fun setSubtitleSize(generation: Long, percent: Int) {
+    synchronized(subtitleSizeLock) {
+      if (!canSetSubtitleSize(generation)) return
+      val stepped = ((percent.coerceIn(50, 200) + 5) / 10) * 10
+      val pending = pendingSubtitleSize
+      if (pending?.generation == generation && pending.percent == stepped) return
+      pendingSubtitleSize = SubtitleSizeRequest(generation, stepped)
+      // One posted preview and one in flight at most. The UI never waits for mpv.
+      if (!subtitleSizeQueued) {
+        subtitleSizeQueued = true
+        enqueue(::applySubtitleSizePreview)
+      }
+    }
+  }
+
+  private fun canSetSubtitleSize(generation: Long): Boolean {
+    val observed = current
+    return !released && !shuttingDown && admissionEligible &&
+      observed.generation == generation && observed.subtitleSizeAvailable
+  }
+
+  private fun applySubtitleSizePreview() {
+    val request = synchronized(subtitleSizeLock) {
+      subtitleSizeQueued = false
+      pendingSubtitleSize.also { pendingSubtitleSize = null }
+    } ?: return
+    if (!canSetSubtitleSize(request.generation) || liveStartedRecord()?.fileLoaded != true) return
+    val previous = current.subtitleSizePercent
+    if (writeSubtitleSize(request.percent)) {
+      if (request.percent != previous || current.subtitleSizeFailed) {
+        mutate { copy(subtitleSizePercent = request.percent, subtitleSizeFailed = false) }
+      }
+    } else {
+      // A write that succeeded without matching readback may already have
+      // changed the renderer. Restore the last confirmed setting if possible.
+      val restored = writeSubtitleSize(previous)
+      if (!current.subtitleSizeFailed || current.subtitleSizeAvailable != restored) {
+        mutate { copy(subtitleSizeAvailable = restored, subtitleSizeFailed = true) }
+      }
+    }
+  }
+
+  private fun writeSubtitleSize(percent: Int): Boolean {
+    if (nativeSubtitleSizePercent == percent) return true
+    val scale = percent / 100.0
+    if (MpvJni.nativeSetPropertyDouble(handle, SUBTITLE_SCALE, scale) < 0) return false
+    val observed = MpvJni.nativeGetPropertyString(handle, SUBTITLE_SCALE)?.toDoubleOrNull()
+    val confirmed = observed != null && abs(observed - scale) < 0.00001
+    nativeSubtitleSizePercent = if (confirmed) percent else null
+    return confirmed
   }
 
   override fun setSubtitleTiming(context: SubtitleTimingContext, offsetTenths: Int): Boolean {
@@ -516,7 +640,11 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     if (released) return
     enqueue {
       if (released) return@enqueue
-      MpvJni.nativeSetPropertyString(handle, "android-surface-size", "${width}x$height")
+      if (width > 0 && height > 0 &&
+        MpvJni.nativeSetPropertyString(handle, "android-surface-size", "${width}x$height") >= 0) {
+        framing.resize(width, height)
+        publishFraming()
+      }
     }
   }
 
@@ -534,6 +662,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
   override fun detachSurface() = runBlocking {
     if (released || !surfaceAttached) return@runBlocking
     restoreTemporarySpeed()
+    cancelPictureZoom()
     // Blocks until the mpv core confirms the VO released the ANativeWindow.
     MpvJni.nativeDetachSurface(handle)
     surfaceAttached = false
@@ -575,9 +704,13 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
           paused = true,
           pictureBrightnessPercent = 100,
           pictureBrightnessAvailable = false,
+          pictureFraming = PictureFraming(),
           volumeAvailable = false,
           speed = 1.0,
           tracks = emptyList(),
+          subtitleSizePercent = 100,
+          subtitleSizeAvailable = false,
+          subtitleSizeFailed = false,
           mediaId = null,
           generation = 0,
         )
@@ -746,6 +879,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
   private fun acceptLoad(request: MediaLoad, revision: Long) {
     restoreTemporarySpeed()
     clearSubtitleTiming()
+    if (current.subtitleSizeAvailable) mutate { copy(subtitleSizeAvailable = false) }
     if (active != null) {
       pending?.let { emitLoadRejected(it, RejectionReason.CANCELLED) }
       pending = request
@@ -847,8 +981,11 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     val startPaused = !wantPlay
     MpvJni.nativeSetPropertyFlag(handle, "pause", startPaused)
     // sub-delay is a persistent mpv option; every new media starts at zero,
-    // including a continuous episode replacement that keeps picture settings.
+    // including a continuous episode replacement that keeps player settings.
     MpvJni.nativeSetPropertyDouble(handle, "sub-delay", 0.0)
+    val subtitleSizeReset = writeSubtitleSize(100)
+    if (videoBackdrop != null) writePictureOptions(current.pictureBrightnessPercent, null)
+    framing.beginMedia(request.framingGroup)
 
     eofReached = false
     pausedForCache = false
@@ -856,6 +993,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     mutate {
       copy(
         status = PlayerStatus.LOADING,
+        pictureFraming = framing.state,
         seekable = false,
         playWhenReady = wantPlay,
         isPlaying = false,
@@ -864,6 +1002,8 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
         durationSeconds = null,
         bufferedPositionSeconds = null,
         tracks = emptyList(),
+        subtitleSizeAvailable = false,
+        subtitleSizeFailed = !subtitleSizeReset,
         videoWidth = 0,
         videoHeight = 0,
         mediaId = request.mediaId,
@@ -901,8 +1041,13 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     // event is deferred until its native lifetime provably ends.
     pending?.let { emitLoadRejected(it, RejectionReason.CANCELLED) }
     pending = null
-    if (!preserveSessionSettings) resetPictureSettings()
+    if (!preserveSessionSettings) {
+      videoBackdrop = null
+      resetPictureSettings()
+    }
     beginTeardown()
+    val subtitleSizeReset = writeSubtitleSize(100)
+    framing.reset(preserveMode = preserveSessionSettings)
     eofReached = false
     pausedForCache = false
     coreIdle = true
@@ -914,9 +1059,13 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
         isPlaying = false,
         paused = true,
         positionSeconds = 0.0,
+        pictureFraming = framing.state,
         durationSeconds = null,
         bufferedPositionSeconds = null,
         tracks = emptyList(),
+        subtitleSizePercent = if (preserveSessionSettings) subtitleSizePercent else 100,
+        subtitleSizeAvailable = false,
+        subtitleSizeFailed = !subtitleSizeReset,
         videoWidth = 0,
         videoHeight = 0,
         mediaId = null,
@@ -972,6 +1121,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
               seekable = false,
               isPlaying = false,
               tracks = emptyList(),
+              subtitleSizeAvailable = false,
               mediaId = null,
               generation = 0,
             )
@@ -1014,6 +1164,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
       // decorate the replacement's state.
       "time-pos" -> if (liveStartedRecord() != null) {
         mutate { copy(positionSeconds = value.coerceAtLeast(0.0)) }
+        if (current.isPlaying) samplePicture()
       }
       "duration" -> if (liveStartedRecord() != null) {
         mutate {
@@ -1056,6 +1207,20 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
   }
 
+  private fun samplePicture() {
+    if (!surfaceAttached || !admissionEligible || shuttingDown) return
+    val record = liveStartedRecord() ?: return
+    if (!record.fileLoaded || current.status == PlayerStatus.ENDED) return
+    val now = SystemClock.uptimeMillis()
+    framing.sampleIfDue(now)
+    publishFraming()
+    if (current.isPlaying) return
+    val retryAt = framing.pendingFirstFrameRetry?.takeIf { it > now } ?: return
+    handler.postAtTime({
+      if (active === record && framing.pendingFirstFrameRetry == retryAt && !current.isPlaying) samplePicture()
+    }, retryAt)
+  }
+
   private fun applyEvent(eventId: Int) {
     if (released) return
     when (eventId) {
@@ -1087,10 +1252,14 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
           seekable = MpvJni.nativeGetPropertyString(handle, "seekable") == "yes") }
         emit(PlayerEvent.FileLoaded(current.mediaId, current.generation))
         refreshTracks()
+        refreshVideoGeometry()
       }
-      // MPV_EVENT_VIDEO_RECONFIG is deliberately not surfaced: it signals an
-      // output reconfiguration, not a presented frame, so it cannot back a
-      // "first frame rendered" claim.
+      MPV_EVENT_VIDEO_RECONFIG -> refreshVideoGeometry()
+      MPV_EVENT_PLAYBACK_RESTART -> {
+        // The first decoded frame may already be visible during paused track setup.
+        refreshVideoGeometry()
+        samplePicture()
+      }
     }
   }
 
@@ -1118,6 +1287,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
             isPlaying = false,
             paused = true,
             tracks = emptyList(),
+            subtitleSizeAvailable = false,
             error = if (record.fileLoaded) PlayerError.PlaybackFailed(mediaId, "mpv error $error")
               else PlayerError.LoadFailed(mediaId, "mpv error $error"),
           )
@@ -1130,6 +1300,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
             isPlaying = false,
             paused = true,
             tracks = emptyList(),
+            subtitleSizeAvailable = false,
           )
         }
       }
@@ -1182,8 +1353,14 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
         )
       }
     }
-    if (tracks != current.tracks) {
-      mutate { copy(tracks = tracks) }
+    val selectedCodec = tracks.firstOrNull { it.kind == TrackKind.SUBTITLE && it.isSelected }?.codec
+    val sizeSupported = selectedCodec != null && selectedCodec !in NON_TEXT_SUBTITLE_CODECS
+    val sizeReady = writeSubtitleSize(if (sizeSupported) current.subtitleSizePercent else 100)
+    val sizeAvailable = sizeSupported && sizeReady
+    val sizeFailed = !sizeReady || (sizeAvailable && current.subtitleSizeAvailable && current.subtitleSizeFailed)
+    if (tracks != current.tracks || sizeAvailable != current.subtitleSizeAvailable ||
+      sizeFailed != current.subtitleSizeFailed) {
+      mutate { copy(tracks = tracks, subtitleSizeAvailable = sizeAvailable, subtitleSizeFailed = sizeFailed) }
     }
     subtitleTiming.select(current.generation, tracks, ::writeSubtitleTiming)
     publishSubtitleTiming()
@@ -1246,6 +1423,13 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     const val TAG = "MpvPlayerHost"
     const val BARRIER_TIMEOUT_MS = 5000
     const val REDACTED = "<redacted>"
+    const val SUBTITLE_SCALE = "sub-scale"
+    // mpv's sd_lavc scales bitmap rectangles around their centers, potentially
+    // clipping image-based overlays; this control adjusts text size only.
+    val NON_TEXT_SUBTITLE_CODECS = setOf(
+      "arib_caption", "dvb_subtitle", "dvb_teletext", "dvd_subtitle",
+      "hdmv_pgs_subtitle", "null", "pgs", "vobsub", "xsub",
+    )
 
     const val MPV_FORMAT_NONE = 0
     const val MPV_FORMAT_FLAG = 3
@@ -1253,6 +1437,8 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     const val MPV_FORMAT_DOUBLE = 5
 
     const val MPV_EVENT_FILE_LOADED = 8
+    const val MPV_EVENT_VIDEO_RECONFIG = 17
+    const val MPV_EVENT_PLAYBACK_RESTART = 21
 
     const val END_FILE_REASON_ERROR = 4
 

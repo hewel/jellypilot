@@ -20,12 +20,22 @@ data class PlayerHostConfig(
   val pauseWhenIneligible: Boolean = true,
 )
 
+/** Progressive blur extents in surface pixels. A negative side extent anchors the panel at the left. */
+data class VideoBackdrop(
+  val width: Int,
+  val height: Int,
+  val top: Int = 0,
+  val bottom: Int = 0,
+  val side: Int = 0,
+)
+
 /**
  * The Android libmpv playback host.
  *
  * Owns one libmpv instance, its event thread, and its render thread. All
- * methods are thread-safe; native work is serialized on a single executor, so
- * calls may be made from any thread and are executed in submission order.
+ * methods are thread-safe; native work is serialized on a single executor.
+ * Calls may be made from any thread and execute in submission order unless
+ * explicitly coalesced.
  *
  * Lifecycle: construct → use → [release]. The instance survives [detachSurface]
  * and can be re-attached later; only [release] destroys it.
@@ -101,8 +111,7 @@ interface PlayerHost {
    */
   fun seekTo(positionSeconds: Double)
 
-  /** Stops and unloads the current media; always accepted. */
-  /** Stops media; only a continuous in-player media replacement preserves brightness and speed. */
+  /** Stops and unloads media; only continuous in-player replacement preserves session adjustments. */
   fun stop(preserveSessionSettings: Boolean = false)
 
   /** Sets output volume 0–100 percent. */
@@ -122,6 +131,13 @@ interface PlayerHost {
    * [TRACK_ID_AUTO]. Only meaningful while media is loaded.
    */
   fun selectTrack(kind: TrackKind, mpvId: Int)
+
+  /**
+   * Requests a subtitle size of 50–200 percent in 10-point steps. The latest
+   * queued preview replaces earlier previews; stale media generations and
+   * unsupported selections are ignored. The snapshot reports native readback.
+   */
+  fun setSubtitleSize(generation: Long, percent: Int)
 
   /**
    * Requests an absolute subtitle offset in tenths, clamped to -100..100.

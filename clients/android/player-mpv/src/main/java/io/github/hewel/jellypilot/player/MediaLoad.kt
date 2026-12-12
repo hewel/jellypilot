@@ -64,4 +64,6 @@ data class MediaLoad(
   val httpHeaders: Map<String, String> = emptyMap(),
   /** External subtitles added with the load, in display order. */
   val externalSubtitles: List<ExternalSubtitle> = emptyList(),
+  /** Non-null for episodes that may share a framing hint during continuous playback. */
+  val framingGroup: String? = null,
 )

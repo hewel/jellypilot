@@ -1,0 +1,109 @@
+--- a/demux/demux.c
++++ b/demux/demux.c
+@@ -3687,7 +3687,9 @@
+     if (!force_format)
+         force_format = stream->demuxer;
+ 
+-    if (force_format && force_format[0] && !stream->is_directory) {
++    // Embedders that explicitly select a demuxer must not silently acquire
++    // directory playlist expansion and native-owned child lifetimes.
++    if (force_format && force_format[0]) {
+         check_levels = d_request;
+         if (force_format[0] == '+') {
+             force_format += 1;
+--- a/video/out/vo.h
++++ b/video/out/vo.h
+@@ -182,4 +182,5 @@
+ struct voctrl_screenshot {
+     bool scaled, subs, osd, high_bit_depth, native_csp;
++    bool picture_sample;
+     struct mp_image *res;
+ };
+--- a/player/command.c
++++ b/player/command.c
+@@ -7602,6 +7602,29 @@
+     mp_notify_property(mpctx, cmd->args[0].v.s);
+ }
+ 
++// Return only the small GPU readback. Never fall back to downloading an
++// entire hardware frame when the VO is unavailable or changing surfaces.
++static void cmd_picture_sample(void *p)
++{
++    struct mp_cmd_ctx *cmd = p;
++    struct vo *vo = cmd->mpctx->video_out;
++    struct voctrl_screenshot args = {.picture_sample = true};
++    if (vo && vo->config_ok)
++        vo_control(vo, VOCTRL_SCREENSHOT, &args);
++    struct mp_image *img = args.res;
++    if (!img || img->stride[0] != 4 * img->w) {
++        talloc_free(img);
++        cmd->success = false;
++        return;
++    }
++    node_init(&cmd->result, MPV_FORMAT_NODE_ARRAY, NULL);
++    node_array_add(&cmd->result, MPV_FORMAT_DOUBLE)->u.double_ = img->pts;
++    struct mpv_byte_array *data = node_array_add(&cmd->result, MPV_FORMAT_BYTE_ARRAY)->u.ba;
++    data->data = img->planes[0];
++    data->size = img->stride[0] * img->h;
++    talloc_steal(data, img);
++}
++
+ /* This array defines all known commands.
+  * The first field the command name used in libmpv and input.conf.
+  * The second field is the handler function (see mp_cmd_def.handler and
+@@ -7626,4 +7649,5 @@
+ const struct mp_cmd_def mp_cmds[] = {
+     { "ignore", cmd_ignore, .is_ignore = true, .is_noisy = true, },
++    { "jellypilot-picture-sample", cmd_picture_sample, .is_noisy = true },
+ 
+     { "seek", cmd_seek,
+--- a/video/out/vo_gpu_next.c
++++ b/video/out/vo_gpu_next.c
+@@ -1855,6 +1855,11 @@
+     struct mp_rect src, dst;
+     struct mp_osd_res osd;
+     vo_get_src_dst_rects(vo, &src, &dst, &osd);
++    // Zoom only the picture. Negative margins put subtitle anchors offscreen.
++    osd.ml = MPMAX(0, osd.ml);
++    osd.mr = MPMAX(0, osd.mr);
++    osd.mt = MPMAX(0, osd.mt);
++    osd.mb = MPMAX(0, osd.mb);
+     if (vo->dwidth && vo->dheight) {
+         gpu_ctx_resize(p->context, vo->dwidth, vo->dheight);
+         vo->want_redraw = true;
+@@ -1935,5 +1940,5 @@
+     update_options(vo);
+-    struct pl_render_params params = pars->params;
++    struct pl_render_params params = args->picture_sample ? pl_render_fast_params : pars->params;
+     params.info_callback = NULL;
+     params.skip_caching_single_frame = true;
+     params.preserve_mixing_cache = false;
+@@ -1997,6 +2002,11 @@
+         mp_rect_rotate(&src, src_w, src_h, mpi->params.rotate);
+         mp_rect_rotate(&dst, w, h, mpi->params.rotate);
+ 
++        // The detector measures fractions of each axis independently. Always
++        // sample the entire oriented source, not the current zoom rectangle.
++        if (args->picture_sample)
++            dst = (struct mp_rect) {0, 0, 256, 144};
++
+         osd = (struct mp_osd_res) {
+             .display_par = 1.0,
+             .w = mp_rect_w(dst),
+@@ -2078,5 +2088,7 @@
+ 
+     struct frame_priv *fp = mpi->priv;
+-    if (opts->blend_subs) {
++    if (args->picture_sample) {
++        image.num_overlays = 0;
++    } else if (opts->blend_subs) {
+         float w = pl_rect_w(opts->blend_subs == BLEND_SUBS_VIDEO ? image.crop : target.crop);
+         float h = pl_rect_h(opts->blend_subs == BLEND_SUBS_VIDEO ? image.crop : target.crop);
+@@ -2113,6 +2125,7 @@
+     if (!args->res)
+         goto done;
+ 
++    args->res->pts = mpi->pts;
+     args->res->params.color.primaries = target.color.primaries;
+     args->res->params.color.transfer = target.color.transfer;
+     args->res->params.repr.levels = target.repr.levels;

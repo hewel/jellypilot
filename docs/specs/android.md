@@ -39,7 +39,7 @@ Dependency versions are authoritative in `clients/android/gradle/libs.versions.t
 
 Release builds shrink code and resources while retaining the name-based UniFFI/JNA and MPV JNI entry points. A locally test-signed Release APK is not a distribution build. See the [Android build instructions](../guides/building-and-packaging.md#build-the-android-client) for installation and symbol files.
 
-The native `libmpv` pipeline (`clients/android/mpv/mpv-deps.json`) builds the pinned `mpv` fork as a shared library with Vulkan-first `gpu-next` and GLES fallback. Lua and curl are disabled, and the Android forced-demuxer-directory patch is applied. Transitive native pins are `ffmpeg 9.0`, `libplacebo 7.387.0`, `glslang 16.6.0`, `libass 0.17.5`, `dav1d 1.5.4`, and `mbedtls 3.6.7`. Text shaping and XML pins are `freetype2 2.14.3`, `fontconfig 2.18.2`, `fribidi 1.0.16`, `harfbuzz 14.3.1`, `libunibreak 7.0`, and `libxml2 2.15.3`.
+The native `libmpv` pipeline (`clients/android/mpv/mpv-deps.json`) builds the pinned `mpv` fork as a shared library with Vulkan-first `gpu-next` and GLES fallback. Lua and curl are disabled. The Android patch restricts forced directory demuxing, enables bounded picture sampling, and keeps subtitle margins on screen when zoomed. Transitive native pins are `ffmpeg 9.0`, `libplacebo 7.387.0`, `glslang 16.6.0`, `libass 0.17.5`, `dav1d 1.5.4`, and `mbedtls 3.6.7`. Text shaping and XML pins are `freetype2 2.14.3`, `fontconfig 2.18.2`, `fribidi 1.0.16`, `harfbuzz 14.3.1`, `libunibreak 1.3`, and `libxml2 2.15.3`.
 
 ## Shared SDK and Kotlin ownership
 
@@ -185,9 +185,9 @@ The device-local **Player gestures** switch defaults to on and includes a scroll
 
 The first horizontal drag shows a larger hint explaining release to seek and swipe down to cancel. The seek bubble tracks the finger horizontally and locks its vertical offset at gesture lock. It sits 36 dp above the touch point when space fits, otherwise below touch, or at top center. Explicit pause, focus or background loss, and media replacement revoke a pending seek transaction's permission to resume. Token and generation checks reject stale releases.
 
-### Output picture brightness shader
+### Video backdrop and picture brightness
 
-Picture brightness runs as an application-owned `OUTPUT` GLSL shader (`picture-dim.glsl` loaded via `glsl-shaders` and controlled via `glsl-shader-opts` parameter `picture-dim/gain`). It multiplies video RGB from 20 to 100 percent after video color management and before subtitle composition (`blend-subtitles=no`).
+The application-owned `OUTPUT` shader (`picture-dim.glsl`) applies the live video backdrop and picture brightness after color management and before subtitle composition (`blend-subtitles=no`). When controls are hidden, the renderer skips the blur passes. Picture brightness multiplies video RGB from 20 to 100 percent independently of the controls.
 
 - Brightness defaults to 100 percent and never modifies Android system or window brightness, Compose controls, or rendered subtitles.
 - Picture brightness and playback speed persist across continuous episode replacement and reset to defaults when exiting the player.

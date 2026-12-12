@@ -207,6 +207,7 @@ internal class MediaPlaybackCoordinator(
             MediaLoad(
               locator = MediaLocator.Remote(plan.streamUrl.value()),
               mediaId = plan.itemId,
+              framingGroup = plan.seriesId?.takeIf { plan.itemType == "Episode" && it.isNotBlank() },
               startPositionSeconds = plan.startPositionSeconds,
               startPaused = true,
               externalSubtitles = plan.externalSubtitles.map { NativeSubtitle(MediaLocator.Remote(it.url.value()), it.title, it.language) },

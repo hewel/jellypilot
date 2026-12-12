@@ -169,7 +169,13 @@ data class PlayerSnapshot(
   /** Confirmed application-owned output gain, not system brightness or calibrated luminance. */
   val pictureBrightnessPercent: Int = 100,
   val pictureBrightnessAvailable: Boolean = false,
+  val pictureFraming: PictureFraming = PictureFraming(),
   val tracks: List<PlayerTrack> = emptyList(),
+  /** Last confirmed subtitle size in this player session, retained while subtitles are off. */
+  val subtitleSizePercent: Int = 100,
+  val subtitleSizeAvailable: Boolean = false,
+  /** The native scale could not be confirmed; independent of playback and subtitle timing. */
+  val subtitleSizeFailed: Boolean = false,
   val subtitleTiming: SubtitleTimingState = SubtitleTimingState(),
   val videoWidth: Int = 0,
   val videoHeight: Int = 0,

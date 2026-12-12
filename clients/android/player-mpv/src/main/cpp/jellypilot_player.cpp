@@ -27,6 +27,7 @@
 #include <locale.h>
 
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -614,6 +615,32 @@ JNIEXPORT jint JNICALL JNI_FN(Command)(JNIEnv *env, jclass /*clazz*/,
   int result = mpv_command(instance->mpv, args);
   release_string_args(env, args, strings, len);
   return result;
+}
+
+JNIEXPORT jdouble JNICALL JNI_FN(PictureSample)(JNIEnv *env, jclass /*clazz*/,
+                                               jlong handle, jintArray pixels) {
+  PlayerInstance *instance = from_handle(handle);
+  if (!instance || !instance->mpv || !instance->surface) {
+    return NAN;
+  }
+  const char *args[] = {"jellypilot-picture-sample", nullptr};
+  mpv_node result{};
+  if (mpv_command_ret(instance->mpv, args, &result) < 0) {
+    return NAN;
+  }
+  const jsize count = env->GetArrayLength(pixels);
+  const auto *list = result.format == MPV_FORMAT_NODE_ARRAY ? result.u.list : nullptr;
+  double pts = NAN;
+  if (list && list->num == 2 && list->values[0].format == MPV_FORMAT_DOUBLE &&
+      list->values[1].format == MPV_FORMAT_BYTE_ARRAY) {
+    const auto *bytes = list->values[1].u.ba;
+    if (bytes->size == count * sizeof(jint)) {
+      env->SetIntArrayRegion(pixels, 0, count, static_cast<const jint *>(bytes->data));
+      pts = list->values[0].u.double_;
+    }
+  }
+  mpv_free_node_contents(&result);
+  return pts;
 }
 
 // Runs `loadfile` via mpv_command_ret so the accepted playlist_entry_id comes

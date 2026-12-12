@@ -14,6 +14,41 @@ import org.junit.runner.RunWith
 class PictureSettingsBoundaryTest {
   private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 
+  @Test fun nativeSamplingZoomsPastEncodedBarsAndOriginalResetsWhilePaused() {
+    val directory = File(instrumentation.targetContext.cacheDir, "picture-framing-${UUID.randomUUID()}")
+    val media = TestMedia.stage(instrumentation.context, "windowbox.mkv", directory)
+    val host = MpvPlayerHost(instrumentation.targetContext, PlayerHostConfig(directory.path))
+    val recorder = PlayerHostRecorder().also(host::addListener)
+    try {
+      ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        scenario.onActivity { activity -> activity.setContentView(MpvSurfaceView(activity).apply { attach(host) }) }
+        recorder.awaitEvent { it == PlayerEvent.SurfaceAttached }
+        host.load(MediaLoad(MediaLocator.LocalFile(media.path), "picture", 1, framingGroup = "series"))
+        val framed = recorder.awaitSnapshot { it.generation == 1L && it.isPlaying && it.pictureFraming.zoom > 1.1f }
+        assertEquals(PictureMode.SMART, framed.pictureFraming.mode)
+        host.pause()
+        recorder.awaitSnapshot { it.paused }
+        host.previewPictureZoom(1, 2f)
+        recorder.awaitSnapshot { it.pictureFraming.manual && it.pictureFraming.zoom == 2f }
+        host.finishPictureZoom(1, commit = false)
+        recorder.awaitSnapshot { !it.pictureFraming.manual && it.pictureFraming.zoom > 1.1f }
+        host.stop(preserveSessionSettings = true)
+        recorder.awaitEvent { it.ends(1) }
+        host.load(MediaLoad(MediaLocator.LocalFile(media.path), "next", 2, startPaused = true, framingGroup = "series"))
+        val next = recorder.awaitSnapshot { it.generation == 2L && it.paused && it.pictureFraming.zoom > 1.1f }
+        assertEquals(framed.pictureFraming.zoom, next.pictureFraming.zoom, 0.01f)
+        host.setPictureMode(2, PictureMode.ORIGINAL)
+        val restored = recorder.awaitSnapshot { it.pictureFraming.mode == PictureMode.ORIGINAL }
+        assertEquals(1f, restored.pictureFraming.zoom, 0f)
+        assertTrue(restored.paused)
+        assertNull(restored.error)
+      }
+    } finally {
+      host.release()
+      directory.deleteRecursively()
+    }
+  }
+
   @Test fun nativeGainClampsReadsBackAndResetsWithoutChangingPausedTracks() {
     val directory = File(instrumentation.targetContext.cacheDir, "picture-settings-${UUID.randomUUID()}")
     val media = TestMedia.stage(instrumentation.context, TestMedia.SAMPLE_ASSET, directory)
@@ -36,6 +71,11 @@ class PictureSettingsBoundaryTest {
         host.selectTrack(TrackKind.SUBTITLE, subtitle.mpvId)
         recorder.awaitSnapshot { it.tracks.any { track -> track.isSelected && track.mpvId == subtitle.mpvId } }
         for ((request, confirmed) in listOf(-5 to 20, 60 to 60, 250 to 100)) {
+          host.setVideoBackdrop(1, when (confirmed) {
+            20 -> VideoBackdrop(1920, 1080, top = 288, bottom = 470)
+            60 -> VideoBackdrop(1920, 1080, side = 1200)
+            else -> null
+          })
           host.setPictureBrightness(request)
           val updated = recorder.awaitSnapshot { it.pictureBrightnessPercent == confirmed }
           assertTrue(updated.paused)

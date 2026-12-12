@@ -231,8 +231,8 @@
       "note": "Same pinned fork revision as clients/desktop/embedded-mpv/source.json; keep both in sync when bumping."
     },
     "patch": {
-      "file": "clients/android/mpv/mpv-forced-demuxer-directory.patch",
-      "sha256": "0f21dc0891fbaa140daec964203f6c36ae54bcd63ad8936f104b8c6514da2ccf"
+      "file": "clients/android/mpv/mpv-android.patch",
+      "sha256": "4751e0f501b428abe280ec0d63eb31e7bd8a401d89b84b3a42b60af56522ccea"
     },
     "licenseFiles": ["Copyright", "LICENSE.GPL", "LICENSE.LGPL"],
     "mesonOptions": [

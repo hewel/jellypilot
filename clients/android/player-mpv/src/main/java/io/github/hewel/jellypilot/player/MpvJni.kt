@@ -59,6 +59,10 @@ internal object MpvJni {
   @JvmStatic
   external fun nativeDetachSurface(handle: Long)
 
+  /** Fills the reusable video-only sample, before zoom, output gain and subtitle composition. */
+  @JvmStatic
+  external fun nativePictureSample(handle: Long, pixels: IntArray): Double
+
   /** Runs a synchronous mpv command; returns an mpv_error code (0 = success). */
   @JvmStatic
   external fun nativeCommand(handle: Long, args: Array<String>): Int

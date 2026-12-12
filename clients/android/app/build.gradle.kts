@@ -111,6 +111,10 @@ abstract class StageTestMedia : DefaultTask() {
       "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
       "-disposition:a:0", "default", "-disposition:a:1", "0", sample.path,
     )
+    encode(
+      "-f", "lavfi", "-i", "testsrc2=size=208x108:rate=24", "-vf", "pad=256:144:24:18:black",
+      "-t", "12", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", output.resolve("windowbox.mkv").path,
+    )
     val hls = output.resolve("hls").apply { mkdirs() }
     encode("-i", sample.path, "-t", "8", "-map", "0:v:0", "-map", "0:a:0", "-c", "copy",
       "-hls_time", "2", "-hls_playlist_type", "vod", "-hls_segment_filename",

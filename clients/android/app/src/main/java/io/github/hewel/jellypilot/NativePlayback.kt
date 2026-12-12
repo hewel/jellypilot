@@ -478,6 +478,14 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
   fun mute(value: Boolean) { host?.setMuted(value) }
   fun speed(value: Double) { synchronized(policyLock) { speedGesture?.let { host?.endTemporarySpeed(it) }; speedGesture = null; host?.setSpeed(value) } }
   fun pictureBrightness(percent: Int) { host?.setPictureBrightness(percent) }
+  fun videoBackdrop(generation: Long, backdrop: VideoBackdrop?) { host?.setVideoBackdrop(generation, backdrop) }
+  fun pictureMode(generation: Long, mode: PictureMode) { host?.setPictureMode(generation, mode) }
+  fun previewPictureZoom(generation: Long, zoom: Float) { host?.previewPictureZoom(generation, zoom) }
+  fun finishPictureZoom(generation: Long, commit: Boolean) { host?.finishPictureZoom(generation, commit) }
+  fun subtitleSize(generation: Long, percent: Int) {
+    if (ready.value && admissionEligible) host?.setSubtitleSize(generation, percent)
+  }
+
   fun subtitleTiming(context: SubtitleTimingContext, offsetTenths: Int): Boolean = synchronized(policyLock) {
     if (!ready.value || !admissionEligible || snapshot.value.generation != context.generation) false
     else host?.setSubtitleTiming(context, offsetTenths) == true
@@ -621,6 +629,13 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
     val epoch = synchronized(surfaceLock) { ++surfaceEpoch }
     execute { synchronized(surfaceLock) {
       if (!closed.get() && surfaceEpoch == epoch && surface.isValid) host?.attachSurface(surface)
+    } }
+  }
+
+  fun resize(width: Int, height: Int) {
+    val epoch = synchronized(surfaceLock) { surfaceEpoch }
+    execute { synchronized(surfaceLock) {
+      if (!closed.get() && surfaceEpoch == epoch) host?.setSurfaceSize(width, height)
     } }
   }
 
