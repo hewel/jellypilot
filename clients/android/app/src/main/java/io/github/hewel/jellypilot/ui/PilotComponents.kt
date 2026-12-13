@@ -1,7 +1,7 @@
 package io.github.hewel.jellypilot.ui
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Easing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,9 +54,9 @@ internal fun Artwork(artwork: ArtworkUi?, title: String?, modifier: Modifier, ro
 }
 
 private val HeroBlur = HazeBlurStyle {
-  blurRadius(12.dp)
+  blurRadius(20.dp)
   noiseFactor(0f)
-  progressive(HazeProgressive.verticalGradient(easing = LinearEasing))
+  progressive(HazeProgressive.verticalGradient(easing = Easing { t -> t * (1.5f - 0.5f * t) }))
 }
 
 @Composable

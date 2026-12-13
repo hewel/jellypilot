@@ -3,6 +3,7 @@ package io.github.hewel.jellypilot.ui
 import android.os.Build
 import android.view.accessibility.AccessibilityManager
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.core.Easing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -16,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -30,6 +32,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeSourceRetention
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
@@ -42,6 +45,12 @@ import io.github.hewel.jellypilot.R
 /** End padding for a scrollable's content, not its viewport. Includes the system gesture area. */
 internal val LocalBottomNavInset = compositionLocalOf { 0.dp }
 internal val LocalBrowseBlurEnabled = compositionLocalOf { false }
+
+private val BottomEdgeBlur = HazeBlurStyle {
+  blurRadius(22.dp)
+  noiseFactor(0f)
+  progressive(HazeProgressive.verticalGradient(easing = Easing { t -> t * t }))
+}
 
 private val destinations = listOf(
   Destination.Home to R.drawable.ic_home_filled,
@@ -80,14 +89,18 @@ internal fun BrowseViewport(
     )
   }
   val backdrop = if (useBlur) rememberHazeState() else null
+  val capsule = if (useBlur) rememberHazeState() else null
   BoxWithConstraints(modifier) {
-    // The dock is a sibling of its source so its labels and touch feedback stay sharp.
     val page = if (backdrop == null) Modifier else Modifier.hazeSource(backdrop).background(background)
     CompositionLocalProvider(LocalBottomNavInset provides inset, LocalBrowseBlurEnabled provides useBlur) {
-      Box(Modifier.fillMaxSize().then(page)) {
-        content()
-        Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(inset).background(bottomFade))
-      }
+      Box(Modifier.fillMaxSize().then(page), content = content)
+    }
+    // Sample only the softened bottom strip for the capsule. Its foreground is never a source.
+    val edge = if (backdrop != null && capsule != null) {
+      Modifier.clipToBounds().hazeSource(capsule).hazeBlur(input = backdrop.browseInput(), style = BottomEdgeBlur)
+    } else Modifier
+    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(inset + 16.dp).then(edge)) {
+      Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(inset).background(bottomFade))
     }
     val margin = if (maxWidth < 360.dp || enlarged) 12.dp else 16.dp
     val palette = LocalPilotColors.current.navigation
@@ -95,7 +108,7 @@ internal fun BrowseViewport(
       Modifier.align(Alignment.BottomCenter).padding(horizontal = margin).padding(bottom = safe)
         .fillMaxWidth().heightIn(min = minHeight).height(IntrinsicSize.Min)
         .onSizeChanged { height = with(density) { it.height.toDp() } }
-        .navigationSurface(palette, backdrop).selectableGroup().padding(horizontal = 9.dp),
+        .navigationSurface(palette, capsule).selectableGroup().padding(horizontal = 9.dp),
     ) {
       destinations.forEach { (destination, filled) ->
         val active = dock == destination
@@ -125,7 +138,7 @@ private fun Modifier.navigationSurface(colors: BottomNavColors, backdrop: HazeSt
 
   val style = remember(colors) {
     HazeBlurStyle {
-      blurRadius(8.dp)
+      blurRadius(10.dp)
       noiseFactor(0.025f)
       backgroundColor(colors.solid)
       colorEffects(listOf(HazeColorEffect.tint(colors.tint)))
