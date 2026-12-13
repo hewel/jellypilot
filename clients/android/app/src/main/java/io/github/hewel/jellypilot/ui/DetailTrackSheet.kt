@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -47,7 +48,9 @@ internal fun DetailTrackSheet(audio: Boolean, tracks: DetailTracksUi?, close: ()
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
           Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(stringResource(if (audio) R.string.audio_tracks else R.string.subtitle_tracks),
-              Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+              Modifier.semantics { heading() },
+              style = if (LocalConfiguration.current.smallestScreenWidthDp < 600) LocalPilotSheetTitle.current
+                else MaterialTheme.typography.titleMedium)
             if (tracks != null && !tracks.busy && tracks.error == null) Text(
               pluralStringResource(if (audio) R.plurals.player_audio_track_count else R.plurals.player_subtitle_track_count, options.size, options.size),
               style = MaterialTheme.typography.bodySmall, color = LocalPilotColors.current.insetMetadata,

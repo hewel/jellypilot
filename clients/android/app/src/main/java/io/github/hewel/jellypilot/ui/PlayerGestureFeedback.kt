@@ -29,7 +29,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
@@ -177,7 +176,7 @@ private fun ScrubFeedback(value: GestureFeedback.Seek, bounds: GestureBounds, sh
     verticalArrangement = Arrangement.spacedBy(6.dp)) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
       Text(clock, modifier = Modifier.align(Alignment.CenterVertically),
-        style = gestureInk(28.sp, 32.sp, FontWeight.SemiBold), color = PilotPlayerTokens.foreground)
+        style = gestureInk(28.sp, 32.sp), color = PilotPlayerTokens.foreground)
       if (!value.cancelled) Text(stringResource(R.string.gesture_seek_seconds, signedSeconds(value.target - value.origin)),
         modifier = Modifier.align(Alignment.CenterVertically), style = gestureInk(16.sp, 20.sp), color = PilotPlayerTokens.active)
     }
@@ -281,13 +280,12 @@ private fun Modifier.gestureWash(width: Float, height: Float, stops: Array<Pair<
 }
 
 @Composable
-private fun gestureInk(size: TextUnit, line: TextUnit, weight: FontWeight = GestureWeight, shadowed: Boolean = true) =
-  MaterialTheme.typography.labelLarge.copy(fontSize = size, lineHeight = line, fontWeight = weight, fontFeatureSettings = "tnum",
+private fun gestureInk(size: TextUnit, line: TextUnit, shadowed: Boolean = true) =
+  MaterialTheme.typography.labelLarge.copy(fontSize = size, lineHeight = line, fontFeatureSettings = "tnum",
     shadow = if (shadowed) with(LocalDensity.current) { Shadow(InkShadow, Offset(0f, 1.dp.toPx()), 3.dp.toPx()) } else null)
 
 internal fun signedSeconds(value: Double) = (if (value < 0) "−" else "+") + abs(value).roundToInt()
 
-private val GestureWeight = FontWeight(550)
 private val GestureMetadata = Color(0xFFE2E3E9)
 private val InkShadow = Color.Black.copy(alpha = 0.64f)
 private val StepSweep = Color(0xFF0A0B0E).copy(alpha = 0.36f)

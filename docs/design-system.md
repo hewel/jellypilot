@@ -19,7 +19,7 @@ The design system enforces these baseline constraints across all desktop screens
 
 ## Android phone surfaces
 
-The Android client uses the same bundled typefaces and Reicon artwork, with a lighter hierarchy for phone viewing distances. Page titles use 24/32 sp at weight 550. Section headings use 18/24 sp at 450. Actions use 500, poster titles use 14/20 sp at 400, and secondary captions and navigation labels use 12/16 sp at 400. The selected destination changes icon silhouette and color, not text weight.
+Android calibrates the bundled fonts independently. In Manrope V5 / MiSans VF `wght` values, phone popup sheet and player panel titles use 300/270 at 20/24 sp, lighter than regular text (400/330). Poster titles use regular at 14/20 sp, captions and navigation labels at 12/16 sp. Section headings (18/24 sp) and unselected player options use 400/360, actions use 450/430, and page titles (24/32 sp) and selected player options use 480/430. The selected destination changes icon silhouette and color, not text weight.
 
 - Keep 16 dp page margins, 12 dp gaps and corners on artwork, and 48 dp minimum interaction targets. Let text wrap and move controls to a new line before reducing target sizes.
 - Home and Detail use full-width artwork and a dark contrast gradient behind white text in both themes. Across the lower 55% of the artwork, increase blur from 0 to 20 dp, building more quickly at first and easing toward the bottom. Keep the top sharp and apply no grain to the artwork. Rounded tablet Heroes and Detail previews use the same blur within their bounds. Titles, logos, controls and shelf cards stay sharp.

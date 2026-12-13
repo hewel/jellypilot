@@ -40,8 +40,7 @@ internal fun PlayerPanelHeader(title: String, caption: String?, actions: PlayerP
       }
     }
     val copy = Modifier.weight(1f).padding(start = if (phone && actions.back == null) 14.dp else 0.dp)
-    val titleStyle = if (phone) MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp, lineHeight = 24.sp)
-      else MaterialTheme.typography.titleLarge
+    val titleStyle = if (phone) LocalPilotSheetTitle.current else MaterialTheme.typography.titleLarge
     if (phone && LocalDensity.current.fontScale <= 1.3f) {
       Row(copy, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.semantics { heading() }, style = titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)

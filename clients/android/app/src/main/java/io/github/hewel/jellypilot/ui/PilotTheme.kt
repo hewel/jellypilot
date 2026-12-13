@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -115,6 +116,7 @@ private val LightPilot = PilotColors(
   ),
 )
 internal val LocalPilotColors = staticCompositionLocalOf { LightPilot }
+internal val LocalPilotSheetTitle = staticCompositionLocalOf { TextStyle.Default }
 
 internal val Typography.sectionHeading: TextStyle
   get() = titleSmall.copy(fontSize = 18.sp, lineHeight = 24.sp)
@@ -164,22 +166,37 @@ internal object PilotPlayerTokens {
   val touchTarget = 48.dp
 }
 
+private const val Manrope = "fonts/ManropeV5VF.ttf"
+private const val MiSans = "fonts/MiSansVF.ttf"
+
+// Android matches on style weight; each font's wght axis controls the actual strokes.
+private enum class BrandRole(val style: Int, val manrope: Int, val miSans: Int) {
+  SheetTitle(300, 300, 270),
+  Regular(400, 400, 330),
+  Emphasis(450, 400, 360),
+  Action(500, 450, 430),
+  Heading(550, 480, 430),
+}
+
 @Composable
 internal fun PilotTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
   val assets = LocalContext.current.applicationContext.assets
-  val chinese = LocalConfiguration.current.locales[0].language == "zh"
-  val typography = remember(assets, chinese) {
+  val chinese = Build.VERSION.SDK_INT < 29 && LocalConfiguration.current.locales[0].language == "zh"
+  val (typography, sheetTitle) = remember(assets, chinese) {
     val faces = if (Build.VERSION.SDK_INT >= 29) brandFaces(assets) else null
-    val path = if (chinese) "fonts/MiSansVF.ttf" else "fonts/ManropeV5VF.ttf"
-    fun face(weight: Int): TextStyle {
-      val family = faces?.getValue(weight) ?: FontFamily(Font(path, assets, FontWeight(weight)))
-      return TextStyle(fontFamily = family, fontWeight = FontWeight(weight))
+    fun face(role: BrandRole): TextStyle {
+      val weight = FontWeight(role.style)
+      val family = faces?.getValue(role) ?: FontFamily(Font(
+        if (chinese) MiSans else Manrope, assets, weight,
+        variationSettings = FontVariation.Settings(FontVariation.weight(if (chinese) role.miSans else role.manrope)),
+      ))
+      return TextStyle(fontFamily = family, fontWeight = weight)
     }
     fun TextStyle.at(size: Int, line: Int) = copy(fontSize = size.sp, lineHeight = line.sp)
-    val regular = face(400)
-    val emphasis = face(450)
-    val action = face(500)
-    val heading = face(550)
+    val regular = face(BrandRole.Regular)
+    val emphasis = face(BrandRole.Emphasis)
+    val action = face(BrandRole.Action)
+    val heading = face(BrandRole.Heading)
     Typography(
       displayLarge = heading.at(40, 48), displayMedium = heading.at(36, 44),
       displaySmall = heading.at(32, 40), headlineLarge = heading.at(32, 40),
@@ -189,9 +206,12 @@ internal fun PilotTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composa
       bodyMedium = regular.at(14, 20), bodySmall = regular.at(12, 16),
       labelLarge = action.at(14, 20), labelMedium = emphasis.at(12, 16),
       labelSmall = regular.at(12, 16),
-    )
+    ) to face(BrandRole.SheetTitle).at(20, 24)
   }
-  CompositionLocalProvider(LocalPilotColors provides if (dark) DarkPilot else LightPilot) {
+  CompositionLocalProvider(
+    LocalPilotColors provides if (dark) DarkPilot else LightPilot,
+    LocalPilotSheetTitle provides sheetTitle,
+  ) {
     MaterialTheme(
       colorScheme = if (dark) DarkColors else LightColors,
       typography = typography,
@@ -207,27 +227,29 @@ internal fun PilotTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composa
 
 // Compose wraps an already-loaded Typeface as-is. Android's family matcher also
 // groups weights by hundreds, so 400/450 and 500/550 must have distinct chains.
-private var cachedBrandFaces: Map<Int, FontFamily>? = null
+private var cachedBrandFaces: Map<BrandRole, FontFamily>? = null
 
 @RequiresApi(29)
 @Synchronized
-private fun brandFaces(assets: AssetManager): Map<Int, FontFamily> {
+private fun brandFaces(assets: AssetManager): Map<BrandRole, FontFamily> {
   cachedBrandFaces?.let { return it }
-  fun regular(path: String) = PlatformFont.Builder(assets, path)
-    .setWeight(400).setFontVariationSettings("'wght' 400").build()
-  fun PlatformFont.family(weight: Int): PlatformFontFamily {
-    if (weight == 400) return PlatformFontFamily.Builder(this).build()
-    val builder = if (Build.VERSION.SDK_INT >= 31) PlatformFont.Builder(this) else PlatformFont.Builder(buffer)
-    val font = builder.setWeight(weight).setFontVariationSettings("'wght' $weight").build()
+  fun PlatformFont.Builder.buildFace(role: BrandRole, axis: Int) =
+    setWeight(role.style).setFontVariationSettings("'wght' $axis").build()
+
+  fun PlatformFont.family(role: BrandRole, axis: Int): PlatformFontFamily {
+    val font = if (role == BrandRole.Regular) this else {
+      val builder = if (Build.VERSION.SDK_INT >= 31) PlatformFont.Builder(this) else PlatformFont.Builder(buffer)
+      builder.buildFace(role, axis)
+    }
     return PlatformFontFamily.Builder(font).build()
   }
   // Every variation shares the asset's original buffer across Activity recreations.
-  val latin = regular("fonts/ManropeV5VF.ttf")
-  val han = regular("fonts/MiSansVF.ttf")
-  return listOf(400, 450, 500, 550).associateWith { weight ->
-    FontFamily(Typeface.CustomFallbackBuilder(latin.family(weight))
-      .addCustomFallback(han.family(weight))
-      .setStyle(FontStyle(weight, FontStyle.FONT_SLANT_UPRIGHT))
+  val latin = PlatformFont.Builder(assets, Manrope).buildFace(BrandRole.Regular, BrandRole.Regular.manrope)
+  val han = PlatformFont.Builder(assets, MiSans).buildFace(BrandRole.Regular, BrandRole.Regular.miSans)
+  return BrandRole.entries.associateWith { role ->
+    FontFamily(Typeface.CustomFallbackBuilder(latin.family(role, role.manrope))
+      .addCustomFallback(han.family(role, role.miSans))
+      .setStyle(FontStyle(role.style, FontStyle.FONT_SLANT_UPRIGHT))
       .setSystemFallback("sans-serif").build())
   }.also { cachedBrandFaces = it }
 }

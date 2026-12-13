@@ -192,7 +192,7 @@ private fun ContinueCard(item: MediaUi, model: AppViewModel, enabled: Boolean) {
         enabled && item.playable && !item.updating, circle = true, modifier = Modifier.align(Alignment.Center))
     }
     Text(item.seriesTitle ?: item.title, maxLines = if (enlarged) Int.MAX_VALUE else 1,
-      overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+      overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
     val episode = item.episodeCode
     val remaining = remainingTime(item)
     val caption = listOfNotNull(
@@ -213,7 +213,7 @@ private fun HomeShelfSheet(row: HomeRowUi, model: AppViewModel, close: () -> Uni
     BoxWithConstraints(Modifier.fillMaxWidth()) {
       Column(Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.88f)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-          Text(row.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+          Text(row.title, Modifier.weight(1f), style = LocalPilotSheetTitle.current)
           IconButton(onClick = close) { PilotIcon(R.drawable.ic_x, stringResource(R.string.close)) }
         }
         LazyColumn(Modifier.weight(1f, fill = false), contentPadding = PaddingValues(bottom = 12.dp)) {
