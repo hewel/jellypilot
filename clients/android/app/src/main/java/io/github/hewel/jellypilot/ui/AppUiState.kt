@@ -8,7 +8,7 @@ import io.github.hewel.jellypilot.ffi.ProfileScopeRef
 internal enum class Destination(@StringRes val title: Int, @DrawableRes val icon: Int) {
   Home(R.string.home, R.drawable.ic_home),
   Lists(R.string.personal_lists, R.drawable.ic_bookmark),
-  Library(R.string.library, R.drawable.ic_grid),
+  Library(R.string.library, R.drawable.ic_library),
   Search(R.string.search, R.drawable.ic_search),
   Account(R.string.account, R.drawable.ic_user),
 }

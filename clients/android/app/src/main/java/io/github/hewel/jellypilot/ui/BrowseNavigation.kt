@@ -55,7 +55,7 @@ private val BottomEdgeBlur = HazeBlurStyle {
 private val destinations = listOf(
   Destination.Home to R.drawable.ic_home_filled,
   Destination.Lists to R.drawable.ic_bookmark_filled,
-  Destination.Library to R.drawable.ic_grid_filled,
+  Destination.Library to R.drawable.ic_library_filled,
   Destination.Account to R.drawable.ic_user_filled,
 )
 
