@@ -119,7 +119,6 @@ internal val LocalPilotColors = staticCompositionLocalOf { LightPilot }
 internal val Typography.sectionHeading: TextStyle
   get() = titleSmall.copy(fontSize = 18.sp, lineHeight = 24.sp)
 
-// Compose supplies contrast above the native player's progressive video blur.
 internal object PilotPlayerTokens {
   val foreground = Color.White
   val secondary = Color.White.copy(alpha = 0.85f)

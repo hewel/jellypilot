@@ -184,25 +184,18 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
       val topShade = if (phone) 112.dp else 96.dp
       val bottomShade = if (phone) maxOf(188.dp, bottomHeight + 72.dp) else maxOf(230.dp, bottomHeight + 40.dp)
       val sideShade = minOf(maxWidth, if (maxWidth < 720.dp) 490.dp else 545.dp)
-      // SurfaceView is composited outside Compose. Send only the scrim geometry;
-      // mpv filters the live image before it draws subtitles.
-      val width = constraints.maxWidth
-      val height = constraints.maxHeight
-      val backdrop = remember(width, height, density, controls, panel != null, phone, rtl, bottomShade) {
-        with(density) {
-          when {
-            phone && landscape && panel != null -> VideoBackdrop(width, height,
-              side = sideShade.roundToPx() * if (rtl) -1 else 1)
-            controls && panel == null -> VideoBackdrop(width, height, top = minOf(topShade.roundToPx(), height / 2),
-              bottom = minOf(bottomShade.roundToPx(), height / 2))
-            else -> null
-          }
+      // Only landscape phone panels need mpv to soften the video beneath Compose.
+      if (phone && landscape && panel != null) {
+        val generation = snapshot.generation
+        val side = with(density) { sideShade.roundToPx() } * if (rtl) -1 else 1
+        val radius = with(density) { 16.dp.toPx() }
+        val preview = panel.isSubtitlePreview
+        LaunchedEffect(player, generation, side, radius, preview) {
+          player.videoBackdrop(generation, VideoBackdrop(side, radius, preview))
         }
-      }
-      val generation = snapshot.generation
-      LaunchedEffect(player, generation, backdrop) { player.videoBackdrop(generation, backdrop) }
-      DisposableEffect(player, generation) {
-        onDispose { player.videoBackdrop(generation, null) }
+        DisposableEffect(player, generation) {
+          onDispose { player.videoBackdrop(generation, null) }
+        }
       }
       val gestureBounds = playerGestureBounds(maxWidth.value, maxHeight.value)
       val feedbackBounds = playerGestureBounds(maxWidth.value, maxHeight.value, minimumEdge = 0f)

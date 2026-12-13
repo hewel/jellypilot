@@ -44,7 +44,7 @@ internal class PlayerChromeState(visible: Boolean, paused: Boolean) {
     reveal()
   }
   fun back() {
-    if (panel == PlayerPanel.SubtitleTiming || panel == PlayerPanel.SubtitleSize) {
+    if (panel?.isSubtitlePreview == true) {
       restoreRow = panel
       panel = PlayerPanel.Subtitles
       interacted()

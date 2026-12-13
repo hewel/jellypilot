@@ -59,7 +59,101 @@
      { "seek", cmd_seek,
 --- a/video/out/vo_gpu_next.c
 +++ b/video/out/vo_gpu_next.c
-@@ -1855,6 +1855,11 @@
+@@ -137,5 +137,10 @@
+     pl_gpu gpu;
+     pl_renderer rr;
++    pl_renderer panel_rr;
++    pl_tex panel_fbo;
++    const struct pl_hook *panel_hook;
++    bool preview_subs;
++    bool reported_dim_error;
+     pl_queue queue;
+     pl_swapchain sw;
+     pl_fmt osd_fmt[SUBBITMAP_COUNT];
+@@ -1347,6 +1352,58 @@
+ static void update_hook_opts_dynamic(struct priv *p, const struct pl_hook *hook,
+                                      const struct mp_image *mpi);
+ 
++// OUTPUT precedes target overlays. Render to a sampleable surface first so
++// the panel can soften subtitles without moving them out of letterbox bars.
++// A separate renderer keeps this pass out of video peak detection and mixing.
++static bool render_panel(struct priv *p, const struct pl_frame_mix *mix,
++                         const struct pl_frame *target,
++                         const struct pl_render_params *params)
++{
++    const struct pl_tex_params *out = &target->planes[0].texture->params;
++    const int caps = PL_FMT_CAP_LINEAR | PL_FMT_CAP_BLENDABLE | PL_FMT_CAP_BLITTABLE;
++    pl_fmt fmt = out->format;
++    if ((fmt->caps & caps) != caps) {
++        // An EGL default framebuffer need not have a sampleable format.
++        fmt = fmt->component_depth[0] > 8
++            ? pl_find_fmt(p->gpu, PL_FMT_FLOAT, 4, 16, 0, caps)
++            : pl_find_fmt(p->gpu, PL_FMT_UNORM, 4, 8, 0, caps);
++    }
++    if (!fmt || !pl_tex_recreate(p->gpu, &p->panel_fbo, pl_tex_params(
++            .w = out->w, .h = out->h, .format = fmt,
++            .renderable = true, .sampleable = true, .blit_dst = true)))
++        return false;
++    if (!p->panel_rr)
++        p->panel_rr = pl_renderer_create(p->pllog, p->gpu);
++    if (!p->panel_rr)
++        return false;
++
++    struct pl_frame video = *target;
++    video.planes[0].texture = p->panel_fbo;
++    video.planes[0].flipped = false;
++    if (p->preview_subs)
++        video.num_overlays = 0;
++    if (!pl_render_image_mix(p->rr, mix, &video, params))
++        return false;
++
++    // The first pass already applied the crop, rotation, color conversion
++    // and picture gain. Filter the whole display at 1:1, including margins.
++    struct pl_frame surface = {
++        .num_planes = 1, .planes = {video.planes[0]},
++        .repr = target->repr, .color = target->color,
++    };
++    struct pl_frame screen = surface;
++    screen.planes[0] = target->planes[0];
++    if (p->preview_subs) {
++        screen.overlays = target->overlays;
++        screen.num_overlays = target->num_overlays;
++    }
++    struct pl_render_params blur = pl_render_fast_params;
++    blur.hooks = &p->panel_hook;
++    blur.num_hooks = 1;
++    return pl_render_image(p->panel_rr, &surface, &screen, &blur) &&
++           !(pl_renderer_get_errors(p->panel_rr).errors & PL_RENDER_ERR_HOOKS);
++}
++
+ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+ {
+     struct priv *p = vo->priv;
+@@ -1772,5 +1829,22 @@
+     // Render frame
+     stats_time_start(p->stats, "render");
+-    bool render_ok = pl_render_image_mix(p->rr, &mix, &target, &params);
++    bool render_ok = false;
++    if (p->panel_hook && mix.num_frames) {
++        render_ok = render_panel(p, &mix, &target, &params);
++        if (!render_ok) {
++            MP_WARN(vo, "Panel filtering unavailable; keeping the unfiltered frame.\n");
++            p->panel_hook = NULL;
++            pl_renderer_destroy(&p->panel_rr);
++            pl_tex_destroy(p->gpu, &p->panel_fbo);
++        }
++    }
++    if (!render_ok)
++        render_ok = pl_render_image_mix(p->rr, &mix, &target, &params);
++    // A panel error must not disable video brightness in the app.
++    if (!p->reported_dim_error &&
++        (pl_renderer_get_errors(p->rr).errors & PL_RENDER_ERR_HOOKS)) {
++        MP_ERR(vo, "JellyPilot picture dim failed.\n");
++        p->reported_dim_error = true;
++    }
+     stats_time_end(p->stats, "render");
+     if (!render_ok) {
+@@ -1855,6 +1929,11 @@
      struct mp_rect src, dst;
      struct mp_osd_res osd;
      vo_get_src_dst_rects(vo, &src, &dst, &osd);
@@ -71,14 +165,14 @@
      if (vo->dwidth && vo->dheight) {
          gpu_ctx_resize(p->context, vo->dwidth, vo->dheight);
          vo->want_redraw = true;
-@@ -1935,5 +1940,5 @@
+@@ -1935,5 +2014,5 @@
      update_options(vo);
 -    struct pl_render_params params = pars->params;
 +    struct pl_render_params params = args->picture_sample ? pl_render_fast_params : pars->params;
      params.info_callback = NULL;
      params.skip_caching_single_frame = true;
      params.preserve_mixing_cache = false;
-@@ -1997,6 +2002,11 @@
+@@ -1997,6 +2076,11 @@
          mp_rect_rotate(&src, src_w, src_h, mpi->params.rotate);
          mp_rect_rotate(&dst, w, h, mpi->params.rotate);
  
@@ -90,7 +184,7 @@
          osd = (struct mp_osd_res) {
              .display_par = 1.0,
              .w = mp_rect_w(dst),
-@@ -2078,5 +2088,7 @@
+@@ -2078,5 +2162,7 @@
  
      struct frame_priv *fp = mpi->priv;
 -    if (opts->blend_subs) {
@@ -99,7 +193,7 @@
 +    } else if (opts->blend_subs) {
          float w = pl_rect_w(opts->blend_subs == BLEND_SUBS_VIDEO ? image.crop : target.crop);
          float h = pl_rect_h(opts->blend_subs == BLEND_SUBS_VIDEO ? image.crop : target.crop);
-@@ -2113,6 +2125,7 @@
+@@ -2113,6 +2199,7 @@
      if (!args->res)
          goto done;
  
@@ -107,3 +201,41 @@
      args->res->params.color.primaries = target.color.primaries;
      args->res->params.color.transfer = target.color.transfer;
      args->res->params.repr.levels = target.repr.levels;
+@@ -2490,4 +2577,6 @@
+     pl_queue_destroy(&p->queue); // destroy this first
++    pl_renderer_destroy(&p->panel_rr);
++    pl_tex_destroy(p->gpu, &p->panel_fbo);
+     for (int i = 0; i < MP_ARRAY_SIZE(p->osd_state.entries); i++)
+         pl_tex_destroy(p->gpu, &p->osd_state.entries[i].tex);
+     for (int i = 0; i < p->num_sub_tex; i++)
+@@ -3002,10 +3091,29 @@
+     pars->params.num_hooks = 0;
++    p->panel_hook = NULL;
+     const struct pl_hook *hook;
+     for (int i = 0; opts->user_shaders && opts->user_shaders[i]; i++) {
+         if ((hook = load_hook(p, opts->user_shaders[i]))) {
+-            MP_TARRAY_APPEND(p, p->hooks, pars->params.num_hooks, hook);
+             update_hook_opts(p, opts->user_shader_opts, opts->user_shaders[i], hook);
++            // The panel shader is not a per-video hook, even when inactive.
++            const char *mode = NULL;
++            for (int j = 0; j < hook->num_parameters; j++) {
++                const struct pl_hook_par *hp = &hook->parameters[j];
++                if (hp->names && !strcmp(hp->name, "jp_panel_mode"))
++                    mode = hp->names[hp->data->i];
++            }
++            if (!mode) {
++                MP_TARRAY_APPEND(p, p->hooks, pars->params.num_hooks, hook);
++            } else if (strcmp(mode, "OFF")) {
++                p->panel_hook = hook;
++                p->preview_subs = !strcmp(mode, "PREVIEW");
++            }
++        } else if (bstr_equals0(mp_basename_bstr(bstr0(opts->user_shaders[i])), "picture-dim.glsl")) {
++            MP_ERR(vo, "JellyPilot picture dim failed.\n");
+         }
+     }
++    if (!p->panel_hook) {
++        pl_renderer_destroy(&p->panel_rr);
++        pl_tex_destroy(p->gpu, &p->panel_fbo);
++    }
+ 
+     pars->params.hooks = p->hooks;

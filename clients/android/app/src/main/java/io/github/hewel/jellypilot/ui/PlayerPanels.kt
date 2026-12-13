@@ -53,7 +53,11 @@ import io.github.hewel.jellypilot.player.TrackKind
 import java.text.NumberFormat
 import kotlin.math.roundToInt
 
-internal enum class PlayerPanel { Audio, Subtitles, SubtitleSize, SubtitleTiming, Queue, Video, More, Speed, Picture, PictureScale, GestureHelp }
+internal enum class PlayerPanel {
+  Audio, Subtitles, SubtitleSize, SubtitleTiming, Queue, Video, More, Speed, Picture, PictureScale, GestureHelp;
+
+  val isSubtitlePreview: Boolean get() = this == SubtitleSize || this == SubtitleTiming
+}
 
 internal data class PlayerPanelActions(
   val selectTrack: (TrackKind, Int) -> Unit,

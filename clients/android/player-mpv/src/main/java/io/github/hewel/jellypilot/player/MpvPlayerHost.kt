@@ -59,10 +59,8 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
       enqueue { applyEndFile(playlistEntryId, reason, error) }
 
     override fun onLog(prefix: String, level: Int, text: String) = enqueue {
-      // This host has exactly one application-owned shader. A shader failure must not
-      // leave an apparently working brightness slider after libplacebo disables the pass.
-      if (!released && level <= 30 && text.contains("shader", ignoreCase = true) &&
-        (text.contains("failed", ignoreCase = true) || text.contains("error", ignoreCase = true))) {
+      // The independent panel renderer can fall back without losing picture gain.
+      if (!released && level <= 30 && text.contains("JellyPilot picture dim failed")) {
         mutate { copy(pictureBrightnessAvailable = false,
           error = PlayerError.CommandFailed("pictureBrightness", "Video adjustment shader failed")) }
       }
@@ -443,15 +441,18 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
   }
 
   private fun initializePictureBrightness(context: Context) {
-    val shader = File(config.cacheDir, "picture-dim.glsl")
-    shader.parentFile?.mkdirs()
-    context.assets.open("shaders/picture-dim.glsl").use { input ->
-      shader.outputStream().use { output -> input.copyTo(output) }
+    File(config.cacheDir).mkdirs()
+    val shaders = listOf("picture-dim.glsl", "panel-blur.glsl").joinToString(File.pathSeparator) { name ->
+      val file = File(config.cacheDir, name)
+      context.assets.open("shaders/$name").use { input ->
+        file.outputStream().use { output -> input.copyTo(output) }
+      }
+      file.path
     }
-    // OUTPUT runs after color management and before target overlays in the pinned
-    // gpu-next renderer. Keep subtitles separate instead of dimming the whole Surface.
+    // Keep native subtitle anchors and video-only gain. gpu-next places the panel
+    // filter on either side of the target overlays without changing the track.
     check(MpvJni.nativeSetPropertyString(handle, "blend-subtitles", "no") >= 0)
-    check(MpvJni.nativeSetPropertyString(handle, "glsl-shaders", shader.path) >= 0)
+    check(MpvJni.nativeSetPropertyString(handle, "glsl-shaders", shaders) >= 0)
     check(writePictureBrightness(100)) { "Could not initialize video brightness" }
     mutate { copy(pictureBrightnessAvailable = true) }
   }
@@ -470,11 +471,9 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     val options = buildString {
       append("picture-dim/gain=").append(percent / 100.0)
       if (backdrop != null) {
-        append(",picture-dim/view_w=").append(backdrop.width)
-        append(",picture-dim/view_h=").append(backdrop.height)
-        append(",picture-dim/top_fade=").append(backdrop.top)
-        append(",picture-dim/bottom_fade=").append(backdrop.bottom)
-        append(",picture-dim/side_fade=").append(backdrop.side)
+        append(",panel-blur/jp_panel_mode=").append(if (backdrop.previewSubtitles) "PREVIEW" else "PANEL")
+        append(",panel-blur/side_fade=").append(backdrop.side)
+        append(",panel-blur/blur_px=").append(backdrop.radius)
       }
     }
     if (MpvJni.nativeSetPropertyString(handle, "glsl-shader-opts", options) < 0) return false

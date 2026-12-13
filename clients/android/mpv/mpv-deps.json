@@ -232,7 +232,7 @@
     },
     "patch": {
       "file": "clients/android/mpv/mpv-android.patch",
-      "sha256": "4751e0f501b428abe280ec0d63eb31e7bd8a401d89b84b3a42b60af56522ccea"
+      "sha256": "533eed15d68f16b6e3f63dbc43274591c92806989a82157196f43a130967ab7b"
     },
     "licenseFiles": ["Copyright", "LICENSE.GPL", "LICENSE.LGPL"],
     "mesonOptions": [

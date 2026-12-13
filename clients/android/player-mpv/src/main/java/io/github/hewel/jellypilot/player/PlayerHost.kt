@@ -20,14 +20,8 @@ data class PlayerHostConfig(
   val pauseWhenIneligible: Boolean = true,
 )
 
-/** Progressive blur extents in surface pixels. A negative side extent anchors the panel at the left. */
-data class VideoBackdrop(
-  val width: Int,
-  val height: Int,
-  val top: Int = 0,
-  val bottom: Int = 0,
-  val side: Int = 0,
-)
+/** Extent and peak radius in pixels. Negative [side] anchors left; previews draw subtitles after blur. */
+data class VideoBackdrop(val side: Int, val radius: Float, val previewSubtitles: Boolean)
 
 /**
  * The Android libmpv playback host.
