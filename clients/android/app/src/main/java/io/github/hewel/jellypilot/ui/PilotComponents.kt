@@ -1,5 +1,6 @@
 package io.github.hewel.jellypilot.ui
 
+import android.graphics.Bitmap
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.Easing
 import androidx.compose.foundation.background
@@ -24,6 +25,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.BitmapImage
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import coil3.request.ImageRequest
@@ -64,13 +66,17 @@ internal fun BoxScope.ArtworkImage(
   request: ImageRequest,
   title: String?,
   hero: Boolean,
+  onImageLoaded: ((Bitmap) -> Unit)? = null,
   onError: ((AsyncImagePainter.State.Error) -> Unit)? = null,
 ) {
   // Each hero samples only its own image, never the next pager page, title or controls.
   val source = if (hero && LocalBrowseBlurEnabled.current) rememberHazeState() else null
   val image = Modifier.fillMaxSize()
   AsyncImage(request, title, if (source == null) image else image.hazeSource(source),
-    contentScale = ContentScale.Crop, onError = onError)
+    contentScale = ContentScale.Crop, onError = onError,
+    onSuccess = if (onImageLoaded == null) null else { result ->
+      (result.result.image as? BitmapImage)?.bitmap?.let(onImageLoaded)
+    })
   if (source != null) {
     Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.55f).clipToBounds()
       .hazeBlur(input = source.browseInput(), style = HeroBlur))

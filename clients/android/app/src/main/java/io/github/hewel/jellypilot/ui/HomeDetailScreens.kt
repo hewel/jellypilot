@@ -23,6 +23,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -61,13 +63,15 @@ internal fun PhoneDetailScreen(state: AppUiState, model: AppViewModel, itemActio
   val minimumHeight = if (movie) 414.dp else 404.dp
   var audioSheet by rememberSaveable(detail.id, targetId) { mutableStateOf<Boolean?>(null) }
   val quality = rememberHeroQuality(detail, state.activeProfileKey, model, load = next != null && !preview)
-  val showStatus: @Composable () -> Unit = {
-    DetailWatchStatus(detail, playback, actionsEnabled, model)
-  }
+  val showStatus = !series || detail.seasons.isEmpty()
+  val showOverview = detail.overview.isNotBlank()
+  val background = MaterialTheme.colorScheme.background
+  val palette = if (background.luminance() > 0.5f) rememberHeroPalette(detail) else null
+  val atmosphere = palette?.animatedColors(state.preferences.reducedMotion)
 
   LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
     item(key = "hero") {
-      CinemaHero(detail, minimumHeight, if (movie) 14.dp else 18.dp, 6.dp, toolbar = {
+      CinemaHero(detail, minimumHeight, if (movie) 14.dp else 18.dp, 6.dp, palette, atmosphere, toolbar = {
         CinemaIconButton(R.drawable.ic_chevron_left, stringResource(R.string.back), model::back, circle = true)
         if (canSend) {
           Surface(
@@ -107,10 +111,22 @@ internal fun PhoneDetailScreen(state: AppUiState, model: AppViewModel, itemActio
         CinemaPlayActions(detail, playback, model, actionsEnabled, progressEdge = false)
       }
     }
-    if (!series || detail.seasons.isEmpty()) item(key = "status", content = { showStatus() })
-    if (detail.overview.isNotBlank()) item(key = "overview") { Synopsis(detail) }
+    if (showStatus) item(key = "status") {
+      DetailWatchStatus(detail, playback, actionsEnabled, model, Modifier.heroWash(atmosphere) {
+        Brush.verticalGradient(0f to it.mist, 1f to if (showOverview) it.parchment else background)
+      })
+    }
+    if (showOverview) item(key = "overview") {
+      Synopsis(detail, Modifier.heroWash(atmosphere) {
+        val start = if (showStatus) it.parchment else it.mist
+        Brush.verticalGradient(0f to start, 0.46f to lerp(start, background, 0.55f), 1f to background)
+      })
+    }
     if (detail.seasons.isNotEmpty()) item(key = "seasons") {
-      Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+      val wash = if (showStatus || showOverview) Modifier else Modifier.heroWash(atmosphere) {
+        Brush.verticalGradient(0f to it.mist, 1f to background)
+      }
+      Row(wash.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         SeasonPicker(detail.seasons, state.selectedSeasonId, actionsEnabled, model::selectSeason, Modifier.weight(1f))
         if (series) DetailWatchMenu(detail, playback, actionsEnabled, model)
@@ -175,19 +191,34 @@ internal fun CinemaHero(
   minimumHeight: Dp,
   bottomPadding: Dp,
   gap: Dp,
+  palette: HeroPalette?,
+  atmosphere: (() -> LightHeroAtmosphere)?,
+  bandHeight: Dp = 310.dp,
   openDetail: (() -> Unit)? = null,
   toolbar: @Composable RowScope.() -> Unit,
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  val background = MaterialTheme.colorScheme.background
-  val cinema = PilotPlayerTokens.back.copy(alpha = 1f)
-  val textScrim = cinema.copy(alpha = if (LocalBrowseBlurEnabled.current) 0.66f else 0.78f)
+  val blur = LocalBrowseBlurEnabled.current
+  val band = if (atmosphere != null) {
+    Modifier.lightHeroBand(atmosphere, bandHeight, blur)
+  } else {
+    val cinema = PilotPlayerTokens.back.copy(alpha = 1f)
+    val textScrim = cinema.copy(alpha = if (blur) 0.66f else 0.78f)
+    Modifier.drawWithCache {
+      val fade = 76.dp.toPx()
+      val scrim = Brush.verticalGradient(
+        0f to cinema.copy(alpha = 0f), fade / (size.height + fade) to textScrim,
+        1f to cinema, startY = -fade, endY = size.height,
+      )
+      onDrawBehind { drawRect(scrim, Offset(0f, -fade), Size(size.width, size.height + fade)) }
+    }
+  }
   Box(Modifier.fillMaxWidth()) {
     val artworkModifier = if (openDetail == null) Modifier else {
       val label = stringResource(R.string.detail_open, item.title)
       Modifier.clickable(role = Role.Button, onClick = openDetail).semantics { contentDescription = label }
     }
-    LandscapeArtwork(item, Modifier.matchParentSize().then(artworkModifier), onCinema = true)
+    LandscapeArtwork(item, Modifier.matchParentSize().then(artworkModifier), onCinema = true, palette = palette)
     Box(Modifier.fillMaxWidth().height(144.dp).background(Brush.verticalGradient(
       0f to Color.Black.copy(alpha = 0.6f), 0.62f to Color.Black.copy(alpha = 0.27f), 1f to Color.Transparent,
     )))
@@ -195,19 +226,10 @@ internal fun CinemaHero(
       Row(Modifier.zIndex(1f).fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp).padding(top = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, content = toolbar)
       Column(
-        Modifier.fillMaxWidth().padding(top = 44.dp).drawWithCache {
-          val fade = 76.dp.toPx()
-          val scrim = Brush.verticalGradient(
-            0f to cinema.copy(alpha = 0f), fade / (size.height + fade) to textScrim,
-            1f to cinema, startY = -fade, endY = size.height,
-          )
-          onDrawBehind { drawRect(scrim, Offset(0f, -fade), Size(size.width, size.height + fade)) }
-        }.padding(start = 16.dp, end = 16.dp, bottom = bottomPadding),
+        Modifier.fillMaxWidth().padding(top = 44.dp).then(band).padding(start = 16.dp, end = 16.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(gap), content = content,
       )
     }
-    if (background != cinema) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(bottomPadding)
-      .background(Brush.verticalGradient(listOf(cinema, background))))
   }
 }
 
@@ -227,12 +249,15 @@ internal fun CinemaTitle(item: MediaUi, width: Dp, height: Dp) {
 @Composable
 internal fun CinemaIconButton(
   icon: Int, label: String, onClick: () -> Unit, enabled: Boolean = true, circle: Boolean = false,
-  tint: Color = Color.White, modifier: Modifier = Modifier,
+  tint: Color? = null, modifier: Modifier = Modifier,
 ) {
+  val frosted = !circle && MaterialTheme.colorScheme.background.luminance() > 0.5f
+  val ink = tint ?: if (frosted) MaterialTheme.colorScheme.onSurface else Color.White
   FilledIconButton(onClick, modifier.size(48.dp), enabled = enabled, shape = if (circle) CircleShape else MaterialTheme.shapes.medium,
     colors = IconButtonDefaults.filledIconButtonColors(
-      containerColor = if (circle) Color.Black.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.08f),
-      contentColor = tint, disabledContainerColor = Color.White.copy(alpha = 0.04f), disabledContentColor = tint.copy(alpha = 0.45f),
+      containerColor = if (circle) Color.Black.copy(alpha = 0.6f) else Color.White.copy(alpha = if (frosted) 0.71f else 0.08f),
+      contentColor = ink, disabledContainerColor = Color.White.copy(alpha = if (frosted) 0.42f else 0.04f),
+      disabledContentColor = ink.copy(alpha = 0.45f),
     )) { PilotIcon(icon, label) }
 }
 
@@ -256,7 +281,7 @@ internal fun CinemaPlayActions(item: MediaUi, playback: MediaUi, model: AppViewM
     CinemaIconButton(if (favorite) R.drawable.ic_heart_filled else R.drawable.ic_heart,
       stringResource(if (favorite) R.string.unfavorite else R.string.favorite),
       { model.setFavorite(item.actionItemId, !favorite) }, collectionEnabled,
-      tint = if (favorite) LocalPilotColors.current.favorite else Color.White)
+      tint = if (favorite) LocalPilotColors.current.favorite else null)
     CinemaIconButton(if (watchlist) R.drawable.ic_bookmark_filled else R.drawable.ic_bookmark,
       stringResource(if (watchlist) R.string.remove_watchlist else R.string.add_watchlist),
       { model.setWatchlist(item.actionItemId, !watchlist) }, collectionEnabled)
@@ -312,8 +337,8 @@ private fun detailTrackValue(tracks: DetailTracksUi?, audio: Boolean): String {
 }
 
 @Composable
-private fun DetailWatchStatus(detail: MediaUi, playback: MediaUi, enabled: Boolean, model: AppViewModel) {
-  Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+private fun DetailWatchStatus(detail: MediaUi, playback: MediaUi, enabled: Boolean, model: AppViewModel, modifier: Modifier) {
+  Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp)) {
       Text(stringResource(if (detail.played) R.string.watch_status_watched else R.string.watch_status_unwatched),
@@ -362,10 +387,10 @@ private fun DetailWatchMenu(detail: MediaUi, playback: MediaUi, enabled: Boolean
 }
 
 @Composable
-private fun Synopsis(item: MediaUi) {
+private fun Synopsis(item: MediaUi, modifier: Modifier) {
   var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
   var overflow by remember(item.overview) { mutableStateOf(false) }
-  Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+  Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
       Text(stringResource(R.string.overview), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.sectionHeading)
       if (overflow || expanded) TextButton(onClick = { expanded = !expanded }, modifier = Modifier.heightIn(min = 48.dp),
