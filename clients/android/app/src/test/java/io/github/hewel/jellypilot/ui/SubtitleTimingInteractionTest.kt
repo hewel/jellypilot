@@ -56,7 +56,7 @@ class SubtitleTimingInteractionTest {
               requests += track to offset
               if (acknowledgeImmediately) settleOffset(offset)
               true
-            }, phone = true)
+            })
           }
         }
       }

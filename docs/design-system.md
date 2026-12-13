@@ -36,7 +36,9 @@ See [Android phone navigation and browsing](specs/android.md#phone-navigation-an
 
 The Android launcher uses the application icon from `assets/icons` with a full-bleed graphite background, a shadowed color mark, and a separate shadow-free silhouette for themed icons. The launcher supplies the outer mask.
 
-### Android phone player
+### Android player
+
+Phones and tablets share the same controls, gestures and video effects. Use 16 dp horizontal gutters, increasing to 24 dp at a window width of 960 dp. Reflow controls in windows narrower than 560 dp, shorter than 320 dp or at font scales above 1.3.
 
 - Use the full window, including the camera cutout area. Center the transport, timeline and gesture zones on the video axis. Do not add cutout clearance to either side of the player.
 - With Full controls visible, apply a 19% dark veil and darken the top and bottom edges with gradients (112 and 188 dp at normal size). Keep the video sharp except for a 12 dp frosted blur inside each visible play/pause, seek, Skip or Undo disc. **Reduce motion** disables disc blur.
@@ -44,8 +46,8 @@ The Android launcher uses the application icon from `assets/icons` with a full-b
 - Place the title and track actions above the timeline. Equal-width time labels flank the 4 dp gradient rail. Center its 12 dp white thumb on the rail in a 48 dp touch target.
 - Use 24 dp icons in 48 dp targets for settings, episodes, audio and subtitles. Keep the bottom actions 8 dp apart. Use icons for adjacent episodes, skip, undo and reset. Pair icons with values for levels, speed, zoom, subtitle size and timing. Keep text for named choices, hints and screen readers.
 - Align the 23 dp touch lock with the transport, 24 dp from the left edge, moving it into the top row when controls reflow. A closed lock uses only a local radial shade; a 3 dp progress arc traces the hold to unlock.
-- Landscape panels have no card edge. Replace the top and bottom effect with a progressive blur and shade behind a 340 dp column inset 16 dp from the trailing window edge. Increase blur to 16 dp toward that edge, including the part of each subtitle under the shade. Keep separate subtitle tracks sharp while adjusting **Subtitle size** or **Subtitle timing**. Controls stay sharp. Clean playback has no blur.
-- Center short lists vertically; keep the header, episode navigation and subtitle actions outside scrolling lists. Mark selections with a subtle fill, `#ADB4FF` text and a check icon. Use a local lower-right shade for Skip and Undo.
+- Landscape panels have no card edge. Replace the top and bottom effect with a progressive blur and shade behind a column inset 16 dp from the trailing window edge. Use a 340 dp column, widening to 380 dp at 960 dp. The shade spans 490 dp below 720 dp, 545 dp from 720 dp and 580 dp from 960 dp, capped at the window width. Increase blur to 16 dp toward that edge, including the part of each subtitle under the shade. Keep separate subtitle tracks sharp while adjusting **Subtitle size** or **Subtitle timing**. Controls stay sharp. Clean playback has no blur.
+- Center short landscape lists vertically. In portrait or square windows, put the same content in a dark bottom sheet. Keep the header, episode navigation and subtitle actions outside scrolling lists. Mark selections with a subtle fill, `#ADB4FF` text and a check icon. Use a local lower-right shade for Skip and Undo.
 - Double taps use a dark arc on the active side. Brightness and volume follow edge scales; seeking uses a borderless ruler. Speed and zoom appear at the top. Keep passive feedback clear of the bottom subtitle lane.
 - **Picture zoom** is a nested single-selection list. Show the active mode in its parent row, or the percentage with no preset checked during manual zoom. **Subtitle size** has a marked default at 100%, a live percentage, and a reset action. **Subtitle timing** uses a separate 0.1-second scale.
 

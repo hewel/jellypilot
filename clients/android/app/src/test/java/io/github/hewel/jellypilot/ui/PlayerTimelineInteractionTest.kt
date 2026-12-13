@@ -53,7 +53,7 @@ class PlayerTimelineInteractionTest {
         safe = WindowInsets.safeDrawing
         density = LocalDensity.current
         Box(Modifier.size(844.dp, 390.dp).testTag("video")) {
-          PlayerFullControls(snapshot, null, true, {}, {}, {}, {}, {}, {}, {}, phone = true) {}
+          PlayerFullControls(snapshot, null, true, {}, {}, {}, {}, {}) {}
         }
       }
     }
@@ -82,7 +82,7 @@ class PlayerTimelineInteractionTest {
     val snapshot = mutableStateOf(PlayerSnapshot(status = PlayerStatus.READY, seekable = true, durationSeconds = 100.0))
     compose.setContent {
       MaterialTheme {
-        Column(Modifier.width(501.dp)) { PlayerTimeline(snapshot.value, true, {}, {}, phone = true) }
+        Column(Modifier.width(501.dp)) { PlayerTimeline(snapshot.value, true, {}, {}) }
       }
     }
     compose.onNodeWithContentDescription(seekLabel).assertHeightIsAtLeast(48.dp)
@@ -148,10 +148,33 @@ class PlayerTimelineInteractionTest {
     compose.onNodeWithText("—").assertExists()
   }
 
-  @Test fun holdingTheTimelineWithoutMovingKeepsPhoneControlsUntilRelease() {
+  @Test fun chromeStaysVisibleDuringPauseBufferingAndKeyboardFocus() {
+    val paused = mutableStateOf(true)
+    val playing = mutableStateOf(false)
+    lateinit var chrome: PlayerChromeState
+    compose.setContent {
+      chrome = rememberPlayerChrome(1L, paused.value, touchExploration = false, playing = playing.value)
+    }
+    fun afterTimeout() {
+      settleTimeline()
+      compose.mainClock.advanceTimeBy(3_100)
+    }
+    afterTimeout()
+    compose.runOnIdle { assertTrue(chrome.visible); paused.value = false }
+    afterTimeout()
+    compose.runOnIdle { assertTrue(chrome.visible); chrome.focused = true; playing.value = true }
+    afterTimeout()
+    compose.runOnIdle { assertTrue(chrome.visible); chrome.focused = false }
+    afterTimeout()
+    compose.runOnIdle { assertFalse(chrome.visible); playing.value = false; paused.value = true }
+    afterTimeout()
+    compose.runOnIdle { assertTrue(chrome.visible) }
+  }
+
+  @Test fun holdingTheTimelineWithoutMovingKeepsControlsUntilRelease() {
     val snapshot = PlayerSnapshot(status = PlayerStatus.READY, seekable = true, paused = false, durationSeconds = 100.0, positionSeconds = 50.0)
     compose.setContent {
-      val chrome = rememberPlayerChrome(1L, paused = false, phone = true, touchExploration = false)
+      val chrome = rememberPlayerChrome(1L, paused = false, touchExploration = false)
       LaunchedEffect(Unit) { chrome.reveal() }
       MaterialTheme {
         if (chrome.visible) Column(Modifier.width(500.dp)) {

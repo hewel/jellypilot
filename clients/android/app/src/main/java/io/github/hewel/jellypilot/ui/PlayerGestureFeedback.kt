@@ -7,7 +7,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -25,7 +24,6 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -46,23 +44,22 @@ internal fun PlayerGestureFeedback(
   var last by remember { mutableStateOf<GestureFeedback?>(null) }
   if (feedback != null) last = feedback
   val value = feedback ?: last ?: return
-  val tabletZoom = value is GestureFeedback.Zoom && LocalConfiguration.current.smallestScreenWidthDp >= 600
   val opacity by animateFloatAsState(if (feedback == null) 0f else 1f,
-    if (reducedMotion || (!tabletZoom && feedback != null)) snap() else tween(130), label = "gesture-feedback-opacity")
+    if (reducedMotion || feedback != null) snap() else tween(130), label = "gesture-feedback-opacity")
   if (feedback == null && (reducedMotion || opacity == 0f)) return
   // The full-height seek sweep is a video shade. Actual readouts stay above the subtitle lane.
   val clearance = if (value is GestureFeedback.Step) Modifier else Modifier.drawWithContent {
     clipRect(bottom = gestureFeedbackBottom(bounds, 0f).dp.toPx()) { this@drawWithContent.drawContent() }
   }
   Box(modifier.fillMaxSize().clearAndSetSemantics { }.graphicsLayer {
-    alpha = if (feedback != null && (!tabletZoom || reducedMotion)) 1f else opacity
+    alpha = if (feedback != null) 1f else opacity
   }
     .then(clearance)) {
     when (value) {
       is GestureFeedback.Step -> StepFeedback(value, bounds)
       is GestureFeedback.Level -> LevelFeedback(value, bounds)
       is GestureFeedback.Seek -> ScrubFeedback(value, bounds, showSeekGuide)
-      is GestureFeedback.Zoom -> TopGestureFeedback(bounds, (value.value * 100).roundToInt(), tabletZoom)
+      is GestureFeedback.Zoom -> TopGestureFeedback(bounds, (value.value * 100).roundToInt())
       GestureFeedback.Speed -> TopGestureFeedback(bounds)
     }
   }
@@ -234,19 +231,10 @@ private fun ScrubRuler(value: GestureFeedback.Seek) {
 }
 
 @Composable
-private fun TopGestureFeedback(bounds: GestureBounds, zoom: Int? = null, tabletZoom: Boolean = false) {
+private fun TopGestureFeedback(bounds: GestureBounds, zoom: Int? = null) {
   val position = Modifier.gestureReadout(bounds) { width, height ->
     GesturePoint(bounds.left + (bounds.width - width) / 2,
       (bounds.top + 24).coerceAtMost(gestureFeedbackBottom(bounds, height) - height))
-  }
-  if (zoom != null && tabletZoom) {
-    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    Box(position.size((120 * fontScale).dp, (12 + 20 * fontScale).dp)
-      .background(PilotPlayerTokens.phoneFeedback, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-      Text(stringResource(R.string.gesture_zoom_value, zoom), style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-        color = PilotPlayerTokens.foreground)
-    }
-    return
   }
   Row(position.widthIn(min = 84.dp).heightIn(min = 40.dp)
     .background(PilotPlayerTokens.hud, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp),

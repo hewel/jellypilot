@@ -28,8 +28,8 @@ internal class PlayerChromeState(visible: Boolean, paused: Boolean) {
   var gestureFeedback by mutableStateOf(false)
   var gestureSeeking by mutableStateOf(false)
 
-  fun observedPause(paused: Boolean, phone: Boolean) {
-    if (phone && paused && !lastPaused && !gestureSeeking) visible = true
+  fun observedPause(paused: Boolean) {
+    if (paused && !lastPaused && !gestureSeeking) visible = true
     lastPaused = paused
   }
   fun interacted() { interaction++ }
@@ -84,20 +84,19 @@ internal class PlayerChromeState(visible: Boolean, paused: Boolean) {
 internal fun rememberPlayerChrome(
   generation: Long,
   paused: Boolean,
-  phone: Boolean,
   touchExploration: Boolean,
   playing: Boolean = !paused,
 ): PlayerChromeState {
   val state = rememberSaveable(generation, saver = PlayerChromeState.Saver) {
-    PlayerChromeState(visible = phone && paused, paused = paused)
+    PlayerChromeState(visible = paused, paused = paused)
   }
-  LaunchedEffect(state, paused, phone) { state.observedPause(paused, phone) }
+  LaunchedEffect(state, paused) { state.observedPause(paused) }
   LaunchedEffect(state, touchExploration) { if (touchExploration) state.reveal() }
   LaunchedEffect(state, state.visible, state.panel, state.dragging, state.focused, state.gestureRecognizing,
-    state.gestureFeedback, state.interaction, paused, playing, phone, touchExploration) {
+    state.gestureFeedback, state.interaction, paused, playing, touchExploration) {
     if (state.visible && state.panel == null && !state.dragging && !state.focused &&
       !state.gestureRecognizing && !state.gestureFeedback &&
-      !touchExploration && (!phone || (playing && !paused))) {
+      !touchExploration && playing && !paused) {
       delay(3_000)
       state.hide()
     }

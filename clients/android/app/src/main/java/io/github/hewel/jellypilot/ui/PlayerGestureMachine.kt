@@ -63,9 +63,7 @@ internal class PlayerGestureMachine(
   private val bounds: GestureBounds,
   private val shortcuts: Boolean,
   private val actions: PlayerGestureActions,
-  pinchOnly: Boolean = false,
 ) {
-  private val singleTouchShortcuts = shortcuts && !pinchOnly
   private enum class Region { Left, Center, Right }
   private enum class Mode { Pending, Seek, Brightness, Volume, Speed, Ignored }
   private data class Contact(
@@ -95,7 +93,7 @@ internal class PlayerGestureMachine(
   }
   val deadline: Long? get() = listOfNotNull(
     tap?.takeIf { contact == null }?.let { it.time + 280 },
-    contact?.takeIf { singleTouchShortcuts && it.mode == Mode.Pending && it.hold && it.region == Region.Center }?.let { it.time + 400 },
+    contact?.takeIf { shortcuts && it.mode == Mode.Pending && it.hold && it.region == Region.Center }?.let { it.time + 400 },
     expires,
   ).minOrNull()
 
@@ -167,7 +165,7 @@ internal class PlayerGestureMachine(
     if (active.mode == Mode.Pending && active.moved) {
       tap = null
       series = null
-      if (!singleTouchShortcuts) active.mode = Mode.Ignored
+      if (!shortcuts) active.mode = Mode.Ignored
       else if (abs(dx) > abs(dy) * 1.25f) {
         active.hold = false
         val current = actions.playback()
@@ -226,7 +224,7 @@ internal class PlayerGestureMachine(
   }
 
   private fun tapped(active: Contact, now: Long) {
-    if (!singleTouchShortcuts) { actions.toggleChrome(); return }
+    if (!shortcuts) { actions.toggleChrome(); return }
     val previous = tap
     val chain = series?.takeIf { it.region == active.region && now - it.time <= 700 }
     if (chain != null || (previous != null && previous.region == active.region && active.time - previous.time <= 280)) {
@@ -256,7 +254,7 @@ internal class PlayerGestureMachine(
 
   fun advance(now: Long) {
     if (contact == null && tap?.let { now >= it.time + 280 } == true) flushTap()
-    contact?.takeIf { singleTouchShortcuts && it.mode == Mode.Pending && it.hold && it.region == Region.Center && now >= it.time + 400 }?.let { active ->
+    contact?.takeIf { shortcuts && it.mode == Mode.Pending && it.hold && it.region == Region.Center && now >= it.time + 400 }?.let { active ->
       active.hold = false
       tap = null
       val current = actions.playback()

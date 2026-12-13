@@ -18,14 +18,13 @@ internal fun PlayerGestureSurface(
   actions: PlayerGestureActions,
   arbitration: PlayerGestureArbitration,
   modifier: Modifier = Modifier,
-  pinchOnly: Boolean = false,
 ) {
   val currentActions by rememberUpdatedState(actions)
   val density = LocalDensity.current.density
   Box(modifier.semantics {
     contentDescription = label
     onClick(label) { currentActions.toggleChrome(); true }
-  }.pointerInput(generation, enabled, shortcuts, bounds, density, arbitration, pinchOnly) {
+  }.pointerInput(generation, enabled, shortcuts, bounds, density, arbitration) {
     if (!enabled) return@pointerInput
     val machine = PlayerGestureMachine(bounds, shortcuts, object : PlayerGestureActions {
       override fun playback() = currentActions.playback()
@@ -43,7 +42,7 @@ internal fun PlayerGestureSurface(
       override fun feedback(value: GestureFeedback?) = currentActions.feedback(value)
       override fun recognizing(active: Boolean) = currentActions.recognizing(active)
       override fun completed(value: GestureFeedback) = currentActions.completed(value)
-    }, pinchOnly)
+    })
     arbitration.attach(machine)
     try {
       awaitPointerEventScope {

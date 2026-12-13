@@ -31,7 +31,7 @@ internal fun playerRowStyle(selected: Boolean = false) =
     .copy(fontSize = 15.sp, lineHeight = 20.sp)
 
 @Composable
-internal fun PlayerPanelHeader(title: String, caption: String?, actions: PlayerPanelActions, phone: Boolean) {
+internal fun PlayerPanelHeader(title: String, caption: String?, actions: PlayerPanelActions) {
   val colors = PilotPlayerTokens
   Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
     actions.back?.let { back ->
@@ -39,9 +39,9 @@ internal fun PlayerPanelHeader(title: String, caption: String?, actions: PlayerP
         PilotIcon(R.drawable.ic_chevron_left, stringResource(R.string.back), Modifier.size(20.dp), colors.foreground)
       }
     }
-    val copy = Modifier.weight(1f).padding(start = if (phone && actions.back == null) 14.dp else 0.dp)
-    val titleStyle = if (phone) LocalPilotSheetTitle.current else MaterialTheme.typography.titleLarge
-    if (phone && LocalDensity.current.fontScale <= 1.3f) {
+    val copy = Modifier.weight(1f).padding(start = if (actions.back == null) 14.dp else 0.dp)
+    val titleStyle = LocalPilotSheetTitle.current
+    if (LocalDensity.current.fontScale <= 1.3f) {
       Row(copy, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.semantics { heading() }, style = titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
         caption?.let { Text(it, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
@@ -50,7 +50,7 @@ internal fun PlayerPanelHeader(title: String, caption: String?, actions: PlayerP
     } else Column(copy) {
       Text(title, Modifier.semantics { heading() }, style = titleStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
       caption?.let { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        color = if (phone) colors.muted else LocalPilotColors.current.metadata) }
+        color = colors.muted) }
     }
     IconButton(onClick = actions.close, modifier = Modifier.size(48.dp)) {
       PilotIcon(R.drawable.ic_x, stringResource(R.string.close), Modifier.size(20.dp), colors.foreground)
@@ -70,71 +70,67 @@ internal fun Modifier.playerScrollIndicator(state: LazyListState) = drawBehind {
 }
 
 @Composable
-internal fun EpisodeNavigation(playback: PlaybackUi?, actions: PlayerPanelActions, phone: Boolean) {
-  val colors = if (phone) ButtonDefaults.textButtonColors(contentColor = PilotPlayerTokens.foreground,
+internal fun EpisodeNavigation(playback: PlaybackUi?, actions: PlayerPanelActions) {
+  val colors = ButtonDefaults.textButtonColors(contentColor = PilotPlayerTokens.foreground,
     containerColor = PilotPlayerTokens.subtle, disabledContainerColor = PilotPlayerTokens.subtle,
-    disabledContentColor = PilotPlayerTokens.phoneOff) else ButtonDefaults.textButtonColors()
+    disabledContentColor = PilotPlayerTokens.phoneOff)
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
     val button = Modifier.weight(1f).heightIn(min = 48.dp)
     TextButton(onClick = actions.previousEpisode, enabled = playback?.canPrevious == true,
       modifier = button, colors = colors, shape = MaterialTheme.shapes.medium) {
       val title = stringResource(R.string.previous_episode)
-      if (phone) PilotIcon(R.drawable.ic_player_skip_back, title, Modifier.size(22.dp), LocalContentColor.current)
-      else Text(title)
+      PilotIcon(R.drawable.ic_player_skip_back, title, Modifier.size(22.dp), LocalContentColor.current)
     }
     TextButton(onClick = actions.nextEpisode, enabled = playback?.canNext == true,
       modifier = button, colors = colors, shape = MaterialTheme.shapes.medium) {
       val title = stringResource(R.string.next_episode)
-      if (phone) PilotIcon(R.drawable.ic_player_skip_forward, title, Modifier.size(22.dp), LocalContentColor.current)
-      else Text(title)
+      PilotIcon(R.drawable.ic_player_skip_forward, title, Modifier.size(22.dp), LocalContentColor.current)
     }
   }
 }
 
 @Composable
-internal fun PlayerLevel(icon: Int, label: String, value: Int, minimum: Int, enabled: Boolean, phone: Boolean,
+internal fun PlayerLevel(icon: Int, label: String, value: Int, minimum: Int, enabled: Boolean,
   hint: String? = null, change: (Int) -> Unit) {
   val colors = PilotPlayerTokens
   val volumeUnavailable = minimum == 0 && !enabled
   Column(Modifier.fillMaxWidth()) {
-    Column(Modifier.padding(horizontal = if (phone) 14.dp else 0.dp)) {
+    Column(Modifier.padding(horizontal = 14.dp)) {
       Row(Modifier.fillMaxWidth().heightIn(min = 26.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (phone) {
-          PilotIcon(icon, modifier = Modifier.size(21.dp), tint = colors.phoneMeta)
-          Spacer(Modifier.weight(1f))
-        } else Text(label, Modifier.weight(1f), style = playerRowStyle())
+        PilotIcon(icon, modifier = Modifier.size(21.dp), tint = colors.phoneMeta)
+        Spacer(Modifier.weight(1f))
         if (!volumeUnavailable) Text(stringResource(R.string.player_volume_percent, value), style = playerRowStyle())
       }
       if (volumeUnavailable) Text(stringResource(R.string.gesture_volume_unavailable),
         style = MaterialTheme.typography.bodySmall, color = colors.muted)
       else PlayerSlider(value.coerceIn(minimum, 100).toFloat(), change = { change(it.roundToInt()) }, finished = {},
         range = minimum.toFloat()..100f, enabled = enabled, label = label, modifier = Modifier.fillMaxWidth(),
-        activeColor = if (phone) colors.active else colors.foreground, inactiveColor = colors.track)
+        activeColor = colors.active, inactiveColor = colors.track)
       hint?.let { Text(it, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall, color = colors.muted) }
     }
-    if (phone) HorizontalDivider(color = colors.subtle)
+    HorizontalDivider(color = colors.subtle)
   }
 }
 
 @Composable
-internal fun PlayerSettingToggle(icon: Int, title: String, detail: String, checked: Boolean, change: (Boolean) -> Unit, phone: Boolean) {
+internal fun PlayerSettingToggle(icon: Int, title: String, detail: String, checked: Boolean, change: (Boolean) -> Unit) {
   val colors = PilotPlayerTokens
   Column {
     Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
       .toggleable(checked, role = Role.Switch, onValueChange = change)
-      .heightIn(min = 60.dp).padding(horizontal = if (phone) 14.dp else 0.dp, vertical = 4.dp),
+      .heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-      if (phone) PilotIcon(icon, modifier = Modifier.size(20.dp), tint = colors.phoneMeta)
+      PilotIcon(icon, modifier = Modifier.size(20.dp), tint = colors.phoneMeta)
       Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(title, style = if (phone) playerRowStyle() else MaterialTheme.typography.bodyMedium)
-        Text(detail, style = MaterialTheme.typography.bodySmall, color = if (phone) colors.muted else LocalPilotColors.current.metadata)
+        Text(title, style = playerRowStyle())
+        Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.muted)
       }
-      if (phone) Box(Modifier.size(40.dp, 24.dp).background(if (checked) colors.active else colors.track, CircleShape).padding(3.dp),
+      Box(Modifier.size(40.dp, 24.dp).background(if (checked) colors.active else colors.track, CircleShape).padding(3.dp),
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart) {
         Box(Modifier.size(18.dp).background(if (checked) colors.onControl else colors.foreground, CircleShape))
-      } else Switch(checked, onCheckedChange = null)
+      }
     }
-    if (phone) HorizontalDivider(color = colors.subtle)
+    HorizontalDivider(color = colors.subtle)
   }
 }

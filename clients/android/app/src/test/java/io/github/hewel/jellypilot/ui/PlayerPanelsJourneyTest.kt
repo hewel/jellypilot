@@ -51,7 +51,7 @@ class PlayerPanelsJourneyTest {
             PlayerPanelContent(panel, snapshot, playback, actions(
               selectTrack = { kind, id -> selectedAudio = kind to id }, close = chrome::close,
               open = chrome::open, back = if (canGoBack) chrome::back else null,
-            ), restoreRow = chrome.restoreRow, phone = true)
+            ), restoreRow = chrome.restoreRow)
           }
         }
       }
@@ -131,7 +131,7 @@ class PlayerPanelsJourneyTest {
             })
           },
           close = { closes++ },
-        ), phone = true)
+        ))
       }
     }
 
@@ -174,7 +174,7 @@ class PlayerPanelsJourneyTest {
       PanelHost {
         PlayerPanelContent(requireNotNull(chrome.panel), current.value, null,
           actions(open = chrome::open, back = if (chrome.panel == PlayerPanel.SubtitleSize) chrome::back else null)
-            .copy(setSubtitleSize = { requests += it }), restoreRow = chrome.restoreRow, phone = true)
+            .copy(setSubtitleSize = { requests += it }), restoreRow = chrome.restoreRow)
       }
     }
     val entry = compose.onNodeWithTag("subtitle-size-entry")
@@ -210,14 +210,14 @@ class PlayerPanelsJourneyTest {
     compose.onNodeWithTag("subtitle-timing-entry").assertIsNotEnabled()
   }
 
-  @Test fun phoneEpisodeNavigationRemainsVisibleWhenScrollingToAnotherEpisode() {
+  @Test fun episodeNavigationRemainsVisibleWhenScrollingToAnotherEpisode() {
     val queue = List(18) { MediaUi("$it", "Episode $it", "Episode", "", null, "", false, false) }
     compose.setContent {
       MaterialTheme {
         Box(Modifier.size(340.dp, 358.dp)) {
           PlayerPanelContent(PlayerPanel.Queue, PlayerSnapshot(),
             PlaybackUi("Series", queue = queue, currentItemId = "12", canPrevious = true, canNext = true),
-            actions(), phone = true)
+            actions())
         }
       }
     }
@@ -241,7 +241,7 @@ class PlayerPanelsJourneyTest {
         PlayerPanelContent(panel.value, snapshot.value, null, actions().copy(
           setPictureBrightness = brightnessRequests::add,
           gesturesEnabled = gesturesEnabled.value, setGesturesEnabled = gestureRequests::add,
-        ), phone = true)
+        ))
       }
     }
 
@@ -284,7 +284,7 @@ class PlayerPanelsJourneyTest {
     compose.setContent {
       PanelHost {
         PlayerPanelContent(PlayerPanel.PictureScale, snapshot.value, null,
-          actions().copy(setPictureMode = requested::add), phone = true)
+          actions().copy(setPictureMode = requested::add))
       }
     }
     compose.onNodeWithText(text(R.string.picture_scale_smart)).assertIsNotSelected().assertIsNotEnabled()
@@ -314,8 +314,8 @@ class PlayerPanelsJourneyTest {
         ))
       }
     }
-    compose.onNodeWithText(text(R.string.previous_episode)).assertIsNotEnabled()
-    compose.onNodeWithText(text(R.string.next_episode)).performClick()
+    compose.onNodeWithContentDescription(text(R.string.previous_episode)).assertIsNotEnabled()
+    compose.onNodeWithContentDescription(text(R.string.next_episode)).performClick()
     compose.onNodeWithText("Current episode").assertIsSelected()
     compose.onNodeWithText(text(R.string.load_more)).performClick().assertIsNotEnabled()
     compose.onNodeWithText("Completed episode").performClick()

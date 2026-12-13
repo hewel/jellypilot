@@ -124,17 +124,10 @@ internal val Typography.sectionHeading: TextStyle
 internal object PilotPlayerTokens {
   val foreground = Color.White
   val secondary = Color.White.copy(alpha = 0.85f)
-  val metadata = Color.White.copy(alpha = 0.6f)
-  val timecode = Color.White.copy(alpha = 0.7f)
   val disabled = Color.White.copy(alpha = 0.3f)
   val rail = Color.White.copy(alpha = 0.18f)
-  val minimalRail = Color.White.copy(alpha = 0.22f)
-  val border = Color.White.copy(alpha = 0.15f)
   val chip = Color.Black.copy(alpha = 0.6f)
-  val notice = Color.Black.copy(alpha = 0.85f)
-  val backdrop = Color.Black.copy(alpha = 0.5f)
   val back = Color(0xFF0A0B0E).copy(alpha = 0.4f)
-  val play = DarkColors.primary.copy(alpha = 0.65f)
   val active = Color(0xFFADB4FF)
   val muted = Color(0xFFBEC1CE)
   val phoneMeta = Color(0xFFE2E3E9)
@@ -146,7 +139,6 @@ internal object PilotPlayerTokens {
   val played = listOf(Color(0xFF6366F1), Color(0xFF9FAAFF))
   val phoneVeil = Color(0xFF030409).copy(alpha = 0.19f)
   val phonePanelSelected = Color(0xFFE3E4FF).copy(alpha = 0.10f)
-  val phoneFeedback = Color.Black.copy(alpha = 0.7f)
   val phoneActionDisc = Color.White.copy(alpha = 0.52f)
   val phoneActionRim = Color.White.copy(alpha = 0.24f)
   val seekDisc = Color(0xFF090A0F).copy(alpha = 0.52f)
@@ -161,10 +153,6 @@ internal object PilotPlayerTokens {
     0.35f to Color(0xB5090A0F), 0.60f to Color(0xCB0A0B10), 1f to Color(0xDF0A0B10))
   val phoneCornerScrim = listOf(0f to Color(0xD605060A), 0.28f to Color(0xB306070C),
     0.53f to Color(0x4006070C), 0.71f to Color(0x0006070C))
-  val topScrim = Color(0xFF0A0B0E).copy(alpha = 0.65f)
-  val bottomScrim = listOf(0f to Color.Transparent, 0.35f to Color.Black.copy(alpha = 0.22f),
-    0.65f to Color.Black.copy(alpha = 0.55f), 1f to Color.Black.copy(alpha = 0.82f))
-  val minimalScrim = Color.Black.copy(alpha = 0.533f)
   val trackHeight = 4.dp
   val touchTarget = 48.dp
 }

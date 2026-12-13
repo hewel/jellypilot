@@ -26,15 +26,14 @@ class PlayerGestureInputTest {
   @get:Rule val compose = createComposeRule()
   private val actions = GestureRecorder()
   private val enabled = mutableStateOf(true)
-  private val shortcuts = mutableStateOf(true)
   private var clicks = 0
 
-  private fun mount(pinchOnly: Boolean = false) {
+  private fun mount(shortcuts: Boolean = true) {
     compose.setContent {
       val arbitration = remember { PlayerGestureArbitration() }
       Box(Modifier.size(800.dp, 360.dp).testTag("picture").observePlayerMultitouch(arbitration)) {
-        PlayerGestureSurface(1, enabled.value, shortcuts.value, "Picture gestures", GestureBounds(24f, 24f, 776f, 336f), actions, arbitration,
-          Modifier.matchParentSize(), pinchOnly = pinchOnly)
+        PlayerGestureSurface(1, enabled.value, shortcuts, "Picture gestures", GestureBounds(24f, 24f, 776f, 336f), actions, arbitration,
+          Modifier.matchParentSize())
         PlayerGestureFeedback(GestureFeedback.Seek(399.0, 429.0, false, GesturePoint(400f, 200f), 1292.0),
           GestureBounds(24f, 24f, 776f, 336f), reducedMotion = true)
         Button(onClick = { clicks++ }, modifier = Modifier.align(Alignment.Center).size(100.dp, 56.dp)) { Text("Control") }
@@ -211,8 +210,8 @@ class PlayerGestureInputTest {
     }
   }
 
-  @Test fun tabletModeKeepsSingleTapAndOnlyEnablesPinchWithShortcuts() {
-    mount(pinchOnly = true)
+  @Test fun disablingShortcutsKeepsSingleTapButIgnoresDragsAndPinch() {
+    mount(shortcuts = false)
     compose.onNodeWithTag("picture").performTouchInput {
       click(Offset(width * 0.25f, height * 0.3f))
       down(Offset(width * 0.25f, height * 0.3f))
@@ -222,14 +221,8 @@ class PlayerGestureInputTest {
     compose.runOnIdle {
       assertEquals(1, actions.toggles)
       assertEquals(0, actions.previews)
-      assertEquals(1.5f, actions.state.zoom, 0.01f)
-      shortcuts.value = false
-    }
-    compose.onNodeWithTag("picture").performTouchInput { startPinch(); up(1); up(0) }
-    compose.runOnIdle {
-      assertEquals(1, actions.announcements.size)
-      assertEquals(1.5f, actions.state.zoom, 0.01f)
-      assertEquals(1, actions.toggles)
+      assertTrue(actions.zoomValues.isEmpty())
+      assertTrue(actions.announcements.isEmpty())
     }
   }
 }

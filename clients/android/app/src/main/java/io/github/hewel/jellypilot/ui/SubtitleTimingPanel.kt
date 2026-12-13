@@ -3,7 +3,6 @@ package io.github.hewel.jellypilot.ui
 import android.icu.util.ULocale
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.focusable
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalContentColor
@@ -49,13 +47,11 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
@@ -73,38 +69,12 @@ import io.github.hewel.jellypilot.player.PlayerSnapshot
 import io.github.hewel.jellypilot.player.PlayerStatus
 import io.github.hewel.jellypilot.player.SubtitleTimingAvailability
 import io.github.hewel.jellypilot.player.SubtitleTimingContext
-import io.github.hewel.jellypilot.player.SubtitleTimingState
 import io.github.hewel.jellypilot.player.TrackKind
 import java.text.NumberFormat
 import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-@Composable
-internal fun SubtitleTimingEntry(state: SubtitleTimingState, modifier: Modifier = Modifier, open: () -> Unit) {
-  val available = state.availability == SubtitleTimingAvailability.AVAILABLE && state.context != null
-  val value = if (available) subtitleTimingValue(state.offsetTenths) else subtitleTimingUnavailable(state.availability)
-  val title = stringResource(R.string.subtitle_timing_title)
-  Column(Modifier.fillMaxWidth()) {
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-    Row(modifier.fillMaxWidth().testTag("subtitle-timing-entry")
-      .clip(RoundedCornerShape(12.dp)).clickable(enabled = available, role = Role.Button, onClick = open)
-      .heightIn(min = 56.dp).padding(vertical = 4.dp),
-      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-      if (available && LocalDensity.current.fontScale < 1.5f) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Text(value, style = MaterialTheme.typography.bodyMedium, color = LocalPilotColors.current.metadata)
-      } else {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(title, style = MaterialTheme.typography.bodyMedium)
-          Text(value, style = MaterialTheme.typography.bodySmall, color = LocalPilotColors.current.metadata)
-        }
-      }
-      if (available) PilotIcon(R.drawable.ic_chevron_right, tint = LocalPilotColors.current.metadata)
-    }
-  }
-}
 
 @Composable
 internal fun currentSubtitleLabel(snapshot: PlayerSnapshot): String? {
@@ -123,9 +93,8 @@ internal fun currentSubtitleLabel(snapshot: PlayerSnapshot): String? {
 
 @Composable
 internal fun SubtitleTimingContent(snapshot: PlayerSnapshot, apply: (SubtitleTimingContext, Int) -> Boolean,
-  modifier: Modifier = Modifier, phone: Boolean = false) {
+  modifier: Modifier = Modifier) {
   val state = snapshot.subtitleTiming
-  val trackName = if (phone) null else currentSubtitleLabel(snapshot)
   val foreground = subtitleTimingForeground()
   val available = state.availability == SubtitleTimingAvailability.AVAILABLE && state.context != null &&
     (snapshot.status == PlayerStatus.READY || snapshot.status == PlayerStatus.BUFFERING)
@@ -158,23 +127,14 @@ internal fun SubtitleTimingContent(snapshot: PlayerSnapshot, apply: (SubtitleTim
     }
   }
   Column(modifier.fillMaxWidth()) {
-    Column(Modifier.weight(1f, fill = !phone).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+    Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
       horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      trackName?.let {
-        Text(it, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
-          textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
-      }
       Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(value, Modifier.fillMaxWidth().testTag("subtitle-timing-value").semantics {
-          stateDescription = if (phone) announcement else value
-          if (phone) liveRegion = LiveRegionMode.Polite
-        }, style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), textAlign = TextAlign.Center)
-        if (phone) SubtitleTimingScale(state.offsetTenths)
-        else Text(description, Modifier.fillMaxWidth().clearAndSetSemantics {
-          contentDescription = announcement
+          stateDescription = announcement
           liveRegion = LiveRegionMode.Polite
-        }, style = MaterialTheme.typography.bodySmall,
-          textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
+        }, style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), textAlign = TextAlign.Center)
+        SubtitleTimingScale(state.offsetTenths)
       }
       if (!available) Text(subtitleTimingUnavailable(state.availability), Modifier.fillMaxWidth(),
         style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = LocalPilotColors.current.metadata)
@@ -184,34 +144,28 @@ internal fun SubtitleTimingContent(snapshot: PlayerSnapshot, apply: (SubtitleTim
           val inBounds = if (earlier) state.offsetTenths > -100 else state.offsetTenths < 100
           val active = available && foreground && inBounds
           SubtitleTimingRepeatButton(
-            text = if (phone) stringResource(R.string.subtitle_timing_seconds, subtitleTimingNumber(1)) else stringResource(
-              if (earlier) R.string.subtitle_timing_earlier else R.string.subtitle_timing_later),
+            text = stringResource(R.string.subtitle_timing_seconds, subtitleTimingNumber(1)),
             label = stringResource(if (earlier) R.string.subtitle_timing_earlier_accessibility else R.string.subtitle_timing_later_accessibility),
             value = if (busy) stringResource(R.string.subtitle_timing_pending) else value,
             context = state.context, active = active, enabled = active && !busy,
             cancelRevision = state.requestRevision.takeIf { state.failed },
-            modifier = Modifier.weight(1f), earlier = if (phone) earlier else null,
+            modifier = Modifier.weight(1f), earlier = earlier,
             holding = { heldDirections = if (it) heldDirections + direction else heldDirections - direction },
             adjust = { request(currentState.offsetTenths + direction) },
           )
         }
       }
-      Text(stringResource(if (phone) R.string.player_timing_help else R.string.subtitle_timing_help),
-        Modifier.fillMaxWidth().padding(vertical = if (phone) 8.dp else 0.dp),
-        style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
-        color = if (phone) PilotPlayerTokens.phoneMeta else LocalPilotColors.current.metadata)
+      Text(stringResource(R.string.player_timing_help), Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = PilotPlayerTokens.phoneMeta)
       if (state.failed) Text(failure, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
         style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error)
     }
-    if (!phone) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     TextButton(onClick = { request(0) }, enabled = available && foreground && !busy && state.offsetTenths != 0,
-      colors = ButtonDefaults.textButtonColors(contentColor = if (phone) PilotPlayerTokens.active else MaterialTheme.colorScheme.onSurface,
-        disabledContentColor = if (phone) PilotPlayerTokens.phoneOff else LocalPilotColors.current.metadata),
+      colors = ButtonDefaults.textButtonColors(contentColor = PilotPlayerTokens.active, disabledContentColor = PilotPlayerTokens.phoneOff),
       modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
         contentDescription = resetLabel
       }) {
-      if (phone) PilotIcon(R.drawable.ic_refresh, modifier = Modifier.size(22.dp), tint = LocalContentColor.current)
-      else Text(stringResource(R.string.subtitle_timing_reset))
+      PilotIcon(R.drawable.ic_refresh, modifier = Modifier.size(22.dp), tint = LocalContentColor.current)
     }
   }
 }
@@ -247,7 +201,7 @@ private fun SubtitleTimingScale(tenths: Int) {
 @Composable
 private fun SubtitleTimingRepeatButton(
   text: String, label: String, value: String, context: SubtitleTimingContext?, active: Boolean,
-  enabled: Boolean, cancelRevision: Long?, modifier: Modifier, earlier: Boolean?, holding: (Boolean) -> Unit, adjust: () -> Boolean,
+  enabled: Boolean, cancelRevision: Long?, modifier: Modifier, earlier: Boolean, holding: (Boolean) -> Unit, adjust: () -> Boolean,
 ) {
   val scope = rememberCoroutineScope()
   var job by remember { mutableStateOf<Job?>(null) }
@@ -311,7 +265,7 @@ private fun SubtitleTimingRepeatButton(
     }.heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
     val tint = if (enabled) MaterialTheme.colorScheme.onSurface else LocalPilotColors.current.metadata
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      if (earlier != null) PilotIcon(if (earlier) R.drawable.ic_minus else R.drawable.ic_plus, modifier = Modifier.size(16.dp), tint = tint)
+      PilotIcon(if (earlier) R.drawable.ic_minus else R.drawable.ic_plus, modifier = Modifier.size(16.dp), tint = tint)
       Text(text, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, color = tint)
     }
   }
