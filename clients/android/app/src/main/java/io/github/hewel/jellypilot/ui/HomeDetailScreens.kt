@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -339,15 +341,22 @@ private fun DetailWatchMenu(detail: MediaUi, playback: MediaUi, enabled: Boolean
       Spacer(Modifier.width(4.dp))
       PilotIcon(R.drawable.ic_chevron_down, modifier = Modifier.size(16.dp))
     }
-    DropdownMenu(expanded && enabled, { expanded = false }) {
-      DropdownMenuItem(
-        text = { Text(stringResource(if (detail.played) R.string.mark_unplayed else R.string.mark_played)) },
-        enabled = !detail.updating, onClick = { expanded = false; model.setPlayed(detail.id, !detail.played) },
-      )
-      if (detail.playable && playback.resumeSeconds > 0 && !playback.played) DropdownMenuItem(
-        text = { Text(stringResource(R.string.play_from_start)) }, enabled = !detail.updating && !playback.updating,
-        onClick = { expanded = false; model.playItem(detail.playTargetId ?: detail.id, true) },
-      )
+    if (expanded && enabled) {
+      val mark = stringResource(if (detail.played) R.string.mark_unplayed else R.string.mark_played)
+      val toggle: () -> Unit = { expanded = false; model.setPlayed(detail.id, !detail.played) }
+      val canRestart = detail.playable && playback.resumeSeconds > 0 && !playback.played
+      val restart: () -> Unit = { expanded = false; model.playItem(detail.playTargetId ?: detail.id, true) }
+      if (isPhoneBrowseLayout()) PhoneBrowseSheet(status, { expanded = false }) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+          PhoneSheetChoiceRow(mark, selected = null, enabled = !detail.updating, onClick = toggle)
+          if (canRestart) PhoneSheetChoiceRow(stringResource(R.string.play_from_start), selected = null,
+            enabled = !detail.updating && !playback.updating, onClick = restart)
+        }
+      } else DropdownMenu(true, { expanded = false }) {
+        DropdownMenuItem(text = { Text(mark) }, enabled = !detail.updating, onClick = toggle)
+        if (canRestart) DropdownMenuItem(text = { Text(stringResource(R.string.play_from_start)) },
+          enabled = !detail.updating && !playback.updating, onClick = restart)
+      }
     }
   }
 }
@@ -384,7 +393,13 @@ private fun SeasonPicker(seasons: List<SeasonUi>, selectedId: String?, enabled: 
       Spacer(Modifier.width(8.dp))
       PilotIcon(R.drawable.ic_chevron_down)
     }
-    DropdownMenu(expanded && enabled, { expanded = false }) {
+    if (isPhoneBrowseLayout()) {
+      if (expanded && enabled) PhoneChoiceSheet(stringResource(R.string.detail_seasons), { expanded = false }) {
+        items(seasons, key = { it.id }) { season ->
+          PhoneSheetChoiceRow(season.title, season.id == selectedId) { expanded = false; select(season.id) }
+        }
+      }
+    } else DropdownMenu(expanded && enabled, { expanded = false }) {
       seasons.forEach { season ->
         DropdownMenuItem(text = { Text(season.title) }, onClick = { expanded = false; select(season.id) },
           trailingIcon = if (season.id == selectedId) ({ PilotIcon(R.drawable.ic_check) }) else null)

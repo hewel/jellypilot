@@ -29,6 +29,8 @@ Android calibrates the bundled fonts independently. In Manrope V5 / MiSans VF `w
 - Starting 16 dp above the capsule, soften the page across the full window width. Increase the radius quadratically from 0 to 22 dp at the bottom edge, including the gesture area. Start the color fade at the capsule's top edge. The capsule adds 10 dp of blur and subtle grain (2.5%). Keep icons, text and the system gesture handle sharp.
 - Use 88% graphite (`#14161E`) with `#ADB4FF` selected and `#C8CAD4` inactive in dark mode. Use 92% soft white (`#FBFCFD`) with `#4338CA` selected and `#344259` inactive in light mode. Solid variants use `#20222B` and white. Keep both navigation blur layers out of the video player, its panels, and the tablet rail.
 
+Portrait browsing sheets rise from the bottom without a card edge or drag handle. Dim the full page, including the floating bar. Begin the fade 24 dp above the header and increase blur from 0 to 16 dp over 176 dp, then hold it steady. Fade in `#0A0B10` to 88% in dark mode or the light canvas to 92% in light mode. Without blur, fade to a solid scrim by 156 dp. Keep the header and controls sharp. Mark the selected row with a subtle fill and a bare 18 dp check in `#ADB4FF` (secondary in light mode).
+
 See [Android phone navigation and browsing](specs/android.md#phone-navigation-and-browsing) for platform fallbacks and behavior.
 
 The Android launcher uses the application icon from `assets/icons` with a full-bleed graphite background, a shadowed color mark, and a separate shadow-free silhouette for themed icons. The launcher supplies the outer mask.

@@ -2,6 +2,7 @@ package io.github.hewel.jellypilot.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -31,6 +32,7 @@ internal fun LibraryControls(
   filter: (PlayedFilter, Boolean) -> Unit,
   search: () -> Unit,
 ) {
+  val phone = isPhoneBrowseLayout()
   var librariesOpen by remember { mutableStateOf(false) }
   var sortOpen by remember { mutableStateOf(false) }
   val density = LocalDensity.current
@@ -54,7 +56,16 @@ internal fun LibraryControls(
           Spacer(Modifier.width(6.dp))
           PilotIcon(R.drawable.ic_chevron_down, modifier = Modifier.size(18.dp))
         }
-        DropdownMenu(librariesOpen, { librariesOpen = false }) {
+        if (phone) {
+          if (librariesOpen) PhoneChoiceSheet(stringResource(R.string.library), { librariesOpen = false }) {
+            items(state.libraries, key = { it.id }) { library ->
+              PhoneSheetChoiceRow(library.title, library.id == state.libraryId) {
+                librariesOpen = false
+                selectLibrary(library.id)
+              }
+            }
+          }
+        } else DropdownMenu(librariesOpen, { librariesOpen = false }) {
           state.libraries.forEach { library ->
             DropdownMenuItem(
               text = { Text(library.title) }, onClick = { librariesOpen = false; selectLibrary(library.id) },
@@ -88,7 +99,16 @@ internal fun LibraryControls(
         Spacer(Modifier.width(4.dp))
         PilotIcon(R.drawable.ic_sort_descending, modifier = Modifier.size(16.dp))
       }
-      DropdownMenu(sortOpen, { sortOpen = false }) {
+      if (phone) {
+        if (sortOpen) PhoneChoiceSheet(sortAction, { sortOpen = false }) {
+          items(LibrarySort.entries) { value ->
+            PhoneSheetChoiceRow(stringResource(value.title), value == state.librarySort) {
+              sortOpen = false
+              sort(value)
+            }
+          }
+        }
+      } else DropdownMenu(sortOpen, { sortOpen = false }) {
         LibrarySort.entries.forEach { value ->
           DropdownMenuItem(text = { Text(stringResource(value.title)) }, onClick = { sortOpen = false; sort(value) },
             trailingIcon = { if (value == state.librarySort) PilotIcon(R.drawable.ic_check) })

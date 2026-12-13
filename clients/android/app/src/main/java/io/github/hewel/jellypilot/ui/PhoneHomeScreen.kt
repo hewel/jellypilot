@@ -1,7 +1,6 @@
 @file:OptIn(
   androidx.compose.foundation.ExperimentalFoundationApi::class,
   androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
-  androidx.compose.material3.ExperimentalMaterial3Api::class,
 )
 
 package io.github.hewel.jellypilot.ui
@@ -208,18 +207,9 @@ private fun ContinueCard(item: MediaUi, model: AppViewModel, enabled: Boolean) {
 
 @Composable
 private fun HomeShelfSheet(row: HomeRowUi, model: AppViewModel, close: () -> Unit) {
-  ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-      Column(Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.88f)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-          Text(row.title, Modifier.weight(1f), style = LocalPilotSheetTitle.current)
-          IconButton(onClick = close) { PilotIcon(R.drawable.ic_x, stringResource(R.string.close)) }
-        }
-        LazyColumn(Modifier.weight(1f, fill = false), contentPadding = PaddingValues(bottom = 12.dp)) {
-          items(row.items, key = { it.id }) { item -> EpisodeRow(item, model, onNavigate = close) }
-        }
-      }
+  PhoneBrowseSheet(row.title, close) {
+    LazyColumn(Modifier.fillMaxWidth()) {
+      items(row.items, key = { it.id }) { item -> EpisodeRow(item, model, onNavigate = close) }
     }
   }
 }

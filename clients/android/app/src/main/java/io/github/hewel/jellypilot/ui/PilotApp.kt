@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.chrisbanes.haze.rememberHazeState
 import io.github.hewel.jellypilot.AppViewModel
 import io.github.hewel.jellypilot.R
 
@@ -59,9 +60,10 @@ internal fun PilotApp(model: AppViewModel, playerContent: @Composable () -> Unit
     ThemePreference.Dark -> true
     ThemePreference.Light -> false
   }
+  val sheetHost = rememberPhoneBrowseSheetHost()
+  val phoneSheetOpen = sheetHost.hasActiveSheet
   @Composable fun BrowsePage(page: AppUiState) {
-    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-      val rail = maxWidth >= 600.dp
+    @Composable fun PageContent(rail: Boolean) {
       val pushed = page.detail != null || page.destination == Destination.Search ||
         (page.destination == Destination.Account && page.accountPage != AccountPage.Overview)
       val immersive = !rail && (page.detail != null || (page.destination == Destination.Home && page.activeName != null))
@@ -120,6 +122,20 @@ internal fun PilotApp(model: AppViewModel, playerContent: @Composable () -> Unit
         ))
       }
     }
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+      val rail = maxWidth >= 600.dp
+      val useBlur = browseBlurEnabled(page.preferences.reducedMotion)
+      val sheetBackdrop = if (!rail && useBlur) rememberHazeState() else null
+      // A retained preview must never register a restored sheet on the active route.
+      val host = if (LocalBackPreview.current) rememberPhoneBrowseSheetHost() else sheetHost
+      CompositionLocalProvider(
+        LocalPhoneBrowseLayout provides !rail,
+        LocalPhoneBrowseSheetHost provides if (rail) null else host,
+      ) {
+        Box(Modifier.fillMaxSize().sheetBackground(host, sheetBackdrop)) { PageContent(rail) }
+        PhoneBrowseSheetHostLayer(host, sheetBackdrop, useBlur)
+      }
+    }
   }
   PilotTheme(dark = dark) {
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
@@ -138,7 +154,7 @@ internal fun PilotApp(model: AppViewModel, playerContent: @Composable () -> Unit
         current = state,
         pageKey = { page -> "$scopeKey:${page.detail?.let { "detail:${it.id}" } ?: "${page.destination}:${page.accountPage}"}" },
         route = "$scopeKey:${state.destination}:${state.detail?.id}:$detailNavigationEpoch",
-        enabled = state.detail != null && !imeVisible,
+        enabled = state.detail != null && !imeVisible && !phoneSheetOpen,
         reducedMotion = state.preferences.reducedMotion,
         previous = model::detailBackPreview,
         canCommit = {

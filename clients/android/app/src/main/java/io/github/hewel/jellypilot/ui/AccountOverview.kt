@@ -371,31 +371,39 @@ private fun AccountCleanupNotice(message: Int, enabled: Boolean, retry: () -> Un
 private fun AccountSignOutDialog(profile: ProfileUi, enabled: Boolean, dismiss: () -> Unit, confirm: (Boolean) -> Unit) {
   var deleteWatchlist by remember(profile.key) { mutableStateOf(false) }
   val colors = MaterialTheme.colorScheme
-  AlertDialog(
+  val title = stringResource(R.string.account_signout, profile.name)
+  val explanation: @Composable () -> Unit = {
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Text(profile.server, style = MaterialTheme.typography.titleSmall)
+      if (profile.url.isNotBlank()) Text(profile.url, style = MaterialTheme.typography.bodySmall)
+      Text(stringResource(R.string.sign_out_explanation))
+      Row(
+        Modifier.fillMaxWidth().toggleable(deleteWatchlist, enabled = enabled, role = Role.Checkbox, onValueChange = { deleteWatchlist = it })
+          .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Checkbox(deleteWatchlist, null, enabled = enabled)
+        Text(stringResource(R.string.forget_watchlist), Modifier.weight(1f))
+      }
+    }
+  }
+  val signOut: @Composable () -> Unit = {
+    TextButton(onClick = { confirm(deleteWatchlist) }, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp),
+      colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) { Text(stringResource(R.string.sign_out)) }
+  }
+  val cancel: @Composable () -> Unit = {
+    TextButton(onClick = dismiss, modifier = Modifier.heightIn(min = 48.dp),
+      colors = ButtonDefaults.textButtonColors(contentColor = colors.secondary)) { Text(stringResource(R.string.cancel)) }
+  }
+  if (isPhoneBrowseLayout()) PhoneBrowseSheet(title, dismiss) {
+    Box(Modifier.weight(1f, fill = false).padding(horizontal = 20.dp)) { explanation() }
+    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.End) {
+      cancel()
+      signOut()
+    }
+  } else AlertDialog(
     onDismissRequest = dismiss,
     shape = MaterialTheme.shapes.large,
-    title = { Text(stringResource(R.string.account_signout, profile.name), style = MaterialTheme.typography.sectionHeading) },
-    text = {
-      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(profile.server, style = MaterialTheme.typography.titleSmall)
-        if (profile.url.isNotBlank()) Text(profile.url, style = MaterialTheme.typography.bodySmall)
-        Text(stringResource(R.string.sign_out_explanation))
-        Row(
-          Modifier.fillMaxWidth().toggleable(deleteWatchlist, enabled = enabled, role = Role.Checkbox, onValueChange = { deleteWatchlist = it })
-            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          Checkbox(deleteWatchlist, null, enabled = enabled)
-          Text(stringResource(R.string.forget_watchlist), Modifier.weight(1f))
-        }
-      }
-    },
-    confirmButton = {
-      TextButton(onClick = { confirm(deleteWatchlist) }, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp),
-        colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) { Text(stringResource(R.string.sign_out)) }
-    },
-    dismissButton = {
-      TextButton(onClick = dismiss, modifier = Modifier.heightIn(min = 48.dp),
-        colors = ButtonDefaults.textButtonColors(contentColor = colors.secondary)) { Text(stringResource(R.string.cancel)) }
-    },
+    title = { Text(title, style = MaterialTheme.typography.sectionHeading) },
+    text = explanation, confirmButton = signOut, dismissButton = cancel,
   )
 }

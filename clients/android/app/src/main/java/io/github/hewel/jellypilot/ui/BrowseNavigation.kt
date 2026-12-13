@@ -60,6 +60,11 @@ private val destinations = listOf(
 )
 
 @Composable
+internal fun browseBlurEnabled(reducedMotion: Boolean): Boolean =
+  !reducedMotion && !LocalBackPreview.current && Build.VERSION.SDK_INT >= 31 &&
+    LocalView.current.isHardwareAccelerated && !(Build.VERSION.SDK_INT >= 36 && highContrastTextEnabled())
+
+@Composable
 internal fun BrowseViewport(
   dock: Destination?,
   reducedMotion: Boolean,
@@ -67,8 +72,7 @@ internal fun BrowseViewport(
   modifier: Modifier = Modifier,
   content: @Composable BoxScope.() -> Unit,
 ) {
-  val useBlur = !reducedMotion && !LocalBackPreview.current && Build.VERSION.SDK_INT >= 31 &&
-    LocalView.current.isHardwareAccelerated && !(Build.VERSION.SDK_INT >= 36 && highContrastTextEnabled())
+  val useBlur = browseBlurEnabled(reducedMotion)
   if (dock == null) {
     CompositionLocalProvider(LocalBrowseBlurEnabled provides useBlur) { Box(modifier, content = content) }
     return
