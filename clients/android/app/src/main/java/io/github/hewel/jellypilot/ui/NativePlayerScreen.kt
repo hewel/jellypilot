@@ -406,9 +406,13 @@ private fun Modifier.skipShading() = drawWithCache {
 
 @Composable
 private fun SkipAction(label: String, undo: Boolean, onClick: () -> Unit) {
-  IconButton(onClick, modifier = Modifier.size(48.dp).playerActionDisc().background(PilotPlayerTokens.foreground, CircleShape)) {
-    PilotIcon(if (undo) R.drawable.ic_undo else R.drawable.ic_player_skip_forward, label,
-      Modifier.size(if (undo) 23.dp else 24.dp), PilotPlayerTokens.onControl)
+  IconButton(onClick, modifier = Modifier.size(48.dp)) {
+    PhoneKnockoutActionDisc(
+      icon = if (undo) R.drawable.ic_undo else R.drawable.ic_player_skip_forward,
+      description = label,
+      discSize = 48.dp,
+      iconSize = if (undo) 23.dp else 24.dp,
+    )
   }
 }
 

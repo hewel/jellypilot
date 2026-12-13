@@ -3,6 +3,7 @@
 package io.github.hewel.jellypilot.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -19,9 +20,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow as DropShadow
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -209,27 +213,59 @@ private fun PhoneTransport(snapshot: PlayerSnapshot, ready: Boolean, playPause: 
     Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
       IconButton(onClick = { seek((snapshot.positionSeconds - 10).coerceAtLeast(0.0)) }, enabled = seekEnabled,
         modifier = Modifier.size(56.dp)) {
-        PilotIcon(R.drawable.ic_player_rewind_ten, stringResource(R.string.rewind_ten),
-          Modifier.size(48.dp).background(colors.seekDisc, CircleShape).padding(10.dp), seekTint)
+        PhoneSeekDisc(R.drawable.ic_player_rewind_ten, stringResource(R.string.rewind_ten), seekTint)
       }
       IconButton(onClick = playPause, enabled = enabled, modifier = Modifier.size(72.dp)) {
-        Box(Modifier.size(64.dp).playerActionDisc().alpha(if (enabled) 1f else 0.45f)
-          .background(colors.foreground, CircleShape), contentAlignment = Alignment.Center) {
-          PilotIcon(if (snapshot.paused) R.drawable.ic_player_play_filled else R.drawable.ic_player_pause_filled,
-            stringResource(if (snapshot.paused) R.string.play else R.string.pause),
-            Modifier.size(if (snapshot.paused) 28.dp else 26.dp), colors.onControl)
-        }
+        PhoneKnockoutActionDisc(
+          icon = if (snapshot.paused) R.drawable.ic_player_play_filled else R.drawable.ic_player_pause_filled,
+          description = stringResource(if (snapshot.paused) R.string.play else R.string.pause),
+          discSize = 64.dp,
+          iconSize = if (snapshot.paused) 28.dp else 26.dp,
+          enabled = enabled,
+          iconOffset = if (snapshot.paused) DpOffset(0.4.dp, 0.dp) else DpOffset.Zero,
+        )
       }
       IconButton(onClick = { seek(snapshot.durationSeconds?.let { (snapshot.positionSeconds + 10).coerceAtMost(it) }
         ?: snapshot.positionSeconds + 10) }, enabled = seekEnabled, modifier = Modifier.size(56.dp)) {
-        PilotIcon(R.drawable.ic_player_forward_ten, stringResource(R.string.forward_ten),
-          Modifier.size(48.dp).background(colors.seekDisc, CircleShape).padding(10.dp), seekTint)
+        PhoneSeekDisc(R.drawable.ic_player_forward_ten, stringResource(R.string.forward_ten), seekTint)
       }
     }
   }
 }
 
-internal fun Modifier.playerActionDisc() = dropShadow(
+@Composable
+private fun PhoneSeekDisc(icon: Int, description: String, tint: Color) {
+  val colors = PilotPlayerTokens
+  Box(Modifier.size(48.dp).background(colors.seekDisc, CircleShape).border(1.dp, colors.seekDiscRim, CircleShape),
+    contentAlignment = Alignment.Center) {
+    // The arrow arc is centered at y = 13.11 in the 24-unit viewport.
+    PilotIcon(icon, description, Modifier.size(28.dp).offset(y = (-1.3).dp), tint)
+  }
+}
+
+@Composable
+internal fun PhoneKnockoutActionDisc(
+  icon: Int, description: String, discSize: Dp, iconSize: Dp,
+  enabled: Boolean = true, iconOffset: DpOffset = DpOffset.Zero,
+) {
+  val colors = PilotPlayerTokens
+  Box(Modifier.size(discSize).playerActionDisc().alpha(if (enabled) 1f else 0.45f)) {
+    // Isolate the disc so the glyph removes only the fill, not the video veil.
+    Box(
+      Modifier.fillMaxSize().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .background(colors.phoneActionDisc, CircleShape).border(1.dp, colors.phoneActionRim, CircleShape),
+      contentAlignment = Alignment.Center,
+    ) {
+      PilotIcon(icon, description, Modifier.size(iconSize).graphicsLayer {
+        translationX = iconOffset.x.toPx()
+        translationY = iconOffset.y.toPx()
+        blendMode = BlendMode.DstOut
+      }, tint = Color.Black)
+    }
+  }
+}
+
+private fun Modifier.playerActionDisc() = dropShadow(
   CircleShape, DropShadow(16.dp, Color.Black.copy(alpha = 0.3f), offset = DpOffset(0.dp, 4.dp)),
 )
 

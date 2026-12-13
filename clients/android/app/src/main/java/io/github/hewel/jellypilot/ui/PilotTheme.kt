@@ -147,7 +147,10 @@ internal object PilotPlayerTokens {
   val phoneVeil = Color(0xFF030409).copy(alpha = 0.19f)
   val phonePanelSelected = Color(0xFFE3E4FF).copy(alpha = 0.10f)
   val phoneFeedback = Color.Black.copy(alpha = 0.7f)
+  val phoneActionDisc = Color.White.copy(alpha = 0.52f)
+  val phoneActionRim = Color.White.copy(alpha = 0.24f)
   val seekDisc = Color(0xFF090A0F).copy(alpha = 0.52f)
+  val seekDiscRim = Color.White.copy(alpha = 0.13f)
   val lockScrim = listOf(0f to Color(0xE606070C), 0.30f to Color(0xC406070C),
     0.46f to Color(0x7D06070C), 0.71f to Color(0x0006070C))
   val phoneTopScrim = listOf(0f to Color(0xB8020309), 0.4f to Color(0x61020309),
