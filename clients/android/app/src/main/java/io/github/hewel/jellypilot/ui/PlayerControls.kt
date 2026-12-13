@@ -27,8 +27,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow as DropShadow
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -43,58 +41,8 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.hewel.jellypilot.R
-import io.github.hewel.jellypilot.player.BackdropDisc
 import io.github.hewel.jellypilot.player.PlayerSnapshot
 import io.github.hewel.jellypilot.player.PlayerStatus
-import kotlin.math.roundToInt
-
-internal class BackdropDiscRegistry {
-  private var root: LayoutCoordinates? = null
-  private val coordinates = mutableMapOf<String, LayoutCoordinates>()
-  private val masks = mutableStateMapOf<String, BackdropDisc>()
-  val discs by derivedStateOf { masks.keys.sorted().map { masks.getValue(it) } }
-
-  fun setRoot(value: LayoutCoordinates) {
-    root = value
-    coordinates.forEach { (key, disc) -> measure(key, disc) }
-  }
-
-  fun update(key: String, disc: LayoutCoordinates) {
-    coordinates[key] = disc
-    measure(key, disc)
-  }
-
-  fun remove(key: String) {
-    coordinates.remove(key)
-    masks.remove(key)
-  }
-
-  private fun measure(key: String, disc: LayoutCoordinates) {
-    val surface = root
-    if (surface == null || !surface.isAttached || !disc.isAttached) {
-      masks.remove(key)
-      return
-    }
-    val box = surface.localBoundingBoxOf(disc, clipBounds = false)
-    val radius = (minOf(box.width, box.height) / 2f - 0.5f).roundToInt().toFloat()
-    if (radius <= 0.5f || box.right <= 0 || box.bottom <= 0 ||
-      box.left >= surface.size.width || box.top >= surface.size.height) {
-      masks.remove(key)
-      return
-    }
-    masks[key] = BackdropDisc(box.center.x.roundToInt().toFloat(), box.center.y.roundToInt().toFloat(), radius)
-  }
-}
-
-internal val LocalBackdropDiscRegistry = staticCompositionLocalOf<BackdropDiscRegistry?> { null }
-
-@Composable
-private fun Modifier.registerBackdropDisc(key: String?): Modifier {
-  val registry = LocalBackdropDiscRegistry.current ?: return this
-  if (key == null) return this
-  DisposableEffect(registry, key) { onDispose { registry.remove(key) } }
-  return onGloballyPositioned { registry.update(key, it) }
-}
 
 internal fun playerControlsReflow(width: Dp, height: Dp, fontScale: Float): Boolean =
   width < 560.dp || height < 320.dp || fontScale > 1.3f
@@ -180,14 +128,13 @@ private fun PhoneTransport(snapshot: PlayerSnapshot, ready: Boolean, playPause: 
     Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
       IconButton(onClick = { seek((snapshot.positionSeconds - 10).coerceAtLeast(0.0)) }, enabled = seekEnabled,
         modifier = Modifier.size(56.dp)) {
-        PhoneSeekDisc(R.drawable.ic_player_rewind_ten, stringResource(R.string.rewind_ten), seekTint, "rewind")
+        PhoneSeekDisc(R.drawable.ic_player_rewind_ten, stringResource(R.string.rewind_ten), seekTint)
       }
       IconButton(onClick = playPause, enabled = enabled, modifier = Modifier.size(72.dp)) {
         PhoneKnockoutActionDisc(
           icon = if (snapshot.paused) R.drawable.ic_player_play_filled else R.drawable.ic_player_pause_filled,
           description = stringResource(if (snapshot.paused) R.string.play else R.string.pause),
           discSize = 64.dp,
-          backdropKey = "play",
           iconSize = if (snapshot.paused) 28.dp else 26.dp,
           enabled = enabled,
           iconOffset = if (snapshot.paused) DpOffset(0.4.dp, 0.dp) else DpOffset.Zero,
@@ -195,16 +142,16 @@ private fun PhoneTransport(snapshot: PlayerSnapshot, ready: Boolean, playPause: 
       }
       IconButton(onClick = { seek(snapshot.durationSeconds?.let { (snapshot.positionSeconds + 10).coerceAtMost(it) }
         ?: snapshot.positionSeconds + 10) }, enabled = seekEnabled, modifier = Modifier.size(56.dp)) {
-        PhoneSeekDisc(R.drawable.ic_player_forward_ten, stringResource(R.string.forward_ten), seekTint, "forward")
+        PhoneSeekDisc(R.drawable.ic_player_forward_ten, stringResource(R.string.forward_ten), seekTint)
       }
     }
   }
 }
 
 @Composable
-private fun PhoneSeekDisc(icon: Int, description: String, tint: Color, backdropKey: String) {
+private fun PhoneSeekDisc(icon: Int, description: String, tint: Color) {
   val colors = PilotPlayerTokens
-  Box(Modifier.size(48.dp).registerBackdropDisc(backdropKey)
+  Box(Modifier.size(48.dp)
     .background(colors.seekDisc, CircleShape).border(1.dp, colors.seekDiscRim, CircleShape),
     contentAlignment = Alignment.Center) {
     // The arrow arc is centered at y = 13.11 in the 24-unit viewport.
@@ -216,10 +163,9 @@ private fun PhoneSeekDisc(icon: Int, description: String, tint: Color, backdropK
 internal fun PhoneKnockoutActionDisc(
   icon: Int, description: String, discSize: Dp, iconSize: Dp,
   enabled: Boolean = true, iconOffset: DpOffset = DpOffset.Zero,
-  backdropKey: String? = null,
 ) {
   val colors = PilotPlayerTokens
-  Box(Modifier.size(discSize).registerBackdropDisc(backdropKey).playerActionDisc().alpha(if (enabled) 1f else 0.45f)) {
+  Box(Modifier.size(discSize).playerActionDisc().alpha(if (enabled) 1f else 0.45f)) {
     // Isolate the disc so the glyph removes only the fill, not the video veil.
     Box(
       Modifier.fillMaxSize().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)

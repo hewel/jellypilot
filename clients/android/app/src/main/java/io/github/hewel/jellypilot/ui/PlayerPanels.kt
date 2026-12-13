@@ -49,7 +49,7 @@ import kotlin.math.roundToInt
 internal enum class PlayerPanel {
   Audio, Subtitles, SubtitleSize, SubtitleTiming, Queue, Video, More, Speed, Picture, PictureScale, GestureHelp;
 
-  val isSubtitlePreview: Boolean get() = this == SubtitleSize || this == SubtitleTiming
+  val isSubtitleChild: Boolean get() = this == SubtitleSize || this == SubtitleTiming
 }
 
 internal data class PlayerPanelActions(

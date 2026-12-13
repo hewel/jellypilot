@@ -124,7 +124,6 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
   private var pausedForCache = false
   private var eofReached = false
   private var surfaceAttached = false
-  private var videoBackdrop: VideoBackdrop? = null
   private val framing = PictureFramingSession(
     readSample = { MpvJni.nativePictureSample(handle, it) },
     writeZoom = { MpvJni.nativeSetPropertyDouble(handle, "video-zoom", it) >= 0 },
@@ -442,40 +441,23 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
 
   private fun initializePictureBrightness(context: Context) {
     File(config.cacheDir).mkdirs()
-    val shaders = listOf("picture-dim.glsl", "panel-blur.glsl").joinToString(File.pathSeparator) { name ->
+    val shaders = listOf("picture-dim.glsl").joinToString(File.pathSeparator) { name ->
       val file = File(config.cacheDir, name)
       context.assets.open("shaders/$name").use { input ->
         file.outputStream().use { output -> input.copyTo(output) }
       }
       file.path
     }
-    // Keep native subtitle anchors and video-only gain. gpu-next places the panel
-    // filter on either side of the target overlays without changing the track.
+    // Apply gain to the video before mpv draws separate subtitles.
     check(MpvJni.nativeSetPropertyString(handle, "blend-subtitles", "no") >= 0)
     check(MpvJni.nativeSetPropertyString(handle, "glsl-shaders", shaders) >= 0)
     check(writePictureBrightness(100)) { "Could not initialize video brightness" }
     mutate { copy(pictureBrightnessAvailable = true) }
   }
 
-  fun setVideoBackdrop(generation: Long, backdrop: VideoBackdrop?) = enqueue {
-    if (released || shuttingDown || current.generation != generation || current.status == PlayerStatus.IDLE ||
-      videoBackdrop == backdrop) return@enqueue
-    if (!writePictureOptions(current.pictureBrightnessPercent, backdrop)) {
-      mutate { copy(error = PlayerError.CommandFailed("videoBackdrop", "mpv rejected the video backdrop")) }
-    }
-  }
-
-  // Setting glsl-shader-opts replaces the entire map. Always submit gain and the
-  // current mask together, including while paused or adjusting brightness.
-  private fun writePictureOptions(percent: Int, backdrop: VideoBackdrop?): Boolean {
-    val options = pictureShaderOptions(percent / 100f, backdrop)
-    if (MpvJni.nativeSetPropertyString(handle, "glsl-shader-opts", options) < 0) return false
-    videoBackdrop = backdrop
-    return true
-  }
-
   private fun writePictureBrightness(percent: Int): Boolean =
-    writePictureOptions(percent, videoBackdrop) && readPictureBrightness() == percent
+    MpvJni.nativeSetPropertyString(handle, "glsl-shader-opts", "picture-dim/gain=${percent / 100.0}") >= 0 &&
+      readPictureBrightness() == percent
 
   private fun readPictureBrightness(): Int? {
     val options = MpvJni.nativeGetPropertyString(handle, "glsl-shader-opts") ?: return null
@@ -976,7 +958,6 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     // including a continuous episode replacement that keeps player settings.
     MpvJni.nativeSetPropertyDouble(handle, "sub-delay", 0.0)
     val subtitleSizeReset = writeSubtitleSize(100)
-    if (videoBackdrop != null) writePictureOptions(current.pictureBrightnessPercent, null)
     framing.beginMedia(request.framingGroup)
 
     eofReached = false
@@ -1033,10 +1014,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     // event is deferred until its native lifetime provably ends.
     pending?.let { emitLoadRejected(it, RejectionReason.CANCELLED) }
     pending = null
-    if (!preserveSessionSettings) {
-      videoBackdrop = null
-      resetPictureSettings()
-    }
+    if (!preserveSessionSettings) resetPictureSettings()
     beginTeardown()
     val subtitleSizeReset = writeSubtitleSize(100)
     framing.reset(preserveMode = preserveSessionSettings)
@@ -1442,28 +1420,6 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
       """(?i)([?&](?:api_key|apikey|access_token|token|auth|sig|signature|key|credential|password|pwd|secret)=)[^&\s]*""",
     )
   }
-}
-
-private const val DISC_SLOTS = 5
-
-internal fun pictureShaderOptions(gain: Float, backdrop: VideoBackdrop?): String = buildString {
-  // Appending floats directly uses locale-independent decimal points.
-  append("picture-dim/gain=").append(gain)
-  // mpv resets omitted parameters to their shader defaults, including OFF.
-  if (backdrop == null || !backdrop.isActive) return@buildString
-
-  append(",panel-blur/jp_panel_mode=").append(if (backdrop.previewSubtitles) "PREVIEW" else "PANEL")
-  append(",panel-blur/side_fade=").append(backdrop.side)
-  append(",panel-blur/blur_px=").append(backdrop.radius.coerceAtLeast(1f))
-  var slot = 0
-  for (disc in backdrop.discs) {
-    if (!disc.isActive) continue
-    append(",panel-blur/disc").append(slot).append("_x=").append(disc.centerX)
-    append(",panel-blur/disc").append(slot).append("_y=").append(disc.centerY)
-    append(",panel-blur/disc").append(slot).append("_r=").append(disc.radius)
-    if (++slot == DISC_SLOTS) break
-  }
-  for (i in slot until DISC_SLOTS) append(",panel-blur/disc").append(i).append("_r=0")
 }
 
 /** Collects the secret-bearing strings of [request] for log redaction. */

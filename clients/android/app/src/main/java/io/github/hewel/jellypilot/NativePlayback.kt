@@ -478,7 +478,6 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
   fun mute(value: Boolean) { host?.setMuted(value) }
   fun speed(value: Double) { synchronized(policyLock) { speedGesture?.let { host?.endTemporarySpeed(it) }; speedGesture = null; host?.setSpeed(value) } }
   fun pictureBrightness(percent: Int) { host?.setPictureBrightness(percent) }
-  fun videoBackdrop(generation: Long, backdrop: VideoBackdrop?) { host?.setVideoBackdrop(generation, backdrop) }
   fun pictureMode(generation: Long, mode: PictureMode) { host?.setPictureMode(generation, mode) }
   fun previewPictureZoom(generation: Long, zoom: Float) { host?.previewPictureZoom(generation, zoom) }
   fun finishPictureZoom(generation: Long, commit: Boolean) { host?.finishPictureZoom(generation, commit) }

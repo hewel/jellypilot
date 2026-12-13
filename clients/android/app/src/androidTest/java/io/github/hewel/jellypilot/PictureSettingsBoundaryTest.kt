@@ -71,11 +71,6 @@ class PictureSettingsBoundaryTest {
         host.selectTrack(TrackKind.SUBTITLE, subtitle.mpvId)
         recorder.awaitSnapshot { it.tracks.any { track -> track.isSelected && track.mpvId == subtitle.mpvId } }
         for ((request, confirmed) in listOf(-5 to 20, 60 to 60, 250 to 100)) {
-          host.setVideoBackdrop(1, when (confirmed) {
-            20 -> VideoBackdrop(side = -1200, radius = 48f, previewSubtitles = false)
-            60 -> VideoBackdrop(side = 1200, radius = 48f, previewSubtitles = true)
-            else -> null
-          })
           host.setPictureBrightness(request)
           val updated = recorder.awaitSnapshot { it.pictureBrightnessPercent == confirmed }
           assertTrue(updated.paused)

@@ -20,21 +20,6 @@ data class PlayerHostConfig(
   val pauseWhenIneligible: Boolean = true,
 )
 
-/** Circular mask in display surface pixels, measured from the top left. */
-data class BackdropDisc(val centerX: Float, val centerY: Float, val radius: Float) {
-  internal val isActive: Boolean get() = radius > 0.5f
-}
-
-/** Extent and peak blur radius in pixels. Negative [side] anchors left; previews draw subtitles after blur. */
-data class VideoBackdrop(
-  val side: Int = 0,
-  val radius: Float,
-  val previewSubtitles: Boolean = false,
-  val discs: List<BackdropDisc> = emptyList(),
-) {
-  val isActive: Boolean get() = side != 0 || discs.any { it.isActive }
-}
-
 /**
  * The Android libmpv playback host.
  *

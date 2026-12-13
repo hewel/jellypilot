@@ -21,7 +21,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -49,7 +48,6 @@ import io.github.hewel.jellypilot.PlayerDialogSystemBars
 import io.github.hewel.jellypilot.R
 import io.github.hewel.jellypilot.player.PlayerStatus
 import io.github.hewel.jellypilot.player.TrackKind
-import io.github.hewel.jellypilot.player.VideoBackdrop
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -168,7 +166,6 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
       model.dismissSkipUndo()
     }
   }
-  val discRegistry = remember { BackdropDiscRegistry() }
   PilotTheme(dark = true) {
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
       val landscape = maxWidth > maxHeight
@@ -179,26 +176,9 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
       val bottomShade = maxOf(188.dp, bottomHeight + 72.dp)
       val sideShade = minOf(maxWidth, if (maxWidth < 720.dp) 490.dp else if (maxWidth >= 960.dp) 580.dp else 545.dp)
       val panelWidth = if (maxWidth >= 960.dp) 380.dp else 340.dp
-      val generation = snapshot.generation
-      val activeBackdrop = when {
-        landscape && panel != null -> VideoBackdrop(
-          side = with(density) { sideShade.roundToPx() } * if (rtl) -1 else 1,
-          radius = with(density) { 16.dp.toPx() },
-          previewSubtitles = panel.isSubtitlePreview,
-        )
-        !app.preferences.reducedMotion && !locked && panel == null && discRegistry.discs.isNotEmpty() ->
-          VideoBackdrop(radius = with(density) { 12.dp.toPx() }, discs = discRegistry.discs)
-        else -> null
-      }
-      LaunchedEffect(player, generation, activeBackdrop) {
-        player.videoBackdrop(generation, activeBackdrop)
-      }
-      DisposableEffect(player, generation) {
-        onDispose { player.videoBackdrop(generation, null) }
-      }
       val gestureBounds = playerGestureBounds(maxWidth.value, maxHeight.value)
       val feedbackBounds = playerGestureBounds(maxWidth.value, maxHeight.value, minimumEdge = 0f)
-      PlayerSurfaceBox(discRegistry, Modifier.fillMaxSize().observePlayerMultitouch(gestureArbitration)
+      Box(Modifier.fillMaxSize().observePlayerMultitouch(gestureArbitration)
         .onFocusChanged { controlsFocused = it.hasFocus }.focusGroup()) {
         AndroidView(
           modifier = Modifier.fillMaxSize(),
@@ -339,15 +319,6 @@ private fun PanelButton(panel: PlayerPanel, icon: Int, title: String, triggers: 
   }
 }
 
-@Composable
-private fun PlayerSurfaceBox(
-  registry: BackdropDiscRegistry, modifier: Modifier, content: @Composable BoxScope.() -> Unit,
-) {
-  CompositionLocalProvider(LocalBackdropDiscRegistry provides registry) {
-    Box(modifier.onGloballyPositioned(registry::setRoot), content = content)
-  }
-}
-
 private fun Modifier.skipShading() = drawWithCache {
   val anchor = Offset(size.width + 24.dp.toPx(), size.height + 24.dp.toPx())
   val width = maxOf(280.dp.toPx(), anchor.x * 1.8f)
@@ -366,7 +337,6 @@ private fun SkipAction(label: String, undo: Boolean, onClick: () -> Unit) {
       description = label,
       discSize = 48.dp,
       iconSize = if (undo) 23.dp else 24.dp,
-      backdropKey = if (undo) "undo" else "skip",
     )
   }
 }
