@@ -468,14 +468,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
   // Setting glsl-shader-opts replaces the entire map. Always submit gain and the
   // current mask together, including while paused or adjusting brightness.
   private fun writePictureOptions(percent: Int, backdrop: VideoBackdrop?): Boolean {
-    val options = buildString {
-      append("picture-dim/gain=").append(percent / 100.0)
-      if (backdrop != null) {
-        append(",panel-blur/jp_panel_mode=").append(if (backdrop.previewSubtitles) "PREVIEW" else "PANEL")
-        append(",panel-blur/side_fade=").append(backdrop.side)
-        append(",panel-blur/blur_px=").append(backdrop.radius)
-      }
-    }
+    val options = pictureShaderOptions(percent / 100f, backdrop)
     if (MpvJni.nativeSetPropertyString(handle, "glsl-shader-opts", options) < 0) return false
     videoBackdrop = backdrop
     return true
@@ -1449,6 +1442,28 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
       """(?i)([?&](?:api_key|apikey|access_token|token|auth|sig|signature|key|credential|password|pwd|secret)=)[^&\s]*""",
     )
   }
+}
+
+private const val DISC_SLOTS = 5
+
+internal fun pictureShaderOptions(gain: Float, backdrop: VideoBackdrop?): String = buildString {
+  // Appending floats directly uses locale-independent decimal points.
+  append("picture-dim/gain=").append(gain)
+  // mpv resets omitted parameters to their shader defaults, including OFF.
+  if (backdrop == null || !backdrop.isActive) return@buildString
+
+  append(",panel-blur/jp_panel_mode=").append(if (backdrop.previewSubtitles) "PREVIEW" else "PANEL")
+  append(",panel-blur/side_fade=").append(backdrop.side)
+  append(",panel-blur/blur_px=").append(backdrop.radius.coerceAtLeast(1f))
+  var slot = 0
+  for (disc in backdrop.discs) {
+    if (!disc.isActive) continue
+    append(",panel-blur/disc").append(slot).append("_x=").append(disc.centerX)
+    append(",panel-blur/disc").append(slot).append("_y=").append(disc.centerY)
+    append(",panel-blur/disc").append(slot).append("_r=").append(disc.radius)
+    if (++slot == DISC_SLOTS) break
+  }
+  for (i in slot until DISC_SLOTS) append(",panel-blur/disc").append(i).append("_r=0")
 }
 
 /** Collects the secret-bearing strings of [request] for log redaction. */

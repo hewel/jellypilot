@@ -39,7 +39,7 @@ The Android launcher uses the application icon from `assets/icons` with a full-b
 ### Android phone player
 
 - Use the full window, including the camera cutout area. Center the transport, timeline and gesture zones on the video axis. Do not add cutout clearance to either side of the player.
-- With Full controls visible, apply a 19% dark veil and darken the top and bottom edges with gradients (112 and 188 dp at normal size). Keep the video sharp beneath the controls.
+- With Full controls visible, apply a 19% dark veil and darken the top and bottom edges with gradients (112 and 188 dp at normal size). Keep the video sharp except for a 12 dp frosted blur inside each visible play/pause, seek, Skip or Undo disc. **Reduce motion** disables disc blur.
 - Use 52% white with a 1 dp rim of 24% white for the 64 dp play/pause disc and 48 dp Skip and Undo discs. Optically center each glyph and knock it out so the video shows through. Flank play/pause with 48 dp seek discs filled with 52% `#090A0F` and edged with a 1 dp rim of 13% white. Center each seek icon by its circular arrow arc.
 - Place the title and track actions above the timeline. Equal-width time labels flank the 4 dp gradient rail. Center its 12 dp white thumb on the rail in a 48 dp touch target.
 - Use 24 dp icons in 48 dp targets for settings, episodes, audio and subtitles. Keep the bottom actions 8 dp apart. Use icons for adjacent episodes, skip, undo and reset. Pair icons with values for levels, speed, zoom, subtitle size and timing. Keep text for named choices, hints and screen readers.

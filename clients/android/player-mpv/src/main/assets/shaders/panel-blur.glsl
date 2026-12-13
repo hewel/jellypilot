@@ -16,6 +16,96 @@ PREVIEW
 //!MAXIMUM 1024
 16
 
+//!PARAM disc0_x
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc0_y
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc0_r
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc1_x
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc1_y
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc1_r
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc2_x
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc2_y
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc2_r
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc3_x
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc3_y
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc3_r
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc4_x
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc4_y
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
+//!PARAM disc4_r
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+//!MAXIMUM 65536
+0
+
 //!HOOK OUTPUT
 //!BIND HOOKED
 //!SAVE JP_SMALL
@@ -97,17 +187,31 @@ vec4 hook() {
 //!BIND JP_NEAR
 //!BIND JP_MID
 //!BIND JP_WIDE
-//!DESC JellyPilot progressive panel backdrop
+//!DESC JellyPilot panel and disc backdrop
+float disc_mask(vec2 px, float cx, float cy, float r) {
+    if (r <= 0.5) return 0.0;
+    float d = length(px - vec2(cx, cy));
+    return 1.0 - smoothstep(r - 0.75, r + 0.75, d);
+}
+
 vec4 hook() {
     vec4 color = HOOKED_tex(HOOKED_pos);
-    float edge = (side_fade < 0.0 ? HOOKED_pos.x : 1.0 - HOOKED_pos.x) * HOOKED_size.x;
-    if (edge >= abs(side_fade)) return color;
-    float t = 1.0 - edge / abs(side_fade);
-    float radius = t * (2.0 - t);
-    vec3 mid = JP_MID_tex(JP_MID_pos).rgb;
-    vec3 soft = radius < 0.4
-        ? mix(JP_NEAR_tex(JP_NEAR_pos).rgb, mid, clamp((radius - 0.2) / 0.2, 0.0, 1.0))
-        : mix(mid, JP_WIDE_tex(JP_WIDE_pos).rgb, (radius - 0.4) / 0.6);
-    color.rgb = mix(color.rgb, soft, smoothstep(0.0, 0.32, t));
+    vec2 px = HOOKED_pos * HOOKED_size;
+    float edge = side_fade < 0.0 ? px.x : HOOKED_size.x - px.x;
+    if (abs(side_fade) > 0.5 && edge < abs(side_fade)) {
+        float t = 1.0 - edge / abs(side_fade);
+        float radius = t * (2.0 - t);
+        vec3 mid = JP_MID_tex(JP_MID_pos).rgb;
+        vec3 soft = radius < 0.4
+            ? mix(JP_NEAR_tex(JP_NEAR_pos).rgb, mid, clamp((radius - 0.2) / 0.2, 0.0, 1.0))
+            : mix(mid, JP_WIDE_tex(JP_WIDE_pos).rgb, (radius - 0.4) / 0.6);
+        color.rgb = mix(color.rgb, soft, smoothstep(0.0, 0.32, t));
+    }
+    float dm = disc_mask(px, disc0_x, disc0_y, disc0_r);
+    dm = max(dm, disc_mask(px, disc1_x, disc1_y, disc1_r));
+    dm = max(dm, disc_mask(px, disc2_x, disc2_y, disc2_r));
+    dm = max(dm, disc_mask(px, disc3_x, disc3_y, disc3_r));
+    dm = max(dm, disc_mask(px, disc4_x, disc4_y, disc4_r));
+    if (dm > 0.0) color.rgb = mix(color.rgb, JP_WIDE_tex(JP_WIDE_pos).rgb, dm);
     return color;
 }
