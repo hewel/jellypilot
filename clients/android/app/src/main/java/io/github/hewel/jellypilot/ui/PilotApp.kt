@@ -137,7 +137,7 @@ internal fun PilotApp(model: AppViewModel, playerContent: @Composable () -> Unit
       if (immersive && !dark) {
         val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         if (status > 0.dp) Spacer(Modifier.fillMaxWidth().height(status + 12.dp).background(
-          Brush.verticalGradient(0f to PilotPlayerTokens.chip, 0.6f to PilotPlayerTokens.back, 1f to Color.Transparent),
+          remember { Brush.verticalGradient(*smoothColorStops(Color.Black, 0.52f, 0f, steps = 8)) },
         ))
       }
     }

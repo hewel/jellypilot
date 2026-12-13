@@ -239,13 +239,9 @@ internal fun CinemaHero(
     Modifier.lightHeroBand(atmosphere, bandHeight, blur)
   } else {
     val cinema = PilotPlayerTokens.back.copy(alpha = 1f)
-    val textScrim = cinema.copy(alpha = if (blur) 0.66f else 0.78f)
     Modifier.drawWithCache {
-      val fade = 76.dp.toPx()
-      val scrim = Brush.verticalGradient(
-        0f to cinema.copy(alpha = 0f), fade / (size.height + fade) to textScrim,
-        1f to cinema, startY = -fade, endY = size.height,
-      )
+      val fade = 112.dp.toPx()
+      val scrim = Brush.verticalGradient(*smoothColorStops(cinema, 0f, 1f), startY = -fade, endY = size.height)
       onDrawBehind { drawRect(scrim, Offset(0f, -fade), Size(size.width, size.height + fade)) }
     }
   }
@@ -256,9 +252,8 @@ internal fun CinemaHero(
     }
     val artwork = if (artworkTag == null) artworkModifier else artworkModifier.testTag(artworkTag)
     LandscapeArtwork(item, Modifier.matchParentSize().then(artwork), onCinema = true, palette = palette)
-    Box(Modifier.fillMaxWidth().height(144.dp).background(Brush.verticalGradient(
-      0f to Color.Black.copy(alpha = 0.6f), 0.62f to Color.Black.copy(alpha = 0.27f), 1f to Color.Transparent,
-    )))
+    val topScrim = remember { Brush.verticalGradient(*smoothColorStops(Color.Black, 0.58f, 0f, steps = 10)) }
+    Box(Modifier.fillMaxWidth().height(144.dp).background(topScrim))
     Column(Modifier.fillMaxWidth().heightIn(min = minimumHeight), verticalArrangement = Arrangement.SpaceBetween) {
       Row(Modifier.zIndex(1f).fillMaxWidth().statusBarsPadding().padding(horizontal = horizontalPadding).padding(top = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, content = toolbar)

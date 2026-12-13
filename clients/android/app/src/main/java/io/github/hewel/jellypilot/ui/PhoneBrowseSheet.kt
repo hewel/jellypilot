@@ -1,6 +1,7 @@
 package io.github.hewel.jellypilot.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Easing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -16,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -98,7 +100,7 @@ internal fun PhoneBrowseSheetHostLayer(host: PhoneBrowseSheetHost, backdrop: Haz
 private fun PhoneBrowseSheetOverlay(entry: PhoneSheetEntry, backdrop: HazeState?, useBlur: Boolean) {
   val colors = MaterialTheme.colorScheme
   val dark = colors.background.luminance() <= 0.5f
-  val dim = if (dark) Color(0xFF06070C).copy(alpha = 0.38f) else colors.onBackground.copy(alpha = 0.24f)
+  val dim = if (dark) Color(0xFF06070C).copy(alpha = 0.38f) else Color(0xFF0F172A).copy(alpha = 0.20f)
   val close = remember { FocusRequester() }
   BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
     Spacer(Modifier.matchParentSize().background(dim).pointerInput(entry.onDismissRequest) {
@@ -107,10 +109,10 @@ private fun PhoneBrowseSheetOverlay(entry: PhoneSheetEntry, backdrop: HazeState?
     Box(Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.88f)
       .pointerInput(Unit) { detectTapGestures { } }
       .semantics { paneTitle = entry.title; isTraversalGroup = true }) {
-      SheetFade(if (useBlur) backdrop else null, dark, Modifier.matchParentSize())
-      Column(Modifier.align(Alignment.TopCenter).widthIn(max = 520.dp).fillMaxWidth()
+      SheetFade(if (useBlur) backdrop else null, dark, dim, Modifier.matchParentSize())
+      Column(Modifier.align(Alignment.TopCenter).widthIn(max = SheetMaxWidth).fillMaxWidth()
         .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout)
-        .only(WindowInsetsSides.Bottom)).padding(top = 24.dp, bottom = 16.dp)) {
+        .only(WindowInsetsSides.Bottom)).padding(top = SheetLeadIn, bottom = 16.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
           Column(Modifier.weight(1f)) {
             val titleStyle = LocalPilotSheetTitle.current
@@ -130,32 +132,32 @@ private fun PhoneBrowseSheetOverlay(entry: PhoneSheetEntry, backdrop: HazeState?
 }
 
 @Composable
-private fun SheetFade(backdrop: HazeState?, dark: Boolean, modifier: Modifier) {
-  val fadePx = with(LocalDensity.current) { 176.dp.toPx() }
-  val base = if (dark) Color(0xFF0A0B10) else MaterialTheme.colorScheme.background
-  val blur = backdrop != null
-  val fade = remember(base, dark, blur, fadePx) {
-    Brush.verticalGradient(
-      0f to base.copy(alpha = 0f),
-      32f / 176 to base.copy(alpha = if (blur) 0.08f else 0.24f),
-      80f / 176 to base.copy(alpha = if (blur) 0.38f else 0.68f),
-      128f / 176 to base.copy(alpha = if (blur) 0.72f else 0.94f),
-      156f / 176 to base.copy(alpha = if (blur) 0.84f else 1f),
-      1f to base.copy(alpha = if (!blur) 1f else if (dark) 0.88f else 0.92f),
-      endY = fadePx,
-    )
-  }
+private fun SheetFade(backdrop: HazeState?, dark: Boolean, dim: Color, modifier: Modifier) {
+  val base = if (dark) SheetDarkBase else MaterialTheme.colorScheme.background
+  val targetAlpha = if (backdrop == null) 1f else if (dark) 0.82f else 0.92f
   if (backdrop != null) {
-    val style = remember(fadePx) {
-      HazeBlurStyle {
-        blurRadius(16.dp)
-        noiseFactor(0f)
-        progressive(HazeProgressive.verticalGradient(startY = 0f, endY = fadePx))
+    BoxWithConstraints(modifier) {
+      val fadePx = with(LocalDensity.current) { minOf(SheetFadeHeight.toPx(), constraints.maxHeight.toFloat()) }
+      val style = remember(fadePx) {
+        HazeBlurStyle {
+          blurRadius(16.dp)
+          noiseFactor(0f)
+          progressive(HazeProgressive.verticalGradient(startY = 0f, endY = fadePx,
+            easing = Easing { t -> t * t * (3f - 2f * t) }))
+        }
       }
+      // Haze samples the undimmed page, replacing the outer dim wherever it draws.
+      Spacer(Modifier.matchParentSize().hazeBlur(input = backdrop.browseInput(), style = style))
+      Spacer(Modifier.matchParentSize().background(dim))
     }
-    Spacer(modifier.hazeBlur(input = backdrop.browseInput(), style = style))
   }
-  Spacer(modifier.background(fade))
+  Spacer(modifier.sheetFade(base, targetAlpha))
+}
+
+internal fun Modifier.sheetFade(base: Color, targetAlpha: Float) = drawWithCache {
+  val fade = Brush.verticalGradient(*smoothColorStops(base, 0f, targetAlpha),
+    endY = minOf(SheetFadeHeight.toPx(), size.height))
+  onDrawBehind { drawRect(fade) }
 }
 
 @Composable

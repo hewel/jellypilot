@@ -86,11 +86,7 @@ internal fun BrowseViewport(
   val inset = height + safe
   val background = MaterialTheme.colorScheme.background
   val bottomFade = remember(background) {
-    Brush.verticalGradient(
-      0f to background.copy(alpha = 0f),
-      0.68f to background.copy(alpha = 0.35f),
-      1f to background,
-    )
+    Brush.verticalGradient(*smoothColorStops(background, 0f, 1f, steps = 12) { t -> t * t * (3f - 2f * t) })
   }
   val backdrop = if (useBlur) rememberHazeState() else null
   val capsule = if (useBlur) rememberHazeState() else null

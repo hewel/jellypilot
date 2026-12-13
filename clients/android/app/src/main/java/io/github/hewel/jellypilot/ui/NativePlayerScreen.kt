@@ -52,9 +52,9 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-private val PhoneTopScrim = Brush.verticalGradient(*PilotPlayerTokens.phoneTopScrim.toTypedArray())
-private val PhoneBottomScrim = Brush.verticalGradient(*PilotPlayerTokens.phoneBottomScrim.toTypedArray())
-private val PhoneSideScrim = Brush.horizontalGradient(*PilotPlayerTokens.phoneSideScrim.toTypedArray())
+private val PhoneTopScrim = Brush.verticalGradient(*PilotPlayerTokens.phoneTopScrim)
+private val PhoneBottomScrim = Brush.verticalGradient(*PilotPlayerTokens.phoneBottomScrim)
+private val PhoneSideScrim = Brush.horizontalGradient(*PilotPlayerTokens.phoneSideScrim)
 
 @Composable
 internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, back: () -> Unit) {
@@ -173,9 +173,9 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
       val density = LocalDensity.current
       val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
       val compact = playerControlsReflow(maxWidth, maxHeight, density.fontScale)
-      val bottomShade = maxOf(188.dp, bottomHeight + 72.dp)
-      val sideShade = minOf(maxWidth, if (maxWidth < 720.dp) 490.dp else if (maxWidth >= 960.dp) 580.dp else 545.dp)
+      val bottomShade = maxOf(216.dp, bottomHeight + 96.dp)
       val panelWidth = if (maxWidth >= 960.dp) 380.dp else 340.dp
+      val sideShade = minOf(maxWidth, panelWidth + 240.dp)
       val gestureBounds = playerGestureBounds(maxWidth.value, maxHeight.value)
       val feedbackBounds = playerGestureBounds(maxWidth.value, maxHeight.value, minimumEdge = 0f)
       Box(Modifier.fillMaxSize().observePlayerMultitouch(gestureArbitration)
@@ -212,9 +212,11 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
           .semantics { contentDescription = controlsLabel })
         if (!locked) PlayerGestureFeedback(gestureFeedback, feedbackBounds, app.preferences.reducedMotion,
           showSeekGuide = showSeekGuide)
+        // Compact controls place notices inline instead of above the transport.
+        val aboveTransport = controls && !compact && skipped != null
         val notices: (@Composable () -> Unit)? = if (locked || panel != null || (skipLabel == null && skipped == null)) null else {
           {
-            Column(Modifier.skipShading(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.skipShading(aboveTransport), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
               if (skipLabel != null) SkipAction(skipLabel, undo = false) { model.skipSegment(); chrome.interacted() }
               if (skipped != null) SkipUndo(model, skipped) { undoFocused = it }
             }
@@ -222,7 +224,7 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
         }
         if (controls) {
           Box(Modifier.matchParentSize().background(PilotPlayerTokens.phoneVeil))
-          Box(Modifier.fillMaxWidth().height(112.dp).align(Alignment.TopCenter).background(PhoneTopScrim))
+          Box(Modifier.fillMaxWidth().height(128.dp).align(Alignment.TopCenter).background(PhoneTopScrim))
           Box(Modifier.fillMaxWidth().height(bottomShade).align(Alignment.BottomCenter).background(PhoneBottomScrim))
           val canLock = ready && playbackError == null &&
             (snapshot.status == PlayerStatus.READY || snapshot.status == PlayerStatus.BUFFERING)
@@ -264,7 +266,6 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
         }
         if (notices != null && !(controls && compact)) {
           // A wide Undo row must not overlap transport on a short landscape display.
-          val aboveTransport = controls && skipped != null
           Box(Modifier.align(if (aboveTransport) Alignment.TopEnd else Alignment.BottomEnd)
             .padding(horizontal = 24.dp)
             .then(if (aboveTransport) Modifier.padding(top = 64.dp)
@@ -285,24 +286,29 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
             back = if (chrome.panelOrigin != null && selected != chrome.panelOrigin) chrome::back else null,
             restoreRow = chrome.restoreRow)
         }
-        if (landscape) Dialog(onDismissRequest = chrome::back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Dialog(onDismissRequest = chrome::back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+          BackHandler { chrome.back() }
           PlayerDialogSystemBars()
           Box(Modifier.fillMaxSize()) {
             Box(Modifier.matchParentSize().background(PilotPlayerTokens.phoneVeil)
               .clickable(interactionSource = null, indication = null, onClick = chrome::close).clearAndSetSemantics { })
-            Spacer(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(sideShade).drawWithCache {
-              onDrawBehind { scale(if (rtl) -1f else 1f, 1f) { drawRect(PhoneSideScrim) } }
-            })
-            Box(Modifier.align(Alignment.CenterEnd).padding(16.dp).width(panelWidth).reservePlayerOverlayTouchArea()) {
-              CompositionLocalProvider(LocalContentColor provides PilotPlayerTokens.foreground) { content() }
+            CompositionLocalProvider(LocalContentColor provides PilotPlayerTokens.foreground) {
+              if (landscape) {
+                Spacer(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(sideShade).drawWithCache {
+                  onDrawBehind { scale(if (rtl) -1f else 1f, 1f) { drawRect(PhoneSideScrim) } }
+                })
+                Box(Modifier.align(Alignment.CenterEnd).padding(16.dp).width(panelWidth).reservePlayerOverlayTouchArea()) {
+                  content()
+                }
+              } else {
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = panelHeight)
+                  .sheetFade(SheetDarkBase, 0.92f).padding(top = SheetLeadIn, bottom = 16.dp),
+                  contentAlignment = Alignment.TopCenter) {
+                  Box(Modifier.widthIn(max = SheetMaxWidth).fillMaxWidth().reservePlayerOverlayTouchArea()) { content() }
+                }
+              }
             }
           }
-        } else ModalBottomSheet(onDismissRequest = chrome::close,
-          properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
-          containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-          BackHandler { chrome.back() }
-          PlayerDialogSystemBars()
-          Box(Modifier.fillMaxWidth().heightIn(max = panelHeight)) { content() }
         }
       }
     }
@@ -319,11 +325,12 @@ private fun PanelButton(panel: PlayerPanel, icon: Int, title: String, triggers: 
   }
 }
 
-private fun Modifier.skipShading() = drawWithCache {
-  val anchor = Offset(size.width + 24.dp.toPx(), size.height + 24.dp.toPx())
+private fun Modifier.skipShading(topAligned: Boolean) = drawWithCache {
+  val inset = 24.dp.toPx()
+  val anchor = Offset(size.width + inset, if (topAligned) -inset else size.height + inset)
   val width = maxOf(280.dp.toPx(), anchor.x * 1.8f)
-  val height = anchor.y + 96.dp.toPx()
-  val shade = Brush.radialGradient(*PilotPlayerTokens.phoneCornerScrim.toTypedArray(), center = anchor, radius = width * 1.42f)
+  val height = size.height + inset + 96.dp.toPx()
+  val shade = Brush.radialGradient(*PilotPlayerTokens.phoneCornerScrim, center = anchor, radius = width * 1.42f)
   onDrawBehind {
     scale(1f, height / width, anchor) { drawCircle(shade, width * 1.42f, anchor) }
   }

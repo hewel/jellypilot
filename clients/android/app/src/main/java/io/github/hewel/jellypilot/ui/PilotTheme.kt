@@ -121,6 +121,31 @@ internal val LocalPilotSheetTitle = staticCompositionLocalOf { TextStyle.Default
 internal val Typography.sectionHeading: TextStyle
   get() = titleSmall.copy(fontSize = 18.sp, lineHeight = 24.sp)
 
+internal fun smootherstep(t: Float): Float {
+  val x = t.coerceIn(0f, 1f)
+  return x * x * x * (x * (x * 6f - 15f) + 10f)
+}
+
+internal fun smoothColorStops(
+  color: Color,
+  fromAlpha: Float,
+  toAlpha: Float,
+  steps: Int = 14,
+  startFraction: Float = 0f,
+  endFraction: Float = 1f,
+  curve: (Float) -> Float = ::smootherstep,
+): Array<Pair<Float, Color>> = Array(steps + 1) { i ->
+  val t = i.toFloat() / steps
+  val pos = startFraction + (endFraction - startFraction) * t
+  val alpha = fromAlpha + (toAlpha - fromAlpha) * curve(t)
+  pos to color.copy(alpha = alpha)
+}
+
+internal val SheetFadeHeight = 148.dp
+internal val SheetLeadIn = 56.dp
+internal val SheetMaxWidth = 520.dp
+internal val SheetDarkBase = Color(0xFF0A0B10)
+
 internal object PilotPlayerTokens {
   val foreground = Color.White
   val secondary = Color.White.copy(alpha = 0.85f)
@@ -143,16 +168,11 @@ internal object PilotPlayerTokens {
   val phoneActionRim = Color.White.copy(alpha = 0.24f)
   val seekDisc = Color(0xFF090A0F).copy(alpha = 0.52f)
   val seekDiscRim = Color.White.copy(alpha = 0.13f)
-  val lockScrim = listOf(0f to Color(0xE606070C), 0.30f to Color(0xC406070C),
-    0.46f to Color(0x7D06070C), 0.71f to Color(0x0006070C))
-  val phoneTopScrim = listOf(0f to Color(0xB8020309), 0.4f to Color(0x61020309),
-    0.78f to Color(0x14020309), 1f to Color(0x00020309))
-  val phoneBottomScrim = listOf(0f to Color(0x0003040A), 0.18f to Color(0x2103040A),
-    0.48f to Color(0x7A03040A), 0.72f to Color(0xAA03040A), 1f to Color(0xD603040A))
-  val phoneSideScrim = listOf(0f to Color(0x0007080D), 0.15f to Color(0x2E07080D),
-    0.35f to Color(0xB5090A0F), 0.60f to Color(0xCB0A0B10), 1f to Color(0xDF0A0B10))
-  val phoneCornerScrim = listOf(0f to Color(0xD605060A), 0.28f to Color(0xB306070C),
-    0.53f to Color(0x4006070C), 0.71f to Color(0x0006070C))
+  val lockScrim = smoothColorStops(Color(0xFF06070C), 0.86f, 0f, steps = 10, endFraction = 0.78f).asList()
+  val phoneTopScrim = smoothColorStops(Color(0xFF020309), 0.68f, 0f, steps = 12)
+  val phoneBottomScrim = smoothColorStops(Color(0xFF03040A), 0f, 0.84f)
+  val phoneSideScrim = smoothColorStops(SheetDarkBase, 0f, 0.88f, endFraction = 0.72f)
+  val phoneCornerScrim = smoothColorStops(Color(0xFF06070C), 0.80f, 0f, steps = 10, endFraction = 0.78f)
   val trackHeight = 4.dp
   val touchTarget = 48.dp
 }
