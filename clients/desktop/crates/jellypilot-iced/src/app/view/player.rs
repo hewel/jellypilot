@@ -1252,11 +1252,22 @@ fn embedded_bar<'a>(
       .width(Fill),
   )
   .boxed();
-  let mut content = Column::<Element<'_, Message>>::new().spacing(TOKENS.spacing.s4);
-  if let Some(prompt) = embedded_intro_prompt(state) {
-    content = content.push((container(prompt).width(Fill).align_x(Alignment::End)).boxed());
-  }
-  content.push((panel).boxed()).boxed()
+  // Keep the panel in its own tree slot: otherwise it inherits the removed
+  // prompt's right-aligned child translation through `opaque`.
+  let prompt = embedded_intro_prompt(state);
+  let gap = if prompt.is_some() {
+    TOKENS.spacing.s4
+  } else {
+    0.0
+  };
+  column![
+    container(prompt.unwrap_or_else(|| space::horizontal().boxed()))
+      .width(Fill)
+      .align_x(Alignment::End),
+    panel,
+  ]
+  .spacing(gap)
+  .boxed()
 }
 
 const EMBEDDED_TRANSPORT_WIDTH: f32 = 156.0;
@@ -2915,6 +2926,41 @@ mod tests {
       &mut r,
     );
     assert_eq!(toggles(&dispatch(&mut ui, &mut r, &[press], pic)), 1);
+  }
+
+  #[tokio::test]
+  async fn manual_skip_keeps_the_embedded_timeline_under_the_cursor() {
+    use iced::widget::timeline::Action;
+    let (mut state, mut r) = (State::boot(false), renderer().await);
+    state.playback.view.now_playing = Some(now_playing());
+    state.playback.view.intro_prompt = Some(IntroPromptView {
+      kind: IntroSkipKind::Introduction,
+    });
+    let size = Size::new(1100.0, 700.0);
+    let mut ui = UserInterface::build(embedded(&state), size, Cache::new(), &mut r);
+    let click = [
+      Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+      Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    let messages = dispatch(&mut ui, &mut r, &click, Point::new(982.0, 508.0));
+    assert!(messages.iter().any(|message| matches!(
+      message,
+      Message::Playback(PlaybackMessage::Intent(intent)) if matches!(**intent, PlaybackIntent::SkipIntro)
+    )));
+
+    let cache = ui.into_cache();
+    state.playback.view.intro_prompt = None;
+    let mut ui = UserInterface::build(embedded(&state), size, cache, &mut r);
+    let position = Point::new(260.0, 580.0);
+    let hover = Event::Mouse(mouse::Event::CursorMoved { position });
+    let messages = dispatch(&mut ui, &mut r, &[hover], position);
+    assert!(messages.iter().any(|message| matches!(
+      message,
+      Message::EmbeddedPlayer(embedded_player::Message::Timeline {
+        action: Action::Hover(Some(_)),
+        ..
+      })
+    )));
   }
 
   #[tokio::test]
