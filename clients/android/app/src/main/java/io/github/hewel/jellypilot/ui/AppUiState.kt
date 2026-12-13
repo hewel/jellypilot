@@ -177,6 +177,8 @@ internal data class AppUiState(
   val activeName: String? = null,
   val activeProfileKey: String? = null,
   val connectionHealth: ConnectionHealth = ConnectionHealth.Unchecked,
+  val localNetworkPromptNonce: Int = 0,
+  val localNetworkPermissionBlocked: Boolean = false,
   val selectedProfileKey: String? = null,
   val watchlistCleanupKeys: List<String> = emptyList(),
   val libraries: List<LibraryUi> = emptyList(),

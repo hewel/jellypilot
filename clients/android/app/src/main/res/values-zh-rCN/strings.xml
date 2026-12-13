@@ -8,6 +8,8 @@
   <string name="player">播放器</string>
   <string name="sign_in">登录</string>
   <string name="server_url">服务器地址</string>
+  <string name="local_network_permission_required">需要允许访问本地网络，才能连接局域网内的媒体服务器。</string>
+  <string name="open_app_settings">打开设置</string>
   <string name="server_hint">https://media.example.com</string>
   <string name="username">用户名</string>
   <string name="password">密码（可留空）</string>

@@ -2,9 +2,13 @@
 
 package io.github.hewel.jellypilot.ui
 
+import android.Manifest
 import android.content.Context
+import android.os.Build
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -26,11 +30,23 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chrisbanes.haze.rememberHazeState
 import io.github.hewel.jellypilot.AppViewModel
+import io.github.hewel.jellypilot.LocalNetworkPermissionApi
 import io.github.hewel.jellypilot.R
+import io.github.hewel.jellypilot.openAppSettings
 
 @Composable
 internal fun PilotApp(model: AppViewModel, playerContent: @Composable () -> Unit) {
   val state by model.state.collectAsStateWithLifecycle()
+  val context = LocalContext.current
+  val localNetworkLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+    model.onLocalNetworkPermissionResult(it)
+  }
+  val nonce = state.localNetworkPromptNonce
+  LaunchedEffect(nonce) {
+    if (nonce > 0 && Build.VERSION.SDK_INT >= LocalNetworkPermissionApi && model.consumeLocalNetworkPrompt(nonce)) {
+      localNetworkLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+    }
+  }
   val detailNavigationEpoch = model.detailNavigationEpoch
   val routeState = rememberSaveableStateHolder()
   val scopeKey = state.activeProfileKey ?: state.profiles.firstOrNull { it.active }?.key ?: state.activeName.orEmpty()
@@ -79,6 +95,9 @@ internal fun PilotApp(model: AppViewModel, playerContent: @Composable () -> Unit
             Surface(color = MaterialTheme.colorScheme.errorContainer) {
               Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(error, Modifier.weight(1f), color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
+                if (page.localNetworkPermissionBlocked) {
+                  TextButton(onClick = { context.openAppSettings() }) { Text(stringResource(R.string.open_app_settings)) }
+                }
                 IconButton(onClick = model::dismissError) { PilotIcon(R.drawable.ic_x, stringResource(R.string.close)) }
               }
             }
@@ -143,6 +162,7 @@ internal fun PilotApp(model: AppViewModel, playerContent: @Composable () -> Unit
         state, model::loginBack, model::changeLoginServer, model::changeLoginUsername,
         model::changeLoginPassword, model::changeLoginRemember, model::changeLoginProvider,
         model::connectLoginServer, model::submitLogin, model::submitQuickConnect, model::continueLoginManually,
+        localNetworkBlocked = state.localNetworkPermissionBlocked, onOpenAppSettings = { context.openAppSettings() },
       )
       else if (state.remoteController != null) RemoteControlScreen(
         state.remoteController!!, model::back, model::refreshRemoteController, model::selectRemoteTarget,

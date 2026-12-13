@@ -90,6 +90,8 @@ These items are explicit non-goals for the Android client:
 
 ## Phone navigation and browsing
 
+On Android 17 (API 37) and later, JellyPilot requests `ACCESS_LOCAL_NETWORK` when connecting to local or private-network media servers. If you deny access, **Open settings** takes you to the app's permissions. Grant access and return to retry the connection automatically.
+
 Below 600 dp of available width, **Home**, **Personal Lists**, **Library**, and **Account** share a floating bottom bar. The page scrolls behind it, but the last item can scroll fully above it. Batch actions, **Undo**, and notices clear the bar and the system navigation area. Search, Detail, Account subpages, login, the Remote Controller, and playback do not show this bar. Wider layouts use the navigation rail.
 
 On hardware-accelerated Android 12 and later, scrolling content softens across the full width from just above the bar to the bottom of the window. The matte capsule adds its own blur without distorting artwork at its edges. Home and Detail artwork softens toward the bottom, leaving titles, actions and ordinary cards sharp. Older devices, software rendering, **Reduce motion**, predictive Back previews and Android 16 or later with high-contrast text enabled use an opaque bar and contrast gradients without either navigation blur layer or artwork blur. Both appearances keep the same labels, selected state and touch targets. See the [mobile design rules](../design-system.md#android-phone-surfaces).

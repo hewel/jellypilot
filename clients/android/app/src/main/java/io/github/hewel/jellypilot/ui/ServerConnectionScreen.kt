@@ -52,6 +52,8 @@ internal fun ServerConnectionScreen(
   onSignIn: () -> Unit,
   onQuickConnect: () -> Unit,
   onManualContinue: () -> Unit,
+  localNetworkBlocked: Boolean = false,
+  onOpenAppSettings: () -> Unit = {},
 ) {
   val identity = state.loginIdentity?.takeIf { state.loginStep == LoginStep.Account }
   val accountStep = identity != null
@@ -90,9 +92,10 @@ internal fun ServerConnectionScreen(
                 if (!accountStep) Text(stringResource(R.string.login_server_hint), color = LocalPilotColors.current.metadata,
                   style = MaterialTheme.typography.bodyMedium)
               }
-              if (identity == null) LoginServerStep(state, addressFocus, onServerChange, onConnect, onManualContinue)
+              val settings = onOpenAppSettings.takeIf { localNetworkBlocked }
+              if (identity == null) LoginServerStep(state, addressFocus, onServerChange, onConnect, onManualContinue, settings)
               else LoginAccountStep(state, identity, onBack, onUsernameChange, onPasswordChange, onRememberChange,
-                onProviderChange, onSignIn, onQuickConnect)
+                onProviderChange, onSignIn, onQuickConnect, settings)
             }
             if (!keyboardOpen && state.activeName != null) {
               Spacer(Modifier.weight(1f))
@@ -106,7 +109,10 @@ internal fun ServerConnectionScreen(
 }
 
 @Composable
-private fun LoginServerStep(state: AppUiState, focus: FocusRequester, change: (String) -> Unit, connect: () -> Unit, continueManually: () -> Unit) {
+private fun LoginServerStep(
+  state: AppUiState, focus: FocusRequester, change: (String) -> Unit, connect: () -> Unit,
+  continueManually: () -> Unit, openSettings: (() -> Unit)?,
+) {
   val focusManager = LocalFocusManager.current
   val enabled = !state.loginBusy && state.loginServer.isNotBlank()
   val submit = { if (enabled) { focusManager.clearFocus(); connect() } }
@@ -123,6 +129,7 @@ private fun LoginServerStep(state: AppUiState, focus: FocusRequester, change: (S
       state.loginError != null -> R.string.login_reconnect
       else -> R.string.connect_server
     }), enabled, state.loginBusy && !state.preferences.reducedMotion, onClick = submit)
+    if (openSettings != null) LoginSecondaryAction(stringResource(R.string.open_app_settings), !state.loginBusy, openSettings)
     if (state.loginPublicInfoRestricted) LoginSecondaryAction(stringResource(R.string.login_manual_continue), !state.loginBusy) {
       focusManager.clearFocus()
       continueManually()
@@ -144,6 +151,7 @@ private fun LoginAccountStep(
   changeProvider: (Boolean) -> Unit,
   signIn: () -> Unit,
   quickConnect: () -> Unit,
+  openSettings: (() -> Unit)?,
 ) {
   val focusManager = LocalFocusManager.current
   val passwordFocus = remember { FocusRequester() }
@@ -158,7 +166,7 @@ private fun LoginAccountStep(
   val canQuickConnect = identity.providerSelected && identity.jellyfin
   val usingQuickConnect = state.loginBusy && (attempt == LoginAttempt.QuickConnect || state.quickConnectCode != null)
   val showPassword = revealPassword && !state.loginBusy
-  val credentialsError = state.loginError.takeIf { attempt == LoginAttempt.Password && !state.loginConnectionLost }
+  val credentialsError = state.loginError.takeIf { attempt == LoginAttempt.Password && !state.loginConnectionLost && openSettings == null }
   val submit = {
     if (canSignIn) {
       revealPassword = false
@@ -211,6 +219,7 @@ private fun LoginAccountStep(
     if (!state.loginConnectionLost && credentialsError == null) state.loginError?.let { LoginError(it) }
     AccountPrimaryButton(stringResource(if (state.loginBusy && !usingQuickConnect) R.string.login_signing_in else R.string.sign_in), canSignIn,
       state.loginBusy && !usingQuickConnect && !state.preferences.reducedMotion, onClick = submit)
+    if (openSettings != null) LoginSecondaryAction(stringResource(R.string.open_app_settings), !state.loginBusy, openSettings)
     LoginHint(stringResource(R.string.login_account_help))
     if (canQuickConnect) LoginSecondaryAction(
       stringResource(if (usingQuickConnect) R.string.login_quick_connect_working else R.string.quick_connect), !state.loginBusy,

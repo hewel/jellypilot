@@ -8,6 +8,8 @@
   <string name="player">Player</string>
   <string name="sign_in">Sign in</string>
   <string name="server_url">Server URL</string>
+  <string name="local_network_permission_required">Allow local network access to connect to servers on your local network.</string>
+  <string name="open_app_settings">Open settings</string>
   <string name="server_hint">https://media.example.com</string>
   <string name="username">Username</string>
   <string name="password">Password (optional)</string>

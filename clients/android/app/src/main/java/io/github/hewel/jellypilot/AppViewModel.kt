@@ -55,6 +55,9 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
   private var recoveryJob: Job? = null
   private var queryJob: Job? = null
   private var loginJob: Job? = null
+  private var pendingLocalNetworkAction: (() -> Unit)? = null
+  private var localNetworkPromptedThisSession = false
+  private var consumedLocalNetworkPrompt = 0
   private var queryToken: OperationToken? = null
   private class ConnectionCheck(val scope: ProfileScopeRef, val token: OperationToken, val job: Job)
   private var connectionCheck: ConnectionCheck? = null
@@ -123,20 +126,96 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
         val saved = sdk.savedProfiles()
         refreshIdentity(saved.profiles)
         if (sdk.activeProfile() != null) { refresh(); refreshRecovery(); playback.profileChanged() }
-        else if (state.value.preferences.startupAutoLogin) saved.lastActivatedKey?.let(::activate)
+        else if (state.value.preferences.startupAutoLogin) saved.lastActivatedKey?.let { activate(it, explicitUserAction = false) }
       } catch (error: Exception) { showError(error) }
     }
   }
+
+  private fun clearLocalNetworkAction() {
+    pendingLocalNetworkAction = null
+    consumedLocalNetworkPrompt = state.value.localNetworkPromptNonce
+    clearLocalNetworkError()
+  }
+
+  private fun clearLocalNetworkError() {
+    if (!state.value.localNetworkPermissionBlocked) return
+    val message = app.localizedString(R.string.local_network_permission_required)
+    mutableState.update { it.copy(localNetworkPermissionBlocked = false,
+      error = it.error.takeUnless { text -> text == message },
+      loginError = it.loginError.takeUnless { text -> text == message }) }
+  }
+
+  private suspend fun ensureLocalNetworkAccess(serverUrl: String?, explicitUserAction: Boolean, retry: () -> Unit): Boolean {
+    val granted = app.hasLocalNetworkPermission()
+    if (explicitUserAction || granted) {
+      clearLocalNetworkAction()
+      localNetworkPromptedThisSession = false
+    }
+    if (granted || serverUrl == null || !requiresLocalNetworkAccess(serverUrl)) return true
+    awaitLocalNetworkPermission(retry)
+    return false
+  }
+
+  private fun handleNetworkFailure(error: Throwable, retry: (() -> Unit)?): Boolean {
+    if (error !is SdkException.Request || app.hasLocalNetworkPermission()) return false
+    awaitLocalNetworkPermission(retry)
+    return true
+  }
+
+  private fun awaitLocalNetworkPermission(retry: (() -> Unit)?) {
+    // Background failures must not replace an outstanding login or profile switch.
+    if (pendingLocalNetworkAction != null) return
+    pendingLocalNetworkAction = retry
+    if (retry != null && !localNetworkPromptedThisSession) requestLocalNetworkPermission()
+    else showLocalNetworkBlocked()
+  }
+
+  fun requestLocalNetworkPermission() {
+    clearLocalNetworkError()
+    localNetworkPromptedThisSession = true
+    mutableState.update { it.copy(localNetworkPromptNonce = it.localNetworkPromptNonce + 1) }
+  }
+
+  // The application-owned model outlives the Activity that launched the dialog.
+  fun consumeLocalNetworkPrompt(nonce: Int): Boolean {
+    if (nonce != state.value.localNetworkPromptNonce || nonce == consumedLocalNetworkPrompt) return false
+    consumedLocalNetworkPrompt = nonce
+    return true
+  }
+
+  private fun showLocalNetworkBlocked() {
+    val message = app.localizedString(R.string.local_network_permission_required)
+    mutableState.update {
+      if (it.showSignIn) it.copy(localNetworkPermissionBlocked = true, loginError = message)
+      else it.copy(localNetworkPermissionBlocked = true, error = message)
+    }
+  }
+
+  fun onLocalNetworkPermissionResult(granted: Boolean) {
+    if (!granted) {
+      showLocalNetworkBlocked()
+      return
+    }
+    val retry = pendingLocalNetworkAction
+    clearLocalNetworkAction()
+    localNetworkPromptedThisSession = false
+    retry?.invoke()
+  }
+
   fun setVisible(visible: Boolean) {
     visibility.setVisible(visible)
     if (visible) mutableState.update { it.copy(preferences = it.preferences.copy(language = platformPreferences.language())) }
+    if (visible && state.value.localNetworkPermissionBlocked && app.hasLocalNetworkPermission()) {
+      onLocalNetworkPermissionResult(granted = true)
+    }
+    if (state.value.showSignIn || state.value.loginBusy || pendingLocalNetworkAction != null) return
     // This ViewModel is Application-owned: activityFinished() closed the
     // session, so reopening must restore the intended browse query.
     if (visible && browseSession == null && sdk.activeProfile() != null) {
       when (state.value.destination) {
         Destination.Search -> search(searchText)
         Destination.Library -> openLibraryQuery()
-        Destination.Account -> retryConnectionCheck()
+        Destination.Account -> checkConnection()
         else -> Unit
       }
     }
@@ -155,6 +234,8 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
   fun dismissNotice() { mutableState.update { it.copy(notice = null) } }
   fun addAccount() {
     if (state.value.loginBusy || rejectWhileCleanupPending()) return
+    clearLocalNetworkAction()
+    cancelConnectionCheck()
     remoteController.close()
     mutableState.update { it.copy(showSignIn = true, loginStep = LoginStep.Server, loginIdentity = null, loginPassword = "", loginError = null, loginConnectionLost = false, loginPublicInfoRestricted = false, error = null) }
   }
@@ -214,7 +295,7 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
     details.clear()
     mutableState.update { it.copy(destination = destination, detail = null, detailPreview = null, detailItems = emptyList(), items = emptyList(), browser = BrowserUi(), busy = false) }
     when (destination) {
-      Destination.Account -> viewModelScope.launch { refreshIdentity(); retryConnectionCheck() }
+      Destination.Account -> viewModelScope.launch { refreshIdentity(); checkConnection() }
       Destination.Search -> if (!restoreBrowser(destination)) search(searchText)
       Destination.Library -> if (!restoreBrowser(destination)) openLibraryQuery()
       Destination.Home -> refresh()
@@ -229,6 +310,7 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
   }
 
   private fun cancelLoginRequest() {
+    clearLocalNetworkAction()
     ++authGeneration
     quickSession?.cancel()
     quickSession?.destroy()
@@ -249,19 +331,25 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
 
   fun changeLoginServer(value: String) {
     if (state.value.loginBusy || state.value.loginServer == value) return
+    clearLocalNetworkAction()
     mutableState.update { it.copy(loginServer = value, loginIdentity = null, loginPassword = "", loginError = null, loginConnectionLost = false, loginPublicInfoRestricted = false) }
   }
   fun changeLoginUsername(value: String) {
-    if (!state.value.loginBusy) mutableState.update { it.copy(loginUsername = value, loginError = null) }
+    if (state.value.loginBusy || state.value.loginUsername == value) return
+    clearLocalNetworkAction()
+    mutableState.update { it.copy(loginUsername = value, loginError = null) }
   }
   fun changeLoginPassword(value: String) {
-    if (!state.value.loginBusy) mutableState.update { it.copy(loginPassword = value, loginError = null) }
+    if (state.value.loginBusy || state.value.loginPassword == value) return
+    clearLocalNetworkAction()
+    mutableState.update { it.copy(loginPassword = value, loginError = null) }
   }
   fun changeLoginRemember(value: Boolean) {
     if (!state.value.loginBusy) mutableState.update { it.copy(loginRemember = value) }
   }
   fun changeLoginProvider(jellyfin: Boolean) {
     if (state.value.loginBusy || state.value.loginIdentity?.providerKnown != false) return
+    clearLocalNetworkAction()
     mutableState.update { it.copy(loginJellyfin = jellyfin, loginIdentity = it.loginIdentity?.copy(jellyfin = jellyfin, providerSelected = true), loginError = null) }
   }
 
@@ -274,22 +362,30 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
 
   fun connectLoginServer() {
     val input = state.value
-    if (input.loginBusy || input.loginServer.isBlank() || rejectWhileCleanupPending()) return
+    if (input.loginServer.isBlank()) return
+    loginRequest(input.loginServer, ::connectLoginServer, connecting = true) { generation ->
+      val identity = sdk.probeServer(input.loginServer)
+      if (generation != authGeneration) return@loginRequest
+      mutableState.update { it.copy(loginBusy = false, loginStep = LoginStep.Account,
+        loginJellyfin = identity.provider?.let { provider -> provider == Provider.JELLYFIN } ?: it.loginJellyfin,
+        loginIdentity = LoginServerUi(identity.serverName, identity.serverUrl, identity.provider?.let { provider -> provider == Provider.JELLYFIN } ?: it.loginJellyfin, identity.provider != null)) }
+    }
+  }
+
+  private fun loginRequest(server: String, retry: () -> Unit, connecting: Boolean, action: suspend (Long) -> Unit) {
+    if (state.value.loginBusy || rejectWhileCleanupPending()) return
     val generation = ++authGeneration
-    mutableState.update { it.copy(loginBusy = true, loginError = null, loginConnectionLost = false, loginPublicInfoRestricted = false) }
+    mutableState.update { it.copy(loginBusy = true, loginError = null, loginConnectionLost = false,
+      loginPublicInfoRestricted = !connecting && it.loginPublicInfoRestricted) }
     loginJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
       try {
-        val identity = sdk.probeServer(input.loginServer)
-        if (generation != authGeneration) return@launch
-        mutableState.update { it.copy(loginBusy = false, loginStep = LoginStep.Account,
-          loginJellyfin = identity.provider?.let { provider -> provider == Provider.JELLYFIN } ?: it.loginJellyfin,
-          loginIdentity = LoginServerUi(identity.serverName, identity.serverUrl, identity.provider?.let { provider -> provider == Provider.JELLYFIN } ?: it.loginJellyfin, identity.provider != null)) }
+        if (ensureLocalNetworkAccess(server, explicitUserAction = true, retry)) action(generation)
       } catch (cancelled: CancellationException) { throw cancelled }
-      catch (error: Exception) { if (generation == authGeneration) showLoginError(error, connecting = true) }
+      catch (error: Exception) { if (generation == authGeneration) showLoginError(error, connecting, retry) }
       finally {
         if (loginJob === currentCoroutineContext().job) {
           loginJob = null
-          mutableState.update { it.copy(loginBusy = false) }
+          mutableState.update { it.copy(loginBusy = quickSession != null) }
         }
       }
     }
@@ -306,7 +402,10 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
   fun submitQuickConnect() {
     val input = state.value
     val identity = input.loginIdentity ?: return
-    if (identity.providerSelected && identity.jellyfin) quickConnect(identity.address, input.loginRemember)
+    if (!identity.providerSelected || !identity.jellyfin) return
+    loginRequest(identity.address, ::submitQuickConnect, connecting = false) { generation ->
+      quickConnect(identity.address, input.loginRemember, generation)
+    }
   }
 
   /** Explains why playback and writes stay blocked until sign-out cleanup is retried. */
@@ -321,10 +420,10 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
     return true
   }
 
-  fun signIn(jellyfin: Boolean, server: String, username: String, password: String, remember: Boolean) {
+  private fun signIn(jellyfin: Boolean, server: String, username: String, password: String, remember: Boolean) {
     if (state.value.loginBusy || rejectWhileCleanupPending()) return
-    mutableState.update { it.copy(loginUsername = username, loginRemember = remember) }
-    accountOperation {
+    accountOperation(retry = ::submitLogin) {
+      if (!ensureLocalNetworkAccess(server, explicitUserAction = true, ::submitLogin)) return@accountOperation
       val candidate = sdk.passwordLogin(if (jellyfin) Provider.JELLYFIN else Provider.EMBY, server, username, password)
       try { currentCoroutineContext().ensureActive() }
       catch (cancelled: CancellationException) { candidate.discard(); candidate.destroy(); throw cancelled }
@@ -333,9 +432,16 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
     }
   }
 
-  fun activate(key: String) {
+  fun activate(key: String) = activate(key, explicitUserAction = true)
+
+  private fun activate(key: String, explicitUserAction: Boolean) {
     if (rejectWhileCleanupPending()) return
-    accountOperation { activateCandidate(sdk.restoreSavedProfile(key), true) }
+    val retry = { activate(key, explicitUserAction) }
+    accountOperation(retry) {
+      val server = state.value.profiles.firstOrNull { it.key == key }?.url
+      if (!ensureLocalNetworkAccess(server, explicitUserAction, retry)) return@accountOperation
+      activateCandidate(sdk.restoreSavedProfile(key), true)
+    }
   }
   fun disconnect() {
     accountOperation {
@@ -397,8 +503,10 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
     }
   }
 
-  private fun accountOperation(action: suspend () -> Unit) {
+  private fun accountOperation(retry: (() -> Unit)? = null, action: suspend () -> Unit) {
     if (state.value.loginBusy) return
+    clearLocalNetworkAction()
+    if (connectionCheck != null) cancelConnectionCheck()
     remoteController.close()
     val generation = ++authGeneration
     mutableState.update { it.copy(loginBusy = true, error = null, loginError = null) }
@@ -407,7 +515,7 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
       catch (cancelled: CancellationException) { throw cancelled }
       catch (error: Exception) {
         if (generation == authGeneration) {
-          if (state.value.showSignIn) showLoginError(error) else showError(error)
+          if (state.value.showSignIn) showLoginError(error, retry = retry) else showError(error, retry)
         }
       }
       finally {
@@ -425,45 +533,38 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
     loginJob?.start()
   }
 
-  fun quickConnect(server: String, remember: Boolean) {
-    if (state.value.loginBusy || rejectWhileCleanupPending()) return
-    val generation = ++authGeneration
-    mutableState.update { it.copy(loginBusy = true, error = null, loginError = null) }
-    try {
-      quickSession = sdk.startQuickConnect(server, object : QuickConnectListener {
-        override fun onCode(code: String) {
-          viewModelScope.launch { if (authGeneration == generation) mutableState.update { it.copy(quickConnectCode = code) } }
-        }
-        override fun onApproving() {
-          viewModelScope.launch { if (authGeneration == generation) mutableState.update { it.copy(quickConnectCode = null) } }
-        }
-        override fun onCompleted(outcome: QuickConnectOutcome) {
-          viewModelScope.launch {
-            if (authGeneration != generation) {
-              if (outcome is QuickConnectOutcome.Success) { outcome.candidate.discard(); outcome.candidate.destroy() }
-              return@launch
+  private fun quickConnect(server: String, remember: Boolean, generation: Long) {
+    quickSession = sdk.startQuickConnect(server, object : QuickConnectListener {
+      override fun onCode(code: String) {
+        viewModelScope.launch { if (authGeneration == generation) mutableState.update { it.copy(quickConnectCode = code) } }
+      }
+      override fun onApproving() {
+        viewModelScope.launch { if (authGeneration == generation) mutableState.update { it.copy(quickConnectCode = null) } }
+      }
+      override fun onCompleted(outcome: QuickConnectOutcome) {
+        viewModelScope.launch {
+          if (authGeneration != generation) {
+            if (outcome is QuickConnectOutcome.Success) { outcome.candidate.discard(); outcome.candidate.destroy() }
+            return@launch
+          }
+          quickSession?.destroy()
+          quickSession = null
+          mutableState.update { it.copy(loginBusy = false, quickConnectCode = null) }
+          when (outcome) {
+            is QuickConnectOutcome.Success -> accountOperation {
+              activateCandidate(outcome.candidate, remember)
+              withContext(Dispatchers.IO) { sdk.saveLoginPrefill(server, sdk.activeProfile()?.userName.orEmpty(), Provider.JELLYFIN, remember) }
             }
-            quickSession?.destroy()
-            quickSession = null
-            mutableState.update { it.copy(loginBusy = false, quickConnectCode = null) }
-            when (outcome) {
-              is QuickConnectOutcome.Success -> accountOperation {
-                activateCandidate(outcome.candidate, remember)
-                withContext(Dispatchers.IO) { sdk.saveLoginPrefill(server, sdk.activeProfile()?.userName.orEmpty(), Provider.JELLYFIN, remember) }
-              }
-              is QuickConnectOutcome.Failed -> showLoginError(outcome.error)
-              QuickConnectOutcome.Cancelled -> Unit
-            }
+            is QuickConnectOutcome.Failed -> showLoginError(outcome.error, retry = ::submitQuickConnect)
+            QuickConnectOutcome.Cancelled -> Unit
           }
         }
-      })
-    } catch (error: Exception) {
-      mutableState.update { it.copy(loginBusy = false) }
-      showLoginError(error)
-    }
+      }
+    })
   }
 
-  private fun showLoginError(error: Throwable, connecting: Boolean = false) {
+  private fun showLoginError(error: Throwable, connecting: Boolean = false, retry: (() -> Unit)? = null) {
+    if (handleNetworkFailure(error, retry)) return
     if (error is SdkException.Cancelled || error is SdkException.Stale) return
     val connectionLost = error is SdkException.Request
     val publicInfoRestricted = connecting && error is SdkException.ServerInfoRestricted
@@ -539,15 +640,16 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
   }
 
   /** Checks the current credentials without restoring a saved profile or disturbing playback. */
-  fun retryConnectionCheck() = checkConnection()
+  fun retryConnectionCheck() = checkConnection(explicitUserAction = true)
 
-  private fun checkConnection(expectedScope: ProfileScopeRef? = null) {
-    if (cleared || state.value.loginBusy || state.value.signOutCleanupPending ||
+  private fun checkConnection(expectedScope: ProfileScopeRef? = null, explicitUserAction: Boolean = false) {
+    if (cleared || state.value.loginBusy || state.value.showSignIn || state.value.signOutCleanupPending ||
+      (!explicitUserAction && pendingLocalNetworkAction != null) ||
       (expectedScope != null && !sdk.isScopeActive(expectedScope))) return
     if (connectionCheck?.let { sdk.isScopeActive(it.scope) } == true) return
     cancelConnectionCheck()
-    if (sdk.activeProfile() == null) return
-    val token = try { sdk.newOperationToken() } catch (error: Exception) { showError(error); return }
+    val active = sdk.activeProfile() ?: return
+    val token = try { sdk.newOperationToken() } catch (error: Exception) { showError(error, ::retryConnectionCheck); return }
     val scope = token.scopeRef()
     if (expectedScope != null && expectedScope != scope) { token.cancel(); token.destroy(); return }
     val generation = connectionCheckGeneration
@@ -555,6 +657,10 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
     // Install ownership before starting: a cached/fast completion must not leave a completed job pending.
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       try {
+        if (!ensureLocalNetworkAccess(active.serverUrl, explicitUserAction, ::retryConnectionCheck)) {
+          publishConnectionHealth(scope, generation, ConnectionHealth.Unchecked)
+          return@launch
+        }
         withTimeout(15_000) { sdk.libraryShortcuts(token) }
         currentCoroutineContext().ensureActive()
         publishConnectionHealth(scope, generation, ConnectionHealth.Connected)
@@ -562,6 +668,11 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
         publishConnectionHealth(scope, generation, ConnectionHealth.Failed)
       } catch (cancelled: CancellationException) { throw cancelled }
       catch (error: Exception) {
+        if (generation != connectionCheckGeneration || !sdk.isScopeActive(scope)) return@launch
+        if (handleNetworkFailure(error, ::retryConnectionCheck)) {
+          publishConnectionHealth(scope, generation, ConnectionHealth.Unchecked)
+          return@launch
+        }
         val health = when (error) {
           is SdkException.Cancelled, is SdkException.Stale, is SdkException.NoActiveProfile -> ConnectionHealth.Unchecked
           is SdkException.Authentication -> ConnectionHealth.AuthenticationRequired
@@ -830,7 +941,7 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
   fun refresh() {
     state.value.detail?.let { showDetail(it.id); return }
     when (state.value.destination) {
-      Destination.Account -> viewModelScope.launch { refreshIdentity(); retryConnectionCheck() }
+      Destination.Account -> viewModelScope.launch { refreshIdentity(); checkConnection() }
       Destination.Search -> if (browseSession != null) browserCall { it.refresh() } else search(searchText)
       Destination.Library -> if (browseSession != null) browserCall { it.refresh() } else openLibraryQuery()
       Destination.Lists -> refreshPersonalList()
@@ -1722,7 +1833,8 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
 
   private fun media(item: VideoLibraryItem, scope: ProfileScopeRef) = CatalogPresentation(scope, watchlistIds).library(item)
 
-  private fun showError(error: Throwable) {
+  private fun showError(error: Throwable, retry: (() -> Unit)? = null) {
+    if (handleNetworkFailure(error, retry)) return
     val resource = when (error) {
       is SdkException.Cancelled, is SdkException.Stale -> return
       is SdkException.Authentication -> R.string.sdk_authentication_failed
