@@ -32,7 +32,6 @@ internal fun LibraryControls(
   filter: (PlayedFilter, Boolean) -> Unit,
   search: () -> Unit,
 ) {
-  val phone = isPhoneBrowseLayout()
   var librariesOpen by remember { mutableStateOf(false) }
   var sortOpen by remember { mutableStateOf(false) }
   val density = LocalDensity.current
@@ -56,21 +55,12 @@ internal fun LibraryControls(
           Spacer(Modifier.width(6.dp))
           PilotIcon(R.drawable.ic_chevron_down, modifier = Modifier.size(18.dp))
         }
-        if (phone) {
-          if (librariesOpen) PhoneChoiceSheet(stringResource(R.string.library), { librariesOpen = false }) {
-            items(state.libraries, key = { it.id }) { library ->
-              PhoneSheetChoiceRow(library.title, library.id == state.libraryId) {
-                librariesOpen = false
-                selectLibrary(library.id)
-              }
+        if (librariesOpen) PhoneChoiceSheet(stringResource(R.string.library), { librariesOpen = false }) {
+          items(state.libraries, key = { it.id }) { library ->
+            PhoneSheetChoiceRow(library.title, library.id == state.libraryId) {
+              librariesOpen = false
+              selectLibrary(library.id)
             }
-          }
-        } else DropdownMenu(librariesOpen, { librariesOpen = false }) {
-          state.libraries.forEach { library ->
-            DropdownMenuItem(
-              text = { Text(library.title) }, onClick = { librariesOpen = false; selectLibrary(library.id) },
-              trailingIcon = { if (library.id == state.libraryId) PilotIcon(R.drawable.ic_check) },
-            )
           }
         }
       } else Text(name, Modifier.semantics { heading() }, style = titleStyle)
@@ -99,19 +89,12 @@ internal fun LibraryControls(
         Spacer(Modifier.width(4.dp))
         PilotIcon(R.drawable.ic_sort_descending, modifier = Modifier.size(16.dp))
       }
-      if (phone) {
-        if (sortOpen) PhoneChoiceSheet(sortAction, { sortOpen = false }) {
-          items(LibrarySort.entries) { value ->
-            PhoneSheetChoiceRow(stringResource(value.title), value == state.librarySort) {
-              sortOpen = false
-              sort(value)
-            }
+      if (sortOpen) PhoneChoiceSheet(sortAction, { sortOpen = false }) {
+        items(LibrarySort.entries) { value ->
+          PhoneSheetChoiceRow(stringResource(value.title), value == state.librarySort) {
+            sortOpen = false
+            sort(value)
           }
-        }
-      } else DropdownMenu(sortOpen, { sortOpen = false }) {
-        LibrarySort.entries.forEach { value ->
-          DropdownMenuItem(text = { Text(stringResource(value.title)) }, onClick = { sortOpen = false; sort(value) },
-            trailingIcon = { if (value == state.librarySort) PilotIcon(R.drawable.ic_check) })
         }
       }
     }

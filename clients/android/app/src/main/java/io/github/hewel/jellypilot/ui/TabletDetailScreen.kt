@@ -1,22 +1,19 @@
-@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-
 package io.github.hewel.jellypilot.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -52,7 +49,9 @@ internal fun DetailScreen(state: AppUiState, model: AppViewModel, tablet: Boolea
       model::playItem, model::setFavorite, model::setWatchlist, model::setPlayed,
       { model.loadDetailTracks(it) }, model::selectDetailAudio, model::selectDetailSubtitle, model::showDetail, model::playOnAnotherDevice)
   }
-  AdaptiveDetailContent(state, tablet, actions) { phoneState, selectionResolved -> PhoneDetailScreen(phoneState, model, selectionResolved) }
+  AdaptiveDetailContent(state, tablet, actions) { phoneState, selectionResolved ->
+    PhoneDetailScreen(phoneState, model, actions, selectionResolved)
+  }
 }
 
 /** Selection and all three scroll anchors outlive changes between one, two, and compact panes. */
@@ -132,36 +131,30 @@ internal fun AdaptiveDetailContent(state: AppUiState, tablet: Boolean, actions: 
       }
       previousTwoPanes = twoPanes
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp).testTag(if (twoPanes) "tablet-detail-two-panes" else "tablet-detail-one-pane")) {
-      Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        IconButton(onClick = actions.back) { PilotIcon(R.drawable.ic_chevron_left, stringResource(R.string.back)) }
-        Text(detail.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-        IconButton(onClick = { actions.favorite(detail.actionItemId, !detail.favorite) }, enabled = !detail.updating) {
-          PilotIcon(if (detail.favorite) R.drawable.ic_heart_filled else R.drawable.ic_heart, stringResource(if (detail.favorite) R.string.unfavorite else R.string.favorite), tint = if (detail.favorite) LocalPilotColors.current.favorite else LocalContentColor.current)
-        }
+    val enabled = !backPreview && !state.signOutCleanupPending
+    val palette = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) rememberHeroPalette(selected) else null
+    val atmosphere = palette?.animatedColors(state.preferences.reducedMotion)
+    val previewContent: LazyListScope.() -> Unit = {
+      item(key = "preview") {
+        DetailIntro(state, selected, selected, actions, enabled && selectionResolved, tracks, openTracks,
+          selected.quality, palette, atmosphere, showStatus = true, wide = true, busy = previewBusy,
+          retry = if (previewFailed) ({ retry++ }) else null)
       }
-      val previewContent: @Composable () -> Unit = {
-        TabletEpisodePreview(selected, selectionResolved, tracks, previewBusy, previewFailed, { retry++ }, openTracks, actions)
-      }
-      if (twoPanes) Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        LazyColumn(state = episodeScroll, modifier = Modifier.weight(0.42f).testTag("tablet-episodes-scroll"), contentPadding = PaddingValues(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          tabletEpisodes(state, targetId, { selectedId = it }, actions)
-        }
-        LazyColumn(state = previewScroll, modifier = Modifier.weight(0.58f).testTag("tablet-preview-scroll"), contentPadding = PaddingValues(bottom = 32.dp)) {
-          item(key = "preview") { previewContent() }
-        }
-      } else LazyColumn(state = portraitScroll, modifier = Modifier.weight(1f).testTag("tablet-detail-scroll"), contentPadding = PaddingValues(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item(key = "preview") { previewContent() }
+      if (!twoPanes) tabletEpisodes(state, targetId, { selectedId = it }, actions)
+      detailShelves(selected.cast.ifEmpty { detail.cast }, detail.related.ifEmpty { selected.related },
+        enabled, actions.detail, gutter = 24.dp)
+    }
+    val bottom = PaddingValues(bottom = 32.dp)
+    if (twoPanes) Row(Modifier.fillMaxSize().testTag("tablet-detail-two-panes")) {
+      LazyColumn(state = episodeScroll, modifier = Modifier.weight(0.42f).statusBarsPadding().testTag("tablet-episodes-scroll"),
+        contentPadding = bottom, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         tabletEpisodes(state, targetId, { selectedId = it }, actions)
-        if (detail.related.isNotEmpty()) item(key = "related") {
-          Column(Modifier.padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(stringResource(R.string.related), style = MaterialTheme.typography.titleLarge)
-            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-              items(detail.related, key = { it.id }) { item -> Poster(item, Modifier.width(132.dp)) { actions.detail(item.id) } }
-            }
-          }
-        }
       }
+      LazyColumn(state = previewScroll, modifier = Modifier.weight(0.58f).testTag("tablet-preview-scroll"),
+        contentPadding = bottom, content = previewContent)
+    } else Box(Modifier.fillMaxSize().testTag("tablet-detail-one-pane")) {
+      LazyColumn(state = portraitScroll, modifier = Modifier.fillMaxSize().testTag("tablet-detail-scroll"),
+        contentPadding = bottom, verticalArrangement = Arrangement.spacedBy(8.dp), content = previewContent)
     }
   }
   audioSheet?.takeUnless { backPreview }?.let { audio ->
@@ -172,24 +165,18 @@ internal fun AdaptiveDetailContent(state: AppUiState, tablet: Boolean, actions: 
 private fun LazyListScope.tabletEpisodes(state: AppUiState, selectedId: String?, select: (String) -> Unit, actions: TabletDetailActions) {
   if (state.detail?.itemType != "Series") return
   item(key = "episodes-header") {
-    Row(Modifier.fillMaxWidth().padding(top = 20.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text(stringResource(R.string.episodes), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-      if (state.detail.seasons.isNotEmpty()) Box {
-        var expanded by remember { mutableStateOf(false) }
-        OutlinedButton(onClick = { expanded = true }) {
-          Text(state.detail.seasons.firstOrNull { it.id == state.selectedSeasonId }?.title.orEmpty())
-          Spacer(Modifier.width(8.dp))
-          PilotIcon(R.drawable.ic_chevron_down)
-        }
-        DropdownMenu(expanded, { expanded = false }) {
-          state.detail.seasons.forEach { season -> DropdownMenuItem(text = { Text(season.title) }, onClick = { expanded = false; actions.selectSeason(season.id) }) }
-        }
+    Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text(state.detail.title, style = MaterialTheme.typography.sectionHeading)
+      if (state.detail.seasons.isNotEmpty()) {
+        SeasonPicker(state.detail.seasons, state.selectedSeasonId, !state.signOutCleanupPending && !LocalBackPreview.current,
+          actions.selectSeason, Modifier.fillMaxWidth())
       }
     }
   }
   if (state.detailItems.isEmpty()) item(key = "episodes-empty") {
     if (state.busy) Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-    else Text(stringResource(R.string.season_empty), Modifier.padding(vertical = 16.dp), color = LocalPilotColors.current.metadata)
+    else Text(stringResource(R.string.season_empty), Modifier.padding(horizontal = 24.dp, vertical = 16.dp), color = LocalPilotColors.current.metadata)
   }
   items(state.detailItems, key = { "episode-${it.id}" }) { item ->
     TabletEpisodeRow(item, selectedId == item.id, { select(item.id) }, { actions.play(item.id, item.played) })
@@ -200,69 +187,17 @@ private fun LazyListScope.tabletEpisodes(state: AppUiState, selectedId: String?,
 }
 
 @Composable
-private fun TabletEpisodePreview(item: MediaUi, selectionResolved: Boolean, tracks: DetailTracksUi?, busy: Boolean, failed: Boolean, retry: () -> Unit, openTracks: (Boolean) -> Unit, actions: TabletDetailActions) {
-  Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(MaterialTheme.shapes.medium).testTag("tablet-static-preview")) {
-      Artwork(item.backdrop ?: item.artwork, null, Modifier.matchParentSize(), rounded = false, hero = item.progress > 0f)
-      if (item.progress > 0f) {
-        Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent, LocalPilotColors.current.playerScrim))))
-        Text(mediaCaption(item), Modifier.align(Alignment.BottomStart).padding(16.dp), color = Color.White, style = MaterialTheme.typography.bodySmall)
-      }
-      if (busy) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
-    }
-    Text(listOfNotNull(item.episodeCode, item.title).joinToString(" · "), style = MaterialTheme.typography.headlineMedium)
-    Text(listOfNotNull(item.metadata.takeIf { it.isNotBlank() }, item.runtimeMinutes?.let { stringResource(R.string.runtime_minutes, it) }, item.rating?.let { "$it / 10" }).joinToString(" · "), color = LocalPilotColors.current.metadata, style = MaterialTheme.typography.bodySmall)
-    if (failed) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-      Text(stringResource(R.string.sdk_request_failed), Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-      TextButton(onClick = retry) { Text(stringResource(R.string.retry)) }
-    }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      PlayAction(item) { actions.play(item.playTargetId ?: item.id, item.played) }
-      OutlinedButton(onClick = { actions.remotePlay(item) }, enabled = selectionResolved && item.playable && item.itemType in setOf("Movie", "Episode") && !item.updating,
-        modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.play_on_another_device)) }
-      FilledTonalIconButton(onClick = { actions.watchlist(item.actionItemId, !item.inWatchlist) },
-        enabled = selectionResolved && !item.updating, modifier = Modifier.size(48.dp)) {
-        PilotIcon(if (item.inWatchlist) R.drawable.ic_bookmark_filled else R.drawable.ic_bookmark,
-          stringResource(if (item.inWatchlist) R.string.remove_watchlist else R.string.add_watchlist))
-      }
-      OutlinedButton(onClick = { actions.watched(item.id, !item.played) }, enabled = selectionResolved && !item.updating) { Text(stringResource(if (item.played) R.string.mark_unplayed else R.string.mark_played)) }
-    }
-    if (item.playable && item.resumeSeconds > 0 && !item.played) TextButton(onClick = { actions.play(item.playTargetId ?: item.id, true) }, enabled = !item.updating) { Text(stringResource(R.string.play_from_start)) }
-    if (item.playable) FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      item.quality.forEach { Text(it, Modifier.padding(vertical = 14.dp), style = MaterialTheme.typography.labelSmall) }
-      TextButton(onClick = { openTracks(true) }) {
-        PilotIcon(R.drawable.ic_headphones)
-        Spacer(Modifier.width(6.dp))
-        Text(tracks?.audio?.firstOrNull { it.index == tracks.selectedAudio }?.label ?: item.audioLabel ?: stringResource(R.string.audio_tracks))
-      }
-      TextButton(onClick = { openTracks(false) }) {
-        PilotIcon(R.drawable.ic_subtitles)
-        Spacer(Modifier.width(6.dp))
-        Text(if (tracks?.selectedSubtitle == -1) stringResource(R.string.subtitles_off) else tracks?.subtitles?.firstOrNull { it.index == tracks.selectedSubtitle }?.label ?: item.subtitleLabel ?: stringResource(R.string.subtitle_tracks))
-      }
-    }
-    if (item.overview.isNotBlank()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      Text(stringResource(R.string.overview), style = MaterialTheme.typography.titleMedium)
-      Text(item.overview, style = MaterialTheme.typography.bodyMedium, color = LocalPilotColors.current.body)
-    }
-    if (item.cast.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text(stringResource(R.string.cast), style = MaterialTheme.typography.titleMedium)
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item.cast.forEach { person -> Text(listOf(person.role, person.name).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall) }
-      }
-    }
-  }
-}
-
-@Composable
 internal fun TabletEpisodeRow(item: MediaUi, selected: Boolean, select: () -> Unit, play: () -> Unit) {
   val enlarged = LocalDensity.current.fontScale > 1.3f
-  Surface(color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
+  val dark = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+  val fill = if (dark) PilotPlayerTokens.phonePanelSelected else LocalPilotColors.current.trackSelection
+  Surface(Modifier.padding(horizontal = 24.dp), color = if (selected) fill else Color.Transparent, shape = RoundedCornerShape(12.dp)) {
     Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = select).heightIn(min = 88.dp).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
       Box(Modifier.width(if (enlarged) 88.dp else 120.dp)) {
         Artwork(item.backdrop ?: item.artwork, null, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
         if (item.progress > 0f) LinearProgressIndicator(progress = { item.progress }, modifier = Modifier.fillMaxWidth().height(3.dp).align(Alignment.BottomCenter), drawStopIndicator = {})
-        if (item.played) PilotIcon(R.drawable.ic_circle_check, stringResource(R.string.watched), Modifier.align(Alignment.TopEnd).padding(4.dp), tint = MaterialTheme.colorScheme.tertiary)
+        if (item.played) PilotIcon(R.drawable.ic_circle_check, stringResource(R.string.watched),
+          Modifier.align(Alignment.TopEnd).padding(4.dp).size(18.dp), tint = MaterialTheme.colorScheme.tertiary)
       }
       Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(listOfNotNull(item.episodeCode, item.title).joinToString(" "), style = MaterialTheme.typography.titleMedium, maxLines = if (enlarged) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
@@ -270,7 +205,10 @@ internal fun TabletEpisodeRow(item: MediaUi, selected: Boolean, select: () -> Un
           if (item.progress > 0f && !item.played) mediaCaption(item.copy(episodeCode = null)) else stringResource(if (item.played) R.string.watch_status_watched else R.string.watch_status_unwatched)).joinToString(" · "),
           style = MaterialTheme.typography.bodySmall, color = if (selected) MaterialTheme.colorScheme.secondary else LocalPilotColors.current.metadata)
       }
-      FilledIconButton(onClick = play, enabled = item.playable, colors = IconButtonDefaults.filledIconButtonColors(containerColor = if (selected) LocalPilotColors.current.action else MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = if (selected) Color.White else MaterialTheme.colorScheme.onSurface)) {
+      FilledIconButton(onClick = play, enabled = item.playable && !item.updating, modifier = Modifier.size(48.dp),
+        shape = MaterialTheme.shapes.medium, colors = IconButtonDefaults.filledIconButtonColors(
+          containerColor = if (selected) LocalPilotColors.current.action else MaterialTheme.colorScheme.surfaceContainerHigh,
+          contentColor = if (selected) Color.White else MaterialTheme.colorScheme.onSurface)) {
         PilotIcon(R.drawable.ic_player_play, playbackLabel(item))
       }
     }

@@ -176,7 +176,7 @@ internal fun BrowseRail(selected: Destination, navigate: (Destination) -> Unit) 
   Surface(color = LocalPilotColors.current.sidebar) {
     Column(Modifier.width(80.dp).fillMaxHeight().statusBarsPadding().navigationBarsPadding()
       .padding(top = 16.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-      destinations.forEach { (destination, _) ->
+      destinations.forEach { (destination, filled) ->
         val active = selected == destination
         val tint = if (active) MaterialTheme.colorScheme.secondary else LocalPilotColors.current.insetMetadata
         Column(
@@ -186,7 +186,7 @@ internal fun BrowseRail(selected: Destination, navigate: (Destination) -> Unit) 
         ) {
           Box(Modifier.width(56.dp).height(32.dp).background(
             if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, CircleShape,
-          ), contentAlignment = Alignment.Center) { PilotIcon(destination.icon, tint = tint) }
+          ), contentAlignment = Alignment.Center) { PilotIcon(if (active) filled else destination.icon, tint = tint) }
           Text(stringResource(destination.title), color = tint, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
         }
       }

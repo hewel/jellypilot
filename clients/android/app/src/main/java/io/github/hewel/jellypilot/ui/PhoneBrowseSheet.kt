@@ -23,7 +23,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
@@ -38,11 +37,7 @@ import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
 import io.github.hewel.jellypilot.R
 
-internal val LocalPhoneBrowseLayout = compositionLocalOf<Boolean?> { null }
 internal val LocalPhoneBrowseSheetHost = staticCompositionLocalOf<PhoneBrowseSheetHost?> { null }
-
-@Composable
-internal fun isPhoneBrowseLayout() = LocalPhoneBrowseLayout.current ?: (LocalConfiguration.current.smallestScreenWidthDp < 600)
 
 internal data class PhoneSheetEntry(
   val title: String,
@@ -113,7 +108,8 @@ private fun PhoneBrowseSheetOverlay(entry: PhoneSheetEntry, backdrop: HazeState?
       .pointerInput(Unit) { detectTapGestures { } }
       .semantics { paneTitle = entry.title; isTraversalGroup = true }) {
       SheetFade(if (useBlur) backdrop else null, dark, Modifier.matchParentSize())
-      Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout)
+      Column(Modifier.align(Alignment.TopCenter).widthIn(max = 520.dp).fillMaxWidth()
+        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout)
         .only(WindowInsetsSides.Bottom)).padding(top = 24.dp, bottom = 16.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
           Column(Modifier.weight(1f)) {

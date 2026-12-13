@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -27,6 +28,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -48,7 +50,7 @@ import java.time.format.DateTimeParseException
 import java.time.format.FormatStyle
 
 @Composable
-internal fun PhoneDetailScreen(state: AppUiState, model: AppViewModel, itemActionsEnabled: Boolean = true) {
+internal fun PhoneDetailScreen(state: AppUiState, model: AppViewModel, actions: TabletDetailActions, itemActionsEnabled: Boolean) {
   val detail = state.detail ?: return
   val targetId = detail.playTargetId
   val tracks = state.detailTracks?.takeIf { it.targetId == targetId }
@@ -59,8 +61,6 @@ internal fun PhoneDetailScreen(state: AppUiState, model: AppViewModel, itemActio
   val preview = LocalBackPreview.current
   val actionsEnabled = itemActionsEnabled && !state.signOutCleanupPending && !preview
   val canAdjustTracks = detail.playable && targetId != null && actionsEnabled
-  val canSend = state.remotePlayItem(detail) != null
-  val minimumHeight = if (movie) 414.dp else 404.dp
   var audioSheet by rememberSaveable(detail.id, targetId) { mutableStateOf<Boolean?>(null) }
   val quality = rememberHeroQuality(detail, state.activeProfileKey, model, load = next != null && !preview)
   val showStatus = !series || detail.seasons.isEmpty()
@@ -71,56 +71,8 @@ internal fun PhoneDetailScreen(state: AppUiState, model: AppViewModel, itemActio
 
   LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
     item(key = "hero") {
-      CinemaHero(detail, minimumHeight, if (movie) 14.dp else 18.dp, 6.dp, palette, atmosphere, toolbar = {
-        CinemaIconButton(R.drawable.ic_chevron_left, stringResource(R.string.back), model::back, circle = true)
-        if (canSend) {
-          Surface(
-            onClick = { model.playOnAnotherDevice(detail) }, enabled = actionsEnabled && !detail.updating && !playback.updating,
-            modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp), shape = CircleShape,
-            color = Color.Black.copy(alpha = 0.62f), contentColor = Color.White,
-          ) {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              PilotIcon(R.drawable.ic_device_tv)
-              Text(stringResource(R.string.play_on_another_device), style = MaterialTheme.typography.labelLarge)
-            }
-          }
-        }
-      }) {
-        CinemaTitle(detail, if (movie) 224.dp else 190.dp, if (movie) 66.dp else 61.dp)
-        val metadata = buildList {
-          detail.metadata.takeIf { it.isNotBlank() }?.let(::add)
-          if (series) add(stringResource(R.string.media_series))
-          detail.runtimeMinutes?.let { add(stringResource(R.string.runtime_minutes, it)) }
-          detail.rating?.let { add(stringResource(R.string.detail_community_rating, it)) }
-          detail.officialRating?.let(::add)
-          addAll(quality)
-        }.joinToString(" · ")
-        if (metadata.isNotBlank()) Text(metadata, color = PilotPlayerTokens.secondary, style = MaterialTheme.typography.bodySmall)
-        if (movie && detail.genres.isNotEmpty()) Text(detail.genres.joinToString(" · "), color = PilotPlayerTokens.secondary, style = MaterialTheme.typography.bodySmall)
-        if (detail.playable && targetId != null) Row(
-          Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          CinemaTrackButton(R.drawable.ic_headphones, stringResource(R.string.detail_audio), detailTrackValue(tracks, true),
-            Modifier.weight(1f).fillMaxHeight(), canAdjustTracks) { audioSheet = true }
-          CinemaTrackButton(R.drawable.ic_subtitles, stringResource(R.string.subtitle_tracks), detailTrackValue(tracks, false),
-            Modifier.weight(1f).fillMaxHeight(), canAdjustTracks) { audioSheet = false }
-        }
-        val context = if (next != null) heroPlaybackCaption(next, includeEpisodeTitle = true) else remainingTime(detail)
-        context?.let { Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium) }
-        CinemaPlayActions(detail, playback, model, actionsEnabled, progressEdge = false)
-      }
-    }
-    if (showStatus) item(key = "status") {
-      DetailWatchStatus(detail, playback, actionsEnabled, model, Modifier.heroWash(atmosphere) {
-        Brush.verticalGradient(0f to it.mist, 1f to if (showOverview) it.parchment else background)
-      })
-    }
-    if (showOverview) item(key = "overview") {
-      Synopsis(detail, Modifier.heroWash(atmosphere) {
-        val start = if (showStatus) it.parchment else it.mist
-        Brush.verticalGradient(0f to start, 0.46f to lerp(start, background, 0.55f), 1f to background)
-      })
+      DetailIntro(state, detail, playback, actions, actionsEnabled, tracks, { audioSheet = it },
+        quality, palette, atmosphere, showStatus, wide = false)
     }
     if (detail.seasons.isNotEmpty()) item(key = "seasons") {
       val wash = if (showStatus || showOverview) Modifier else Modifier.heroWash(atmosphere) {
@@ -147,41 +99,122 @@ internal fun PhoneDetailScreen(state: AppUiState, model: AppViewModel, itemActio
       Text(detail.genres.joinToString(" · "), Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         color = LocalPilotColors.current.metadata, style = MaterialTheme.typography.bodySmall)
     }
-    if (detail.cast.isNotEmpty()) item(key = "cast") {
-      Column(Modifier.padding(top = 12.dp)) {
-        SectionHeading(stringResource(R.string.cast))
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-          items(detail.cast, key = { it.id }) { cast ->
-            val enlarged = LocalDensity.current.fontScale > 1.3f
-            Column(Modifier.width(if (enlarged) 144.dp else 104.dp),
-              horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              Artwork(cast.artwork, null, Modifier.size(72.dp).clip(CircleShape), rounded = false)
-              Text(cast.name, Modifier.fillMaxWidth(), minLines = 2, maxLines = if (enlarged) Int.MAX_VALUE else 2,
-                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
-              if (cast.role.isNotBlank()) Text(cast.role, Modifier.fillMaxWidth(), maxLines = if (enlarged) Int.MAX_VALUE else 2,
-                overflow = TextOverflow.Ellipsis, color = LocalPilotColors.current.metadata,
-                style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-            }
-          }
-        }
-      }
-    }
-    if (detail.related.isNotEmpty()) item(key = "related") {
-      Column(Modifier.padding(top = 12.dp)) {
-        SectionHeading(stringResource(R.string.related))
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-          items(detail.related, key = { it.id }) { related ->
-            Poster(related, Modifier.width(112.dp), enabled = actionsEnabled) { model.showDetail(related.id) }
-          }
-        }
-      }
-    }
+    detailShelves(detail.cast, detail.related, actionsEnabled, actions.detail)
   }
   audioSheet?.takeIf { canAdjustTracks }?.let { audio ->
     // A restored sheet can outlive a cancelled request. Re-open it against this exact target.
     LaunchedEffect(detail.id, targetId, audio) { model.loadDetailTracks(targetId) }
     DetailTrackSheet(audio, tracks, { audioSheet = null }, { model.loadDetailTracks(targetId) },
       if (audio) model::selectDetailAudio else model::selectDetailSubtitle)
+  }
+}
+
+internal fun LazyListScope.detailShelves(
+  castMembers: List<CastUi>, relatedItems: List<MediaUi>, enabled: Boolean, open: (String) -> Unit, gutter: Dp = 16.dp,
+) {
+  if (castMembers.isNotEmpty()) item(key = "cast") {
+    Column(Modifier.padding(top = 12.dp).padding(horizontal = gutter - 16.dp)) {
+      SectionHeading(stringResource(R.string.cast))
+      LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(castMembers, key = { it.id }) { cast ->
+          val enlarged = LocalDensity.current.fontScale > 1.3f
+          Column(Modifier.width(if (enlarged) 144.dp else 104.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Artwork(cast.artwork, null, Modifier.size(72.dp).clip(CircleShape), rounded = false)
+            Text(cast.name, Modifier.fillMaxWidth(), minLines = 2, maxLines = if (enlarged) Int.MAX_VALUE else 2,
+              overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+            if (cast.role.isNotBlank()) Text(cast.role, Modifier.fillMaxWidth(), maxLines = if (enlarged) Int.MAX_VALUE else 2,
+              overflow = TextOverflow.Ellipsis, color = LocalPilotColors.current.metadata,
+              style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+          }
+        }
+      }
+    }
+  }
+  if (relatedItems.isNotEmpty()) item(key = "related") {
+    Column(Modifier.padding(top = 12.dp).padding(horizontal = gutter - 16.dp)) {
+      SectionHeading(stringResource(R.string.related))
+      LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(relatedItems, key = { it.id }) { related ->
+          Poster(related, Modifier.width(112.dp), enabled = enabled) { open(related.id) }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+internal fun DetailIntro(
+  state: AppUiState, detail: MediaUi, playback: MediaUi, actions: TabletDetailActions, enabled: Boolean,
+  tracks: DetailTracksUi?, openTracks: (Boolean) -> Unit, quality: List<String>, palette: HeroPalette?,
+  atmosphere: (() -> LightHeroAtmosphere)?, showStatus: Boolean, wide: Boolean,
+  busy: Boolean = false, retry: (() -> Unit)? = null,
+) {
+  val movie = detail.itemType == "Movie"
+  val gutter = if (wide) 24.dp else 16.dp
+  val background = MaterialTheme.colorScheme.background
+  val showOverview = detail.overview.isNotBlank()
+  val minimumHeight = if (wide) 460.dp else if (movie) 414.dp else 404.dp
+  Column {
+    CinemaHero(detail, minimumHeight, if (movie) 14.dp else 18.dp, 6.dp, palette, atmosphere,
+      horizontalPadding = gutter, contentMaxWidth = if (wide) 560.dp else Dp.Unspecified,
+      artworkTag = if (wide) "tablet-static-preview" else null, toolbar = {
+        CinemaIconButton(R.drawable.ic_chevron_left, stringResource(R.string.back), actions.back, circle = true)
+        if (busy) CircularProgressIndicator(Modifier.size(24.dp), color = Color.White)
+        if (state.remotePlayItem(detail) != null) {
+          Surface(
+            onClick = { actions.remotePlay(detail) }, enabled = enabled && !detail.updating && !playback.updating,
+            modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp), shape = CircleShape,
+            color = Color.Black.copy(alpha = 0.62f), contentColor = Color.White,
+          ) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              PilotIcon(R.drawable.ic_device_tv)
+              Text(stringResource(R.string.play_on_another_device), style = MaterialTheme.typography.labelLarge)
+            }
+          }
+        }
+      }) {
+      CinemaTitle(detail, if (movie) 224.dp else 190.dp, if (movie) 66.dp else 61.dp, episodeCode = detail.episodeCode)
+      val metadata = buildList {
+        detail.metadata.takeIf { it.isNotBlank() }?.let(::add)
+        if (detail.itemType == "Series") add(stringResource(R.string.media_series))
+        detail.runtimeMinutes?.let { add(stringResource(R.string.runtime_minutes, it)) }
+        detail.rating?.let { add(stringResource(R.string.detail_community_rating, it)) }
+        detail.officialRating?.let(::add)
+        addAll(quality)
+      }.joinToString(" · ")
+      if (metadata.isNotBlank()) Text(metadata, color = PilotPlayerTokens.secondary, style = MaterialTheme.typography.bodySmall)
+      if (movie && detail.genres.isNotEmpty()) Text(detail.genres.joinToString(" · "), color = PilotPlayerTokens.secondary, style = MaterialTheme.typography.bodySmall)
+      if (detail.playable && detail.playTargetId != null) Row(
+        Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        CinemaTrackButton(R.drawable.ic_headphones, stringResource(if (wide) R.string.audio_tracks else R.string.detail_audio),
+          detailTrackValue(tracks, true, detail.audioLabel),
+          Modifier.weight(1f).fillMaxHeight(), enabled) { openTracks(true) }
+        CinemaTrackButton(R.drawable.ic_subtitles, stringResource(R.string.subtitle_tracks), detailTrackValue(tracks, false, detail.subtitleLabel),
+          Modifier.weight(1f).fillMaxHeight(), enabled) { openTracks(false) }
+      }
+      val context = if (playback !== detail) heroPlaybackCaption(playback, includeEpisodeTitle = true) else remainingTime(detail)
+      context?.let { Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium) }
+      CinemaPlayActions(detail, playback, enabled, actions.play, actions.favorite, actions.watchlist,
+        progressEdge = false, compactLabel = !wide)
+    }
+    if (showStatus) {
+      DetailWatchStatus(detail, playback, enabled, actions, Modifier.heroWash(atmosphere) {
+        Brush.verticalGradient(0f to it.mist, 1f to if (showOverview) it.parchment else background)
+      }.padding(horizontal = gutter))
+    }
+    if (showOverview) {
+      Synopsis(detail, Modifier.heroWash(atmosphere) {
+        val start = if (showStatus) it.parchment else it.mist
+        Brush.verticalGradient(0f to start, 0.46f to lerp(start, background, 0.55f), 1f to background)
+      }.padding(horizontal = gutter))
+    }
+    if (retry != null) Row(Modifier.fillMaxWidth().padding(horizontal = gutter), verticalAlignment = Alignment.CenterVertically) {
+      Text(stringResource(R.string.sdk_request_failed), Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+      TextButton(onClick = retry) { Text(stringResource(R.string.retry)) }
+    }
   }
 }
 
@@ -194,6 +227,9 @@ internal fun CinemaHero(
   palette: HeroPalette?,
   atmosphere: (() -> LightHeroAtmosphere)?,
   bandHeight: Dp = 310.dp,
+  horizontalPadding: Dp = 16.dp,
+  contentMaxWidth: Dp = Dp.Unspecified,
+  artworkTag: String? = null,
   openDetail: (() -> Unit)? = null,
   toolbar: @Composable RowScope.() -> Unit,
   content: @Composable ColumnScope.() -> Unit,
@@ -218,26 +254,28 @@ internal fun CinemaHero(
       val label = stringResource(R.string.detail_open, item.title)
       Modifier.clickable(role = Role.Button, onClick = openDetail).semantics { contentDescription = label }
     }
-    LandscapeArtwork(item, Modifier.matchParentSize().then(artworkModifier), onCinema = true, palette = palette)
+    val artwork = if (artworkTag == null) artworkModifier else artworkModifier.testTag(artworkTag)
+    LandscapeArtwork(item, Modifier.matchParentSize().then(artwork), onCinema = true, palette = palette)
     Box(Modifier.fillMaxWidth().height(144.dp).background(Brush.verticalGradient(
       0f to Color.Black.copy(alpha = 0.6f), 0.62f to Color.Black.copy(alpha = 0.27f), 1f to Color.Transparent,
     )))
     Column(Modifier.fillMaxWidth().heightIn(min = minimumHeight), verticalArrangement = Arrangement.SpaceBetween) {
-      Row(Modifier.zIndex(1f).fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp).padding(top = 8.dp),
+      Row(Modifier.zIndex(1f).fillMaxWidth().statusBarsPadding().padding(horizontal = horizontalPadding).padding(top = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, content = toolbar)
-      Column(
-        Modifier.fillMaxWidth().padding(top = 44.dp).then(band).padding(start = 16.dp, end = 16.dp, bottom = bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(gap), content = content,
-      )
+      Box(Modifier.fillMaxWidth().padding(top = 44.dp).then(band)
+        .padding(start = horizontalPadding, end = horizontalPadding, bottom = bottomPadding)) {
+        Column(Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(gap), content = content)
+      }
     }
   }
 }
 
 @Composable
-internal fun CinemaTitle(item: MediaUi, width: Dp, height: Dp) {
+internal fun CinemaTitle(item: MediaUi, width: Dp, height: Dp, episodeCode: String? = null) {
   val style = MaterialTheme.typography.headlineLarge
-  val title = item.title
-  val logo = item.logo
+  val title = episodeCode?.let { "$it · ${item.title}" } ?: item.title
+  val logo = item.logo.takeIf { episodeCode == null }
   // At accessibility font sizes the media name is text, not a fixed-size raster wordmark.
   if (logo == null || LocalDensity.current.fontScale > 1.3f) {
     Text(title, color = Color.White, style = style, modifier = Modifier.semantics { heading() })
@@ -262,7 +300,11 @@ internal fun CinemaIconButton(
 }
 
 @Composable
-internal fun CinemaPlayActions(item: MediaUi, playback: MediaUi, model: AppViewModel, enabled: Boolean, progressEdge: Boolean) {
+internal fun CinemaPlayActions(
+  item: MediaUi, playback: MediaUi, enabled: Boolean, play: (String, Boolean) -> Unit,
+  setFavorite: (String, Boolean) -> Unit, setWatchlist: (String, Boolean) -> Unit,
+  progressEdge: Boolean, compactLabel: Boolean = true,
+) {
   Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     val playable = item.playable && playback.playable && enabled
@@ -271,8 +313,8 @@ internal fun CinemaPlayActions(item: MediaUi, playback: MediaUi, model: AppViewM
       if (playback.playable == playable && playback.updating == updating) playback
       else playback.copy(playable = playable, updating = updating)
     }
-    PlayAction(action, Modifier.weight(1f), progressEdge = progressEdge, compactLabel = true) {
-      model.playItem(item.playTargetId ?: item.id, playback.played)
+    PlayAction(action, Modifier.weight(1f), progressEdge = progressEdge, compactLabel = compactLabel) {
+      play(item.playTargetId ?: item.id, playback.played)
     }
     val available = item.collectionActionsAvailable
     val collectionEnabled = enabled && available && !item.updating
@@ -280,11 +322,11 @@ internal fun CinemaPlayActions(item: MediaUi, playback: MediaUi, model: AppViewM
     val watchlist = available && item.inWatchlist
     CinemaIconButton(if (favorite) R.drawable.ic_heart_filled else R.drawable.ic_heart,
       stringResource(if (favorite) R.string.unfavorite else R.string.favorite),
-      { model.setFavorite(item.actionItemId, !favorite) }, collectionEnabled,
+      { setFavorite(item.actionItemId, !favorite) }, collectionEnabled,
       tint = if (favorite) LocalPilotColors.current.favorite else null)
     CinemaIconButton(if (watchlist) R.drawable.ic_bookmark_filled else R.drawable.ic_bookmark,
       stringResource(if (watchlist) R.string.remove_watchlist else R.string.add_watchlist),
-      { model.setWatchlist(item.actionItemId, !watchlist) }, collectionEnabled)
+      { setWatchlist(item.actionItemId, !watchlist) }, collectionEnabled)
   }
 }
 
@@ -323,7 +365,7 @@ private fun CinemaTrackButton(icon: Int, label: String, value: String, modifier:
 }
 
 @Composable
-private fun detailTrackValue(tracks: DetailTracksUi?, audio: Boolean): String {
+private fun detailTrackValue(tracks: DetailTracksUi?, audio: Boolean, label: String?): String {
   if (tracks != null && !tracks.busy && tracks.error == null) {
     val selected = if (audio) tracks.selectedAudio else tracks.selectedSubtitle
     val options = if (audio) tracks.audio else tracks.subtitles
@@ -333,23 +375,23 @@ private fun detailTrackValue(tracks: DetailTracksUi?, audio: Boolean): String {
     }
     if (options.isEmpty()) return stringResource(R.string.no_tracks)
   }
-  return stringResource(R.string.detail_track_preferences)
+  return label?.takeIf { tracks == null && it.isNotBlank() } ?: stringResource(R.string.detail_track_preferences)
 }
 
 @Composable
-private fun DetailWatchStatus(detail: MediaUi, playback: MediaUi, enabled: Boolean, model: AppViewModel, modifier: Modifier) {
-  Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+private fun DetailWatchStatus(detail: MediaUi, playback: MediaUi, enabled: Boolean, actions: TabletDetailActions, modifier: Modifier) {
+  Column(modifier.fillMaxWidth()) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp)) {
       Text(stringResource(if (detail.played) R.string.watch_status_watched else R.string.watch_status_unwatched),
         Modifier.weight(1f), color = LocalPilotColors.current.metadata, style = MaterialTheme.typography.bodySmall)
-      TextButton(onClick = { model.setPlayed(detail.id, !detail.played) }, enabled = enabled && !detail.updating,
+      TextButton(onClick = { actions.watched(detail.id, !detail.played) }, enabled = enabled && !detail.updating,
         modifier = Modifier.weight(1.5f, fill = false).heightIn(min = 48.dp)) {
         Text(stringResource(if (detail.played) R.string.mark_unplayed else R.string.mark_played))
       }
     }
     if (detail.playable && playback.resumeSeconds > 0 && !playback.played) TextButton(
-      onClick = { model.playItem(detail.playTargetId ?: detail.id, true) }, enabled = enabled && !detail.updating && !playback.updating,
+      onClick = { actions.play(detail.playTargetId ?: detail.id, true) }, enabled = enabled && !detail.updating && !playback.updating,
       modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 0.dp),
     ) { Text(stringResource(R.string.play_from_start)) }
   }
@@ -371,16 +413,12 @@ private fun DetailWatchMenu(detail: MediaUi, playback: MediaUi, enabled: Boolean
       val toggle: () -> Unit = { expanded = false; model.setPlayed(detail.id, !detail.played) }
       val canRestart = detail.playable && playback.resumeSeconds > 0 && !playback.played
       val restart: () -> Unit = { expanded = false; model.playItem(detail.playTargetId ?: detail.id, true) }
-      if (isPhoneBrowseLayout()) PhoneBrowseSheet(status, { expanded = false }) {
+      PhoneBrowseSheet(status, { expanded = false }) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
           PhoneSheetChoiceRow(mark, selected = null, enabled = !detail.updating, onClick = toggle)
           if (canRestart) PhoneSheetChoiceRow(stringResource(R.string.play_from_start), selected = null,
             enabled = !detail.updating && !playback.updating, onClick = restart)
         }
-      } else DropdownMenu(true, { expanded = false }) {
-        DropdownMenuItem(text = { Text(mark) }, enabled = !detail.updating, onClick = toggle)
-        if (canRestart) DropdownMenuItem(text = { Text(stringResource(R.string.play_from_start)) },
-          enabled = !detail.updating && !playback.updating, onClick = restart)
       }
     }
   }
@@ -390,7 +428,7 @@ private fun DetailWatchMenu(detail: MediaUi, playback: MediaUi, enabled: Boolean
 private fun Synopsis(item: MediaUi, modifier: Modifier) {
   var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
   var overflow by remember(item.overview) { mutableStateOf(false) }
-  Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+  Column(modifier.fillMaxWidth()) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
       Text(stringResource(R.string.overview), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.sectionHeading)
       if (overflow || expanded) TextButton(onClick = { expanded = !expanded }, modifier = Modifier.heightIn(min = 48.dp),
@@ -406,7 +444,7 @@ private fun Synopsis(item: MediaUi, modifier: Modifier) {
 }
 
 @Composable
-private fun SeasonPicker(seasons: List<SeasonUi>, selectedId: String?, enabled: Boolean, select: (String) -> Unit, modifier: Modifier) {
+internal fun SeasonPicker(seasons: List<SeasonUi>, selectedId: String?, enabled: Boolean, select: (String) -> Unit, modifier: Modifier) {
   val selected = seasons.firstOrNull { it.id == selectedId }
   var expanded by remember { mutableStateOf(false) }
   Box(modifier) {
@@ -418,16 +456,9 @@ private fun SeasonPicker(seasons: List<SeasonUi>, selectedId: String?, enabled: 
       Spacer(Modifier.width(8.dp))
       PilotIcon(R.drawable.ic_chevron_down)
     }
-    if (isPhoneBrowseLayout()) {
-      if (expanded && enabled) PhoneChoiceSheet(stringResource(R.string.detail_seasons), { expanded = false }) {
-        items(seasons, key = { it.id }) { season ->
-          PhoneSheetChoiceRow(season.title, season.id == selectedId) { expanded = false; select(season.id) }
-        }
-      }
-    } else DropdownMenu(expanded && enabled, { expanded = false }) {
-      seasons.forEach { season ->
-        DropdownMenuItem(text = { Text(season.title) }, onClick = { expanded = false; select(season.id) },
-          trailingIcon = if (season.id == selectedId) ({ PilotIcon(R.drawable.ic_check) }) else null)
+    if (expanded && enabled) PhoneChoiceSheet(stringResource(R.string.detail_seasons), { expanded = false }) {
+      items(seasons, key = { it.id }) { season ->
+        PhoneSheetChoiceRow(season.title, season.id == selectedId) { expanded = false; select(season.id) }
       }
     }
   }

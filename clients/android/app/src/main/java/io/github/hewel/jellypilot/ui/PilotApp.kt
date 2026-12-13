@@ -82,7 +82,7 @@ internal fun PilotApp(model: AppViewModel, playerContent: @Composable () -> Unit
     @Composable fun PageContent(rail: Boolean) {
       val pushed = page.detail != null || page.destination == Destination.Search ||
         (page.destination == Destination.Account && page.accountPage != AccountPage.Overview)
-      val immersive = !rail && (page.detail != null || (page.destination == Destination.Home && page.activeName != null))
+      val immersive = page.detail != null || (page.destination == Destination.Home && page.activeName != null)
       val dock = page.destination.takeUnless { rail || pushed }
       val collectionFeedback = page.detail == null && page.activeName != null && (page.destination == Destination.Lists ||
         (page.destination == Destination.Account && page.accountPage == AccountPage.History))
@@ -114,7 +114,7 @@ internal fun PilotApp(model: AppViewModel, playerContent: @Composable () -> Unit
                   Modifier.align(Alignment.Center).padding(bottom = LocalBottomNavInset.current).verticalScroll(rememberScrollState()),
                   R.drawable.ic_server, model::addAccount,
                 )
-                page.destination == Destination.Home -> HomeScreen(page, model, homeScroll, tablet = rail)
+                page.destination == Destination.Home -> HomeScreen(page, model, homeScroll)
                 page.destination == Destination.Lists -> ListsScreen(page, model)
                 page.destination == Destination.Library -> LibraryScreen(page, model, libraryGrid)
                 page.destination == Destination.Search -> SearchScreen(page, model, searchGrid)
@@ -144,13 +144,10 @@ internal fun PilotApp(model: AppViewModel, playerContent: @Composable () -> Unit
     BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
       val rail = maxWidth >= 600.dp
       val useBlur = browseBlurEnabled(page.preferences.reducedMotion)
-      val sheetBackdrop = if (!rail && useBlur) rememberHazeState() else null
+      val sheetBackdrop = if (useBlur) rememberHazeState() else null
       // A retained preview must never register a restored sheet on the active route.
       val host = if (LocalBackPreview.current) rememberPhoneBrowseSheetHost() else sheetHost
-      CompositionLocalProvider(
-        LocalPhoneBrowseLayout provides !rail,
-        LocalPhoneBrowseSheetHost provides if (rail) null else host,
-      ) {
+      CompositionLocalProvider(LocalPhoneBrowseSheetHost provides host) {
         Box(Modifier.fillMaxSize().sheetBackground(host, sheetBackdrop)) { PageContent(rail) }
         PhoneBrowseSheetHostLayer(host, sheetBackdrop, useBlur)
       }

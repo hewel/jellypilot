@@ -394,16 +394,11 @@ private fun AccountSignOutDialog(profile: ProfileUi, enabled: Boolean, dismiss: 
     TextButton(onClick = dismiss, modifier = Modifier.heightIn(min = 48.dp),
       colors = ButtonDefaults.textButtonColors(contentColor = colors.secondary)) { Text(stringResource(R.string.cancel)) }
   }
-  if (isPhoneBrowseLayout()) PhoneBrowseSheet(title, dismiss) {
+  PhoneBrowseSheet(title, dismiss) {
     Box(Modifier.weight(1f, fill = false).padding(horizontal = 20.dp)) { explanation() }
     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.End) {
       cancel()
       signOut()
     }
-  } else AlertDialog(
-    onDismissRequest = dismiss,
-    shape = MaterialTheme.shapes.large,
-    title = { Text(title, style = MaterialTheme.typography.sectionHeading) },
-    text = explanation, confirmButton = signOut, dismissButton = cancel,
-  )
+  }
 }

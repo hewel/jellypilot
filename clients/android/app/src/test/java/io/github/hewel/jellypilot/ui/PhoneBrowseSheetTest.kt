@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import io.github.hewel.jellypilot.R
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -26,14 +27,15 @@ class PhoneBrowseSheetTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
   private var pageActions = 0
 
+  private var open by mutableStateOf(true)
+
   private fun showSheet() {
     compose.setContent {
       MaterialTheme {
         val host = rememberPhoneBrowseSheetHost()
-        var open by remember { mutableStateOf(true) }
         var selected by remember { mutableStateOf(false) }
         BackHandler { pageActions++ }
-        CompositionLocalProvider(LocalPhoneBrowseSheetHost provides host, LocalPhoneBrowseLayout provides true) {
+        CompositionLocalProvider(LocalPhoneBrowseSheetHost provides host) {
           Box(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().sheetBackground(host, null).clickable { pageActions++ }) {
               Text("Page")
@@ -48,6 +50,23 @@ class PhoneBrowseSheetTest {
     }
     compose.onNodeWithText("Tracks").assertIsDisplayed()
     compose.onNodeWithText("Page").assertDoesNotExist()
+  }
+
+  @Test
+  @Config(qualifiers = "w1024dp-h768dp")
+  fun wideSheetCentersLiveChoicesAndConsumesBackAndScrimTaps() {
+    showSheet()
+    val english = compose.onNodeWithText("English")
+    english.assertWidthIsEqualTo(520.dp).assertLeftPositionInRootIsEqualTo(252.dp)
+    english.assertIsNotSelected().performTouchInput { click() }.assertIsSelected()
+    compose.onNodeWithText("English selected").assertIsDisplayed()
+    compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+    compose.onNodeWithText("Page").assertIsDisplayed()
+    compose.runOnIdle { open = true }
+    compose.onNodeWithText("Tracks").assertIsDisplayed()
+    compose.onRoot().performTouchInput { click(center.copy(x = width * 0.03f)) }
+    compose.onNodeWithText("Page").assertIsDisplayed()
+    compose.runOnIdle { assertEquals(0, pageActions) }
   }
 
   @Test fun backDismissesOnlyTheSheet() {

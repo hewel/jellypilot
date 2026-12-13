@@ -40,15 +40,31 @@ import io.github.hewel.jellypilot.R
 import kotlin.math.ceil
 
 @Composable
-internal fun HomeScreen(state: AppUiState, model: AppViewModel, scroll: LazyListState, tablet: Boolean = false) {
-  if (tablet) {
-    TabletHomeScreen(state, model, scroll)
-    return
+internal fun HomeScreen(state: AppUiState, model: AppViewModel, scroll: LazyListState) {
+  BoxWithConstraints(Modifier.fillMaxSize()) {
+    HomeContent(state, model, scroll, maxWidth)
   }
+}
+
+@Composable
+private fun HomeContent(state: AppUiState, model: AppViewModel, scroll: LazyListState, maxWidth: Dp) {
+  val wide = maxWidth >= 600.dp
+  val gutter = if (wide) 24.dp else 16.dp
+  val spacing = if (wide) 16.dp else 12.dp
+  val heroMinHeight = if (wide) 460.dp else 440.dp
+  val layout = if (wide) TabletShelfLayout.forWidth(maxWidth.value, LocalDensity.current.fontScale) else null
+  val shelfWidth = maxWidth - gutter * 2
+  fun cardWidth(columns: Int) = (shelfWidth - spacing * (columns - 1)) / columns
+  val landscapeWidth = layout?.let { cardWidth(it.episodeColumns) } ?: LandscapeCardWidth
+  val posterWidth = layout?.let { cardWidth(it.posterColumns) } ?: 112.dp
+  val visibleCards = layout?.episodeColumns ?: ceil((maxWidth - gutter) / (landscapeWidth + spacing)).toInt()
   val preview = LocalBackPreview.current
   val enabled = !preview && !state.signOutCleanupPending
   val dockInset = LocalBottomNavInset.current
-  val featured = state.featured
+  val featured = state.featured.ifEmpty { if (state.homeRows.isEmpty()) state.items.take(5) else emptyList() }
+  val rows = state.homeRows.ifEmpty {
+    if (state.items.isEmpty()) emptyList() else listOf(HomeRowUi("latest", stringResource(R.string.latest_media), state.items))
+  }
   val pager = rememberPagerState(pageCount = { featured.size })
   val background = MaterialTheme.colorScheme.background
   val dark = background.luminance() <= 0.5f
@@ -71,7 +87,8 @@ internal fun HomeScreen(state: AppUiState, model: AppViewModel, scroll: LazyList
           val item = featured[page]
           val playback = item.playbackEpisode ?: item
           val quality = rememberHeroQuality(item, state.activeProfileKey, model, load = !preview && pager.settledPage == page)
-          CinemaHero(item, 440.dp, 20.dp, 9.dp, palettes.getOrNull(page), atmosphere, bandHeight = 284.dp,
+          CinemaHero(item, heroMinHeight, 20.dp, 9.dp, palettes.getOrNull(page), atmosphere, bandHeight = 284.dp,
+            horizontalPadding = gutter, contentMaxWidth = if (wide) 560.dp else Dp.Unspecified,
             openDetail = if (enabled) ({ model.showDetail(item.actionItemId) }) else null,
             toolbar = { Spacer(Modifier.height(48.dp)) }) {
             CinemaTitle(item, 208.dp, 67.dp)
@@ -87,7 +104,7 @@ internal fun HomeScreen(state: AppUiState, model: AppViewModel, scroll: LazyList
             val caption = heroPlaybackCaption(playback, includeEpisodeTitle = item.playbackEpisode != null && playback.title != item.title)
               ?: item.metadata.takeIf { it.isNotBlank() }
             caption?.let { Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium) }
-            CinemaPlayActions(item, playback, model, enabled, progressEdge = true)
+            CinemaPlayActions(item, playback, enabled, model::playItem, model::setFavorite, model::setWatchlist, progressEdge = true)
             if (featured.size > 1) Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
               val dot = if (dark) Color.White else MaterialTheme.colorScheme.onSurface
               repeat(featured.size) { index ->
@@ -100,10 +117,10 @@ internal fun HomeScreen(state: AppUiState, model: AppViewModel, scroll: LazyList
         }
         CinemaIconButton(R.drawable.ic_search, stringResource(R.string.search), { model.navigate(Destination.Search) },
           enabled, circle = true, modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding()
-            .padding(end = 16.dp, top = 8.dp))
+            .padding(end = gutter, top = 8.dp))
       }
     } else item(key = "homeSearch") {
-      Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp).padding(top = 8.dp),
+      Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = gutter).padding(top = 8.dp),
         horizontalArrangement = Arrangement.End) {
         IconButton(onClick = { model.navigate(Destination.Search) }, enabled = enabled) {
           PilotIcon(R.drawable.ic_search, stringResource(R.string.search))
@@ -125,46 +142,50 @@ internal fun HomeScreen(state: AppUiState, model: AppViewModel, scroll: LazyList
         Column(modifier, content = content)
       }
     }
-    state.recovery?.let { recovery -> section("recovery") { RecoveryCard(recovery, model, enabled) } }
-    if (featured.isEmpty() && state.homeRows.none { it.items.isNotEmpty() }) section("homeEmpty") {
+    state.recovery?.let { recovery -> section("recovery") { RecoveryCard(recovery, model, enabled, gutter) } }
+    if (featured.isEmpty() && rows.none { it.items.isNotEmpty() }) section("homeEmpty") {
       if (state.busy) Box(Modifier.fillMaxWidth().height(216.dp), contentAlignment = Alignment.Center) {
         CircularProgressIndicator()
       } else EmptyState(stringResource(R.string.no_results), action = if (enabled) stringResource(R.string.refresh) else null, onAction = model::refresh)
     }
-    state.homeRows.forEach { row ->
+    rows.forEach { row ->
       if (row.items.isNotEmpty()) section("row-${row.id}") {
-        SectionHeading(row.title, if (enabled) stringResource(R.string.view_all) else null) {
-          if (row.libraryId != null) model.openHomeLibrary(row.libraryId) else openShelfId = row.id
+        Box(Modifier.padding(horizontal = gutter - 16.dp)) {
+          val viewAll = enabled && (row.libraryId != null || row.landscape)
+          SectionHeading(row.title, if (viewAll) stringResource(R.string.view_all) else null) {
+            if (row.libraryId != null) model.openHomeLibrary(row.libraryId) else openShelfId = row.id
+          }
         }
-        BoxWithConstraints {
-          val cards = if (row.id == "continue") {
-            val visibleCards = ceil((maxWidth - 16.dp) / (LandscapeCardWidth + 12.dp)).toInt()
-            remember(row.items, featuredTarget, visibleCards) { continuationCards(row.items, featuredTarget, visibleCards) }
-          } else row.items
-          LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(cards, key = { it.id }) { media ->
-              if (row.landscape) ContinueCard(media, model, enabled)
-              else Poster(media, Modifier.width(112.dp), enabled = enabled) { model.showDetail(media.id) }
-            }
+        val cards = if (row.id == "continue") {
+          remember(row.items, featuredTarget, visibleCards) { continuationCards(row.items, featuredTarget, visibleCards) }
+        } else row.items
+        LazyRow(contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(spacing)) {
+          items(cards, key = { it.id }) { media ->
+            if (row.landscape) ContinueCard(media, model, enabled, landscapeWidth)
+            else Poster(media, Modifier.width(posterWidth), enabled = enabled) { model.showDetail(media.id) }
           }
         }
       }
     }
     if (state.libraries.isNotEmpty()) section("libraries") {
-      SectionHeading(stringResource(R.string.library))
-      LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(state.libraries, key = { it.id }) { library ->
-          FilledTonalButton(onClick = { model.openHomeLibrary(library.id) }, enabled = enabled,
-            modifier = Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.medium) {
-            PilotIcon(R.drawable.ic_folder)
-            Spacer(Modifier.width(8.dp))
-            Text(library.title)
-          }
+      Box(Modifier.padding(horizontal = gutter - 16.dp)) { SectionHeading(stringResource(R.string.library)) }
+      val button: @Composable (LibraryUi) -> Unit = { library ->
+        FilledTonalButton(onClick = { model.openHomeLibrary(library.id) }, enabled = enabled,
+          modifier = Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.medium) {
+          PilotIcon(R.drawable.ic_folder)
+          Spacer(Modifier.width(8.dp))
+          Text(library.title)
         }
+      }
+      if (wide) FlowRow(Modifier.padding(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        state.libraries.forEach { button(it) }
+      } else LazyRow(contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(spacing)) {
+        items(state.libraries, key = { it.id }) { button(it) }
       }
     }
   }
-  if (enabled) state.homeRows.firstOrNull { it.id == openShelfId && it.landscape }?.let { row ->
+  if (enabled) rows.firstOrNull { it.id == openShelfId && it.landscape }?.let { row ->
     HomeShelfSheet(row, model) { openShelfId = null }
   }
 }
@@ -181,8 +202,8 @@ internal fun continuationCards(items: List<MediaUi>, featuredTarget: String?, vi
 }
 
 @Composable
-private fun RecoveryCard(recovery: RecoveryUi, model: AppViewModel, enabled: Boolean) {
-  Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = MaterialTheme.shapes.medium,
+private fun RecoveryCard(recovery: RecoveryUi, model: AppViewModel, enabled: Boolean, gutter: Dp) {
+  Surface(Modifier.fillMaxWidth().padding(horizontal = gutter), shape = MaterialTheme.shapes.medium,
     color = MaterialTheme.colorScheme.surfaceContainer) {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
@@ -204,12 +225,12 @@ private fun RecoveryCard(recovery: RecoveryUi, model: AppViewModel, enabled: Boo
 }
 
 @Composable
-private fun ContinueCard(item: MediaUi, model: AppViewModel, enabled: Boolean) {
+private fun ContinueCard(item: MediaUi, model: AppViewModel, enabled: Boolean, width: Dp = LandscapeCardWidth) {
   val enlarged = LocalDensity.current.fontScale > 1.3f
-  Column(Modifier.width(LandscapeCardWidth).clip(MaterialTheme.shapes.medium).clickable(enabled = enabled, role = Role.Button) { model.showDetail(item.id) },
+  Column(Modifier.width(width).clip(MaterialTheme.shapes.medium).clickable(enabled = enabled, role = Role.Button) { model.showDetail(item.id) },
     verticalArrangement = Arrangement.spacedBy(5.dp)) {
     Box {
-      LandscapeCardImage(item, LandscapeCardWidth, 96.dp)
+      LandscapeCardImage(item, width, if (width == LandscapeCardWidth) 96.dp else width * 9 / 16)
       CinemaIconButton(R.drawable.ic_player_play, playbackLabel(item),
         { model.playItem(item.playTargetId ?: item.id, item.played) },
         enabled && item.playable && !item.updating, circle = true, modifier = Modifier.align(Alignment.Center))
