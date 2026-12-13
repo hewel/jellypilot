@@ -9,7 +9,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
@@ -476,8 +475,7 @@ private fun PlayerTrackRow(
       }
     }
     if (phone && selected) {
-      PilotIcon(R.drawable.ic_check, modifier = Modifier.size(20.dp).background(PilotPlayerTokens.active, CircleShape)
-        .padding(3.dp), tint = PilotPlayerTokens.onControl)
+      PilotIcon(R.drawable.ic_check, modifier = Modifier.size(18.dp), tint = PilotPlayerTokens.active)
     } else if (selected) Icon(painterResource(R.drawable.ic_check), contentDescription = null,
       modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.secondary)
     else if (!phone) Spacer(Modifier.size(24.dp))
