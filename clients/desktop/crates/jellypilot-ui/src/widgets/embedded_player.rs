@@ -38,7 +38,7 @@ const RAIL: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.22);
     clippy::disallowed_methods,
     reason = "embedded_player Catalog widget defines scoped cinema chrome colors"
 )]
-const BUFFERED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.35);
+const BUFFERED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.55);
 /// Intro/credit interval wash; Paper paints it at the buffered layer's value.
 #[expect(
     clippy::disallowed_methods,
@@ -584,19 +584,20 @@ pub fn timeline_track<'a, Message: 'a>(
     ._boxed()
 }
 
-/// The read-only edge line of the minimal presentation: rail, real chapter
-/// and intro/credit markers, and gradient progress — no buffered layer, knob,
-/// or input. Seeking happens on the complete timeline after reveal.
+/// The read-only edge line of the minimal presentation: rail, buffered ranges,
+/// real chapter and intro/credit markers, and gradient progress — no knob or
+/// input. Seeking happens on the complete timeline after reveal.
 pub fn minimal_track<'a, Message: 'a>(
     position: f64,
     duration: f64,
+    buffered: &'a [(f64, f64)],
     chapters: &'a [f64],
     segments: &'a [(f64, f64)],
 ) -> Element<'a, Message> {
     (TimelineTrack {
         position,
         duration,
-        buffered: &[],
+        buffered,
         chapters,
         segments,
         hover: None,

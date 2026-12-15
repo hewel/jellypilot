@@ -148,6 +148,8 @@ pub enum VideoLibraryKind {
   TvShows,
   #[serde(rename = "mixed")]
   Mixed,
+  #[serde(rename = "boxsets")]
+  BoxSets,
 }
 
 /// Paged Library Browser listing request.

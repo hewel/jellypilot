@@ -982,7 +982,7 @@ pub(crate) fn update_shell(state: &mut State, message: ShellMessage) -> Task<Mes
         return update_shell(state, ShellMessage::DismissCompactSearch);
       }
       state.shell.account_popover_open = false;
-      state.shell.compact_search_open = state.shell.window_size.width < 1280.0;
+      state.shell.compact_search_open = true;
       operation::focus(SEARCH_INPUT_ID).chain(operation::text_input::select_all(SEARCH_INPUT_ID))
     }
     ShellMessage::DismissCompactSearch | ShellMessage::ClearSearch => {

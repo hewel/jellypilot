@@ -55,6 +55,12 @@ pub(crate) async fn open_saved_fixture(
       "Name": draft.library_name,
       "Type": "CollectionFolder",
     }),
+    jellypilot_media_server::VideoLibraryKind::BoxSets => serde_json::json!({
+      "Id": draft.library_id,
+      "Name": draft.library_name,
+      "Type": "CollectionFolder",
+      "CollectionType": "boxsets",
+    }),
   };
   let tok = kernel.sdk.new_operation_token().unwrap();
   let filter = kernel

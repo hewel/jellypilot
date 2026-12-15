@@ -71,6 +71,76 @@ pub fn candidates<'a, E: 'a>(
     result
 }
 
+/// Builds a full-library hero carousel pool across Continue Watching, Next Up,
+/// and all Latest library rows. Valid resumes appear first so active playback
+/// stays featured on launch; remaining rows are interleaved round-robin across
+/// every library so each 10-item batch represents all libraries evenly.
+#[must_use]
+pub fn carousel_candidates<'a, E: 'a>(
+    continue_watching: &'a LoadState<Vec<VideoLibraryItem>, E>,
+    next_up: &'a LoadState<Vec<VideoLibraryItem>, E>,
+    latest: impl IntoIterator<Item = &'a LoadState<Vec<VideoLibraryItem>, E>>,
+) -> Vec<HeroCandidate> {
+    let mut result = Vec::new();
+    let mut item_ids = HashSet::new();
+    let mut series_ids = HashSet::new();
+
+    let mut try_push = |source: HeroSource, item_index: usize, item: &'a VideoLibraryItem| {
+        if source == HeroSource::ContinueWatching && !has_resume_position(item) {
+            return;
+        }
+        let item_id = nonblank(&item.id);
+        let series_id = series_identity(item);
+        if item_id.is_some_and(|id| item_ids.contains(id))
+            || series_id.is_some_and(|id| series_ids.contains(id))
+        {
+            return;
+        }
+        if let Some(id) = item_id {
+            item_ids.insert(id);
+        }
+        if let Some(id) = series_id {
+            series_ids.insert(id);
+        }
+        result.push(HeroCandidate { source, item_index });
+    };
+
+    if let LoadState::Ready(items) = continue_watching {
+        for (item_index, item) in items.iter().enumerate() {
+            try_push(HeroSource::ContinueWatching, item_index, item);
+        }
+    }
+
+    let mut interleaved_sources: Vec<(HeroSource, &'a [VideoLibraryItem])> = Vec::new();
+    for (index, state) in latest.into_iter().enumerate() {
+        if let LoadState::Ready(items) = state {
+            if !items.is_empty() {
+                interleaved_sources.push((HeroSource::Latest(index), items.as_slice()));
+            }
+        }
+    }
+    if let LoadState::Ready(items) = next_up {
+        if !items.is_empty() {
+            interleaved_sources.push((HeroSource::NextUp, items.as_slice()));
+        }
+    }
+
+    let max_len = interleaved_sources
+        .iter()
+        .map(|(_, items)| items.len())
+        .max()
+        .unwrap_or(0);
+    for item_index in 0..max_len {
+        for &(source, items) in &interleaved_sources {
+            if let Some(item) = items.get(item_index) {
+                try_push(source, item_index, item);
+            }
+        }
+    }
+
+    result
+}
+
 fn nonblank(id: &str) -> Option<&str> {
     (!id.trim().is_empty()).then_some(id)
 }

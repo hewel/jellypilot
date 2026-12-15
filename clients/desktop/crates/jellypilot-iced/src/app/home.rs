@@ -237,10 +237,34 @@ fn prepare_artwork(surface: &mut Surface) -> Task<Message> {
 }
 
 fn artwork_specs(data: &HomeState) -> Vec<ImageSpec> {
+  const HERO_BATCH_SIZE: usize = 10;
   let mut specs = Vec::new();
+  let candidates: Vec<(HomeSection, &VideoLibraryItem)> = data.hero_candidates().collect();
   if let Some(item) = data.featured_item() {
     specs.extend(ArtworkPlacement::Hero.spec(item));
     specs.extend(ArtworkPlacement::HeroBackdrop.spec(item));
+  }
+  if !candidates.is_empty() {
+    let selected_idx = data
+      .featured_item()
+      .and_then(|featured| candidates.iter().position(|(_, item)| item.id == featured.id))
+      .unwrap_or(0);
+    let batch_start = (selected_idx / HERO_BATCH_SIZE) * HERO_BATCH_SIZE;
+    let batch_end = (batch_start + HERO_BATCH_SIZE).min(candidates.len());
+    // Retain logos & backdrops for the entire active 10-item batch (plus the
+    // first slide of the next batch) so manual dot clicks morph instantly.
+    for &(section, candidate) in &candidates[batch_start..batch_end] {
+      specs.extend(ArtworkPlacement::Hero.spec(candidate));
+      specs.extend(ArtworkPlacement::HeroBackdrop.spec(candidate));
+      if candidates.len() > 1 {
+        specs.extend(ArtworkPlacement::Selection(section).spec(candidate));
+      }
+    }
+    if candidates.len() > HERO_BATCH_SIZE {
+      let next_batch_first = candidates[batch_end % candidates.len()].1;
+      specs.extend(ArtworkPlacement::Hero.spec(next_batch_first));
+      specs.extend(ArtworkPlacement::HeroBackdrop.spec(next_batch_first));
+    }
   }
   for row in data.rows() {
     if let jellypilot_core::LoadState::Ready(items) = &row.items {
@@ -248,15 +272,6 @@ fn artwork_specs(data: &HomeState) -> Vec<ImageSpec> {
         items
           .iter()
           .filter_map(|item| ArtworkPlacement::Card(row.section).spec(item)),
-      );
-    }
-  }
-  let mut candidates = data.hero_candidates().peekable();
-  if let Some((section, item)) = candidates.next() {
-    if candidates.peek().is_some() {
-      specs.extend(ArtworkPlacement::Selection(section).spec(item));
-      specs.extend(
-        candidates.filter_map(|(section, item)| ArtworkPlacement::Selection(section).spec(item)),
       );
     }
   }

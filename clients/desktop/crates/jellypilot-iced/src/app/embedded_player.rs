@@ -19,6 +19,7 @@ use super::message::{Message as AppMessage, PlaybackMessage, ShellMessage};
 use super::state::{Destination, State};
 
 const IDLE: Duration = Duration::from_secs(3);
+const DEADLINE_REFRESH: Duration = Duration::from_millis(250);
 const FEEDBACK: Duration = Duration::from_millis(1200);
 
 #[derive(Clone, Copy, Debug)]
@@ -1051,6 +1052,13 @@ pub(super) fn update(state: &mut State, message: Message) -> Task<AppMessage> {
   Task::none()
 }
 
+fn refresh_deadline(slot: &mut Option<Instant>, now: Instant) {
+  let next = now + IDLE;
+  if slot.is_none_or(|current| next.saturating_duration_since(current) >= DEADLINE_REFRESH) {
+    *slot = Some(next);
+  }
+}
+
 fn pointer_moved(
   surface: &mut Surface,
   position: iced::Point,
@@ -1063,7 +1071,7 @@ fn pointer_moved(
     return;
   }
   surface.cursor_visible = true;
-  surface.cursor_deadline = Some(now + IDLE);
+  refresh_deadline(&mut surface.cursor_deadline, now);
   let bottom = position.y >= (bounds.height - controls_height).max(0.0);
   let top = position.y <= 100.0 && (position.x <= 112.0 || position.x >= bounds.width - 144.0);
   if !bottom
@@ -1077,13 +1085,17 @@ fn pointer_moved(
   surface.pointer_regions = Some((bottom, top));
   if bottom {
     surface.visible = true;
-    surface.idle_deadline = Some(now + IDLE);
+    refresh_deadline(&mut surface.idle_deadline, now);
     surface.minimal_deadline = None;
   } else {
     hide_controls(surface, now);
   }
   surface.back_visible = top;
-  surface.back_deadline = top.then_some(now + IDLE);
+  if top {
+    refresh_deadline(&mut surface.back_deadline, now);
+  } else {
+    surface.back_deadline = None;
+  }
 }
 
 fn pointer_left(surface: &mut Surface, now: Instant) {

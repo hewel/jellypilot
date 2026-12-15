@@ -401,7 +401,7 @@ impl Default for Settings {
             provider: String::new(),
             username: String::new(),
             auto_login: default_auto_login(),
-            intro_mode: IntroMode::Automatic,
+            intro_mode: IntroMode::Manual,
             auto_next_episode: true,
             progress_sync_seconds: default_progress_sync_seconds(),
             series_intro_modes: Vec::new(),

@@ -219,6 +219,7 @@ impl Sdk {
             VideoLibraryKind::Movies => "movies",
             VideoLibraryKind::TvShows => "tvshows",
             VideoLibraryKind::Mixed => "mixed",
+            VideoLibraryKind::BoxSets => "boxsets",
         };
         let library = libraries
             .into_iter()

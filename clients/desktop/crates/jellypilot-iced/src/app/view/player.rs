@@ -582,6 +582,493 @@ pub(super) fn guard_activation<'a>(
   })
 }
 
+pub(crate) fn is_starting_playback(state: &State) -> bool {
+  state.playback.view.busy
+    && (state.playback.view.lifecycle.replacing
+      || (state.playback.view.lifecycle.playback_active
+        && state.playback.view.now_playing.is_none()))
+}
+
+struct LoadingLightSweep<'a> {
+  base: Element<'a, Message>,
+  lit: Element<'a, Message>,
+}
+
+struct SweepState {
+  started: std::time::Instant,
+  progress: f32,
+}
+
+impl Default for SweepState {
+  fn default() -> Self {
+    Self {
+      started: std::time::Instant::now(),
+      progress: 0.0,
+    }
+  }
+}
+
+impl iced::advanced::widget::Meta for LoadingLightSweep<'_> {}
+
+impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for LoadingLightSweep<'_> {
+  fn tag(&self) -> iced::advanced::widget::tree::Tag {
+    iced::advanced::widget::tree::Tag::of::<SweepState>()
+  }
+
+  fn state(&self) -> iced::advanced::widget::tree::State {
+    iced::advanced::widget::tree::State::new(SweepState::default())
+  }
+
+  fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+    tree.diff_children(&mut [&mut self.base, &mut self.lit]);
+  }
+
+  fn size(&self) -> iced::Size<Length> {
+    iced::Size::new(Length::Shrink, Length::Shrink)
+  }
+
+  fn layout(
+    &mut self,
+    tree: &mut iced::advanced::widget::Tree,
+    renderer: &iced::Renderer,
+    limits: &iced::advanced::layout::Limits,
+  ) {
+    self.base.layout(&mut tree.children[0], renderer, limits);
+    self.lit.layout(&mut tree.children[1], renderer, limits);
+    let size = tree.children[0].size;
+    tree.children[0].translation = iced::Vector::ZERO;
+    tree.children[1].translation = iced::Vector::ZERO;
+    tree.size = size;
+  }
+
+  fn update(
+    &mut self,
+    tree: &mut iced::advanced::widget::Tree,
+    event: &iced::Event,
+    _layout: iced::advanced::Layout,
+    _cursor: iced::mouse::Cursor,
+    _renderer: &iced::Renderer,
+    shell: &mut iced::advanced::Shell<'_, Message>,
+    _viewport: &iced::Rectangle,
+  ) {
+    let state = tree.state.downcast_mut::<SweepState>();
+    if !jellypilot_ui::widgets::motion::enabled() {
+      state.progress = 1.0;
+      return;
+    }
+    if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
+      // Smooth 1.8s left-to-right illuminated loading sweep cycle.
+      let cycle = (now.saturating_duration_since(state.started).as_secs_f32() % 1.8) / 1.8;
+      state.progress = TOKENS.easings.in_out.sample(cycle);
+      shell.request_redraw();
+    } else {
+      shell.request_redraw();
+    }
+  }
+
+  fn draw(
+    &self,
+    tree: &iced::advanced::widget::Tree,
+    renderer: &mut iced::Renderer,
+    theme: &iced::Theme,
+    style: &iced::advanced::renderer::Style,
+    layout: iced::advanced::Layout,
+    cursor: iced::mouse::Cursor,
+    viewport: &iced::Rectangle,
+  ) {
+    use iced::advanced::Renderer as _;
+    let state = tree.state.downcast_ref::<SweepState>();
+    let bounds = layout.bounds();
+    let mut children = layout.iter(&tree.children);
+    let Some((base_layout, base_tree)) = children.next() else {
+      return;
+    };
+    let Some((lit_layout, lit_tree)) = children.next() else {
+      return;
+    };
+    self.base.draw(
+      base_tree,
+      renderer,
+      theme,
+      style,
+      base_layout,
+      cursor,
+      viewport,
+    );
+    let lit_w = (bounds.width * state.progress).max(0.0);
+    if lit_w > 1.0 {
+      let clip = iced::Rectangle {
+        x: bounds.x,
+        y: bounds.y,
+        width: lit_w,
+        height: bounds.height,
+      };
+      if let Some(clip) = clip.intersection(viewport) {
+        renderer.with_layer(clip, |renderer| {
+          self.lit.draw(
+            lit_tree,
+            renderer,
+            theme,
+            style,
+            lit_layout,
+            cursor,
+            &clip,
+          );
+        });
+      }
+    }
+    // Sleek left-to-right illuminated progress bar directly beneath the title.
+    let bar_y = bounds.y + bounds.height + 12.0;
+    let track = iced::Rectangle {
+      x: bounds.x,
+      y: bar_y,
+      width: bounds.width,
+      height: 3.0,
+    };
+    renderer.fill_quad(
+      iced::advanced::renderer::Quad {
+        bounds: track,
+        border: iced::Border {
+          radius: TOKENS.radii.full.into(),
+          ..iced::Border::default()
+        },
+        ..iced::advanced::renderer::Quad::default()
+      },
+      iced::Color::WHITE.scale_alpha(0.16),
+    );
+    if lit_w > 1.0 {
+      renderer.fill_quad(
+        iced::advanced::renderer::Quad {
+          bounds: iced::Rectangle {
+            width: lit_w,
+            ..track
+          },
+          border: iced::Border {
+            radius: TOKENS.radii.full.into(),
+            ..iced::Border::default()
+          },
+          shadow: iced::Shadow {
+            color: iced::Color::WHITE.scale_alpha(0.65),
+            offset: iced::Vector::ZERO,
+            blur_radius: 12.0,
+          },
+          ..iced::advanced::renderer::Quad::default()
+        },
+        iced::Color::WHITE,
+      );
+    }
+  }
+}
+
+fn active_playable(state: &State) -> Option<&Playable> {
+  state
+    .playback
+    .pending_playable
+    .as_ref()
+    .or(state.playback.playable.as_ref())
+}
+
+fn starting_logo(state: &State) -> Option<(iced::widget::image::Handle, (f32, f32))> {
+  let fit = |dims: Option<(u32, u32)>| -> (f32, f32) {
+    const MAX_W: f32 = 420.0;
+    const MAX_H: f32 = 170.0;
+    let Some((w, h)) = dims.filter(|&(w, h)| w > 0 && h > 0) else {
+      return (MAX_W, 110.0);
+    };
+    let (w, h) = (w as f32, h as f32);
+    let scale = (MAX_W / w).min(MAX_H / h).min(1.0);
+    ((w * scale).max(80.0), (h * scale).max(40.0))
+  };
+
+  // Prefer the player's own persistent logo cache first — Home and Detail
+  // artwork collections are cleared when navigating into NowPlaying.
+  if let Some(cell) = state
+    .playback
+    .artwork
+    .get(crate::app::playback::PLAYER_LOGO_KEY)
+  {
+    if let Some(handle) = cell.handle() {
+      return Some((handle.clone(), fit(cell.dims())));
+    }
+  }
+
+  let full = state.full.as_ref()?;
+
+  let playable = active_playable(state);
+  let candidate_ids: [Option<&str>; 2] = match playable {
+    Some(Playable::Library(item)) => [Some(item.id.as_str()), item.series_id.as_deref()],
+    Some(Playable::Detail(item)) => [Some(item.id.as_str()), item.series_id.as_deref()],
+    Some(Playable::Media(item)) => [Some(item.id.as_str()), item.series_id.as_deref()],
+    None => [None, None],
+  };
+
+  // Match the clicked/playing item's logo in Home hero artwork first.
+  for id in candidate_ids.into_iter().flatten() {
+    let key = crate::app::home::ArtworkPlacement::Hero.key(id);
+    if let Some(cell) = full.home.artwork.get(&key) {
+      if let Some(handle) = cell.handle() {
+        return Some((handle.clone(), fit(cell.dims())));
+      }
+    }
+  }
+
+  // Only use Detail's logo if the Detail page actually matches this item or its series.
+  let detail_matches = match (&full.detail.data.content, candidate_ids) {
+    (jellypilot_core::LoadState::Ready(content), [Some(id), series_id]) => {
+      let detail_id = match content {
+        jellypilot_core::detail::DetailContent::Item(item) => item.id.as_str(),
+        jellypilot_core::detail::DetailContent::Show(show) => show.id.as_str(),
+      };
+      detail_id == id || series_id == Some(detail_id)
+    }
+    (_, [None, None]) => matches!(
+      state.shell.destination,
+      crate::app::state::Destination::Detail(_)
+    ),
+    _ => false,
+  };
+  if detail_matches {
+    if let Some(cell) = full.detail.artwork.get(crate::app::detail::DETAIL_LOGO_KEY) {
+      if let Some(handle) = cell.handle() {
+        return Some((handle.clone(), fit(cell.dims())));
+      }
+    }
+  }
+
+  None
+}
+
+/// Detects raw scene/release filenames (e.g. `Show.S01E01.2160p.WEB-DL...`)
+/// and extracts a clean human title instead of displaying raw file metadata.
+fn clean_media_name(raw: &str) -> String {
+  let trimmed = raw.trim();
+  // Strip common video extensions first.
+  let no_ext = trimmed
+    .strip_suffix(".mkv")
+    .or_else(|| trimmed.strip_suffix(".mp4"))
+    .or_else(|| trimmed.strip_suffix(".avi"))
+    .or_else(|| trimmed.strip_suffix(".m4v"))
+    .unwrap_or(trimmed);
+
+  // Only treat as a scene filename if it contains multiple dots with no spaces
+  // or common release tags.
+  let dot_count = no_ext.bytes().filter(|&b| b == b'.').count();
+  let looks_like_filename = (dot_count >= 2 && !no_ext.contains(' '))
+    || no_ext.contains("2160p")
+    || no_ext.contains("1080p")
+    || no_ext.contains("720p")
+    || no_ext.contains("WEB-DL")
+    || no_ext.contains("WEBRip")
+    || no_ext.contains("BluRay")
+    || no_ext.contains("HDR10");
+  if !looks_like_filename {
+    return trimmed.to_owned();
+  }
+
+  let normalized = no_ext.replace(['.', '_'], " ");
+  let mut kept = Vec::new();
+  for token in normalized.split_whitespace() {
+    let upper = token.to_ascii_uppercase();
+    let is_tag = matches!(
+      upper.as_str(),
+      "2160P"
+        | "1080P"
+        | "720P"
+        | "480P"
+        | "4K"
+        | "UHD"
+        | "WEB-DL"
+        | "WEBDL"
+        | "WEBRIP"
+        | "BLURAY"
+        | "BDRIP"
+        | "BRRIP"
+        | "DVDRIP"
+        | "HDTV"
+        | "HDR"
+        | "HDR10"
+        | "HDR10+"
+        | "DV"
+        | "DOVI"
+        | "HEVC"
+        | "X265"
+        | "H265"
+        | "X264"
+        | "H264"
+        | "AV1"
+        | "DSNP"
+        | "NF"
+        | "AMZN"
+        | "ATVP"
+        | "HMAX"
+        | "DDP5"
+        | "ATMOS"
+        | "AAC"
+        | "EAC3"
+        | "REMUX"
+    ) || token.starts_with('[')
+      || (upper.starts_with('S')
+        && upper.len() >= 5
+        && upper[1..].contains('E')
+        && upper[1..].bytes().all(|b| b.is_ascii_digit() || b == b'E'));
+    if is_tag {
+      break;
+    }
+    kept.push(token);
+  }
+  kept.join(" ").trim().to_owned()
+}
+
+/// Clean media title resolution: for episodes, the primary identity is the
+/// series name (`parentBaseModel.name`), with `S01E01 · Episode Name` as the
+/// subtitle; for movies, the clean movie name.
+fn starting_title(state: &State) -> (String, Option<String>) {
+  let resolve_episode =
+    |name: &str, series: Option<&str>, season: Option<i32>, episode: Option<i32>| {
+      let clean_ep = clean_media_name(name);
+      if let Some(series_name) = series.filter(|s| !s.trim().is_empty()) {
+        let ep_code = season.zip(episode).map(|(s, e)| format!("S{s:02}E{e:02}"));
+        let ep_title = if clean_ep.is_empty() || clean_ep.eq_ignore_ascii_case(series_name.trim()) {
+          None
+        } else {
+          Some(clean_ep)
+        };
+        let subtitle = match (ep_code, ep_title) {
+          (Some(code), Some(title)) => Some(format!("{code} · {title}")),
+          (Some(code), None) => Some(code),
+          (None, Some(title)) => Some(title),
+          (None, None) => None,
+        };
+        (series_name.trim().to_owned(), subtitle)
+      } else {
+        let primary = if clean_ep.is_empty() {
+          name.trim().to_owned()
+        } else {
+          clean_ep
+        };
+        (primary, None)
+      }
+    };
+
+  match active_playable(state) {
+    Some(Playable::Library(item)) => resolve_episode(
+      &item.name,
+      item.series_name.as_deref(),
+      item.season_number,
+      item.episode_number,
+    ),
+    Some(Playable::Detail(item)) => resolve_episode(
+      &item.name,
+      item.series_name.as_deref(),
+      item.season_number,
+      item.episode_number,
+    ),
+    Some(Playable::Media(item)) => resolve_episode(
+      &item.name,
+      item.series_name.as_deref(),
+      item.parent_index_number,
+      item.index_number,
+    ),
+    None => state
+      .playback
+      .view
+      .now_playing
+      .as_ref()
+      .map(|np| {
+        let cleaned = clean_media_name(&np.item.title);
+        (
+          if cleaned.is_empty() {
+            np.item.title.clone()
+          } else {
+            cleaned
+          },
+          None,
+        )
+      })
+      .unwrap_or_else(|| (state.t("common-loading"), None)),
+  }
+}
+
+pub(crate) fn starting_indicator(state: &State) -> Option<Element<'_, Message>> {
+  if !is_starting_playback(state) {
+    return None;
+  }
+  let (title, subtitle) = starting_title(state);
+  let (base_el, lit_el): (Element<'_, Message>, Element<'_, Message>) =
+    if let Some((logo, (w, h))) = starting_logo(state) {
+      let base = iced::widget::Image::new(logo.clone())
+        .content_fit(ContentFit::Contain)
+        .width(w)
+        .height(h)
+        .opacity(0.24_f32)
+        .boxed();
+      let lit = iced::widget::Image::new(logo)
+        .content_fit(ContentFit::Contain)
+        .width(w)
+        .height(h)
+        .opacity(1.0_f32)
+        .boxed();
+      (base, lit)
+    } else {
+      let base = text(title.clone())
+        .font(jellypilot_ui::fonts::DISPLAY_FONT)
+        .size(42)
+        .color(DARK_PALETTE.text.heading.scale_alpha(0.28))
+        .wrapping(iced::widget::text::Wrapping::None)
+        .boxed();
+      let lit = text(title.clone())
+        .font(jellypilot_ui::fonts::DISPLAY_FONT)
+        .size(42)
+        .color(DARK_PALETTE.text.heading)
+        .wrapping(iced::widget::text::Wrapping::None)
+        .boxed();
+      (base, lit)
+    };
+  let sweep = iced::advanced::Widget::_boxed(LoadingLightSweep {
+    base: base_el,
+    lit: lit_el,
+  });
+  let mut content = Column::<Element<'_, Message>>::new()
+    .spacing(TOKENS.spacing.s4)
+    .align_x(Alignment::Center)
+    .push(sweep);
+  if let Some(sub) = subtitle {
+    content = content.push(
+      text(sub)
+        .font(HEADING_FONT)
+        .size(TOKENS.font_sizes.s16)
+        .color(DARK_PALETTE.text.secondary)
+        .boxed(),
+    );
+  } else if starting_logo(state).is_some() {
+    content = content.push(
+      text(title)
+        .font(HEADING_FONT)
+        .size(TOKENS.font_sizes.s16)
+        .color(DARK_PALETTE.text.secondary)
+        .boxed(),
+    );
+  }
+  content = content.push(
+    text(state.t("common-loading"))
+      .size(TOKENS.font_sizes.s13)
+      .color(DARK_PALETTE.text.metadata)
+      .boxed(),
+  );
+  Some(
+    container(content)
+      .width(Fill)
+      .height(Fill)
+      .center_x(Fill)
+      .center_y(Fill)
+      .style(|_| container::Style {
+        background: Some(iced::Background::Color(iced::Color::BLACK.scale_alpha(0.76))),
+        ..container::Style::default()
+      })
+      .boxed(),
+  )
+}
+
 /// Shared embedded composition for normal, fullscreen, and Control-Only playback.
 pub fn embedded(state: &State) -> Element<'_, Message> {
   if crate::app::pip::active(state) {
@@ -629,15 +1116,55 @@ pub fn embedded(state: &State) -> Element<'_, Message> {
       ButtonVariant::Tonal,
       back_visible.then_some(Message::EmbeddedPlayer(embedded_player::Message::Back)),
     );
+    let overlay_identity_visible = visible || minimal;
+    let top_left: Element<'_, Message> =
+      if state.playback.view.now_playing.is_some() || active_playable(state).is_some() {
+        let (title, subtitle) = starting_title(state);
+      let brand: Element<'_, Message> = if let Some((logo, (w, h))) = starting_logo(state) {
+        let scale = (280.0 / w).min(84.0 / h).min(1.0);
+        iced::widget::Image::new(logo)
+          .content_fit(ContentFit::Contain)
+          .width((w * scale).max(64.0))
+          .height((h * scale).max(28.0))
+          .boxed()
+      } else {
+        text(title)
+          .font(jellypilot_ui::fonts::DISPLAY_FONT)
+          .size(26)
+          .color(DARK_PALETTE.text.heading)
+          .wrapping(iced::widget::text::Wrapping::None)
+          .boxed()
+      };
+      let mut header = Column::<Element<'_, Message>>::new()
+        .spacing(TOKENS.spacing.s1)
+        .align_x(Alignment::Start)
+        .push(brand);
+      if let Some(sub) = subtitle {
+        header = header.push(
+          text(sub)
+            .font(HEADING_FONT)
+            .size(13)
+            .color(DARK_PALETTE.text.secondary)
+            .boxed(),
+        );
+      }
+      // Top-left header: Back button beside Logo/Series title + episode subtitle.
+      row![
+        observe_chrome_focus(back, embedded_player::FocusRegion::Back),
+        header,
+      ]
+      .spacing(TOKENS.spacing.s4)
+      .align_y(Alignment::Center)
+      .boxed()
+    } else {
+      observe_chrome_focus(back, embedded_player::FocusRegion::Back)
+    };
     layers = layers.push(
       (reveal_player_chrome(
-        container(observe_chrome_focus(
-          back,
-          embedded_player::FocusRegion::Back,
-        ))
-        .padding([TOKENS.spacing.s6, embedded_inset(bounds.width)])
-        .width(Fill),
-        back_visible,
+        container(top_left)
+          .padding([TOKENS.spacing.s6, embedded_inset(bounds.width)])
+          .width(Fill),
+        back_visible || overlay_identity_visible,
       ))
       .boxed(),
     );
@@ -719,6 +1246,7 @@ pub fn embedded(state: &State) -> Element<'_, Message> {
               container(cinema::minimal_track(
                 position.clamp(0.0, duration),
                 duration,
+                embedded_player::buffered_ranges(state),
                 embedded_player::chapter_times(state),
                 embedded_player::intro_ranges(state),
               ))
@@ -770,6 +1298,9 @@ pub fn embedded(state: &State) -> Element<'_, Message> {
         ))
         .boxed(),
       );
+    }
+    if let Some(loading) = starting_indicator(state) {
+      layers = layers.push(loading);
     }
     if let Some(feedback) = embedded_player::feedback(state) {
       layers = layers.push(
@@ -1345,17 +1876,13 @@ fn embedded_identity<'a>(
   show_thumbnail: bool,
 ) -> Element<'a, Message> {
   let palette = &jellypilot_ui::tokens::DARK_PALETTE;
-  let title = match state.playback.playable.as_ref() {
-    Some(Playable::Library(item)) => item.name.as_str(),
-    Some(Playable::Detail(item)) => item.name.as_str(),
-    Some(Playable::Media(item)) => item.name.as_str(),
-    None => now_playing.item.title.as_str(),
-  };
-  let caption = embedded_caption(state, now_playing);
+  let (resolved_title, resolved_subtitle) = starting_title(state);
+  let caption = resolved_subtitle.unwrap_or_else(|| embedded_caption(state, now_playing));
   let has_queue = !matches!(state.playback.queue, QueueState::Unavailable);
+  let episodes_open = state.playback.queue_menu_open;
   let title = control_button_content(
     move |_| {
-      let content = row![ellipsis_text(title)
+      let mut content = row![ellipsis_text(resolved_title.clone())
         .font(iced::Font {
           weight: iced::font::Weight::Semibold,
           ..HEADING_FONT
@@ -1363,25 +1890,78 @@ fn embedded_identity<'a>(
         .size(14)
         .line_height(iced::Pixels(20.0))
         .color(palette.text.heading),];
+      if has_queue {
+        content = content
+          .push(
+            icon_with_color(
+              Icon::Playlist,
+              IconSize::Xs,
+              palette.text.secondary,
+            )
+            .boxed(),
+          )
+          .push(
+            icon_with_color(
+              if episodes_open {
+                Icon::ChevronDown
+              } else {
+                Icon::ChevronUp
+              },
+              IconSize::Xs,
+              palette.text.secondary,
+            )
+            .boxed(),
+          );
+      }
       content
         .spacing(TOKENS.spacing.s1_5)
         .align_y(Alignment::Center)
         .boxed()
     },
-    if state.playback.queue_menu_open {
+    if episodes_open {
       ButtonVariant::TonalActive
     } else {
       ButtonVariant::Tonal
     },
   )
   .style(cinema::control)
-  .padding([TOKENS.spacing.s1, TOKENS.spacing.s1_5])
+  .padding([TOKENS.spacing.s1, TOKENS.spacing.s2])
   .width(Length::Shrink)
   .min_height(40.0)
   .on_press_maybe(
     (!state.playback.view.busy && has_queue)
       .then_some(Message::Playback(PlaybackMessage::QueueMenuToggled)),
   );
+  let title: Element<'_, Message> = if has_queue {
+    let episodes_btn = focus_tooltip(
+      control_button(
+        Some(Icon::Playlist),
+        Some(state.t("detail-episodes")),
+        if episodes_open {
+          ButtonVariant::TonalActive
+        } else {
+          ButtonVariant::Tonal
+        },
+      )
+      .style(cinema::control)
+      .icon_size(IconSize::Xs)
+      .label_size(12.0)
+      .padding([TOKENS.spacing.s1, TOKENS.spacing.s2_5])
+      .min_height(34.0)
+      .on_press_maybe(
+        (!state.playback.view.busy)
+          .then_some(Message::Playback(PlaybackMessage::QueueMenuToggled)),
+      ),
+      state.t("detail-episodes"),
+      TooltipOptions::default(),
+    );
+    row![title, episodes_btn]
+      .spacing(TOKENS.spacing.s2)
+      .align_y(Alignment::Center)
+      .boxed()
+  } else {
+    title.boxed()
+  };
   let identity = column![
     title,
     container(

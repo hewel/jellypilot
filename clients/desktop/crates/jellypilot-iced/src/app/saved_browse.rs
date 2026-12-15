@@ -375,6 +375,7 @@ fn open_save(state: &mut State) -> Task<AppMessage> {
     "movies" => VideoLibraryKind::Movies,
     "tvshows" => VideoLibraryKind::TvShows,
     "mixed" => VideoLibraryKind::Mixed,
+    "boxsets" => VideoLibraryKind::BoxSets,
     _ => return Task::none(),
   };
   state.saved_browse.retire();

@@ -143,7 +143,12 @@ pub(super) fn page(state: &State) -> Element<'_, Message> {
         .map(|record| record.id)
         .collect::<Vec<_>>(),
     ),
-    scrollable(body.padding([TOKENS.spacing.s10, inset]))
+    scrollable(body.padding(iced::Padding {
+      top: 76.0,
+      right: inset,
+      bottom: TOKENS.spacing.s10,
+      left: inset,
+    }))
       .smooth_scroll(false)
       .id("saved-filters-list")
       .height(Fill)
