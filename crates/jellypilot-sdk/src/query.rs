@@ -182,11 +182,35 @@ impl Sdk {
     ) -> Result<Vec<VideoLibraryItem>, SdkError> {
         self.inner
             .scoped(&token, |client| async move {
-                client
+                let items = client
                     .library()
-                    .similar_video(item_id)
+                    .similar_video(item_id.clone())
                     .await
-                    .map_err(SdkError::from)
+                    .map_err(SdkError::from)?;
+                if !items.is_empty() {
+                    return Ok(items);
+                }
+                // For Collections (BoxSets), similar_video returns empty; load the
+                // collection's child movies & shows in chronological release order.
+                match client
+                    .library()
+                    .browse_video(jellypilot_media_server::VideoLibraryPageRequest {
+                        library_id: item_id,
+                        collection_type: jellypilot_media_server::VideoLibraryKind::Mixed,
+                        start_index: 0,
+                        limit: 100,
+                        sort: jellypilot_media_server::VideoLibrarySort::ReleaseDate,
+                        sort_direction:
+                            jellypilot_media_server::VideoLibrarySortDirection::Ascending,
+                        played_filter: jellypilot_media_server::VideoLibraryPlayedFilter::All,
+                        favorites_only: false,
+                        filters: jellypilot_media_server::VideoLibraryFilters::default(),
+                    })
+                    .await
+                {
+                    Ok(page) => Ok(page.items),
+                    Err(_) => Ok(items),
+                }
             })
             .await
     }

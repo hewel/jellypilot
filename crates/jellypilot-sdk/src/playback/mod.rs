@@ -126,6 +126,9 @@ impl Sdk {
                     } else {
                         None
                     };
+                if let Ok(state) = inner.state.lock() {
+                    client.set_playback_capabilities(state.playback_capabilities.clone());
+                }
                 let prepared = prepare_media(
                     &JellyfinPlaybackServer::from(Arc::clone(&client)),
                     PreparationRequest {

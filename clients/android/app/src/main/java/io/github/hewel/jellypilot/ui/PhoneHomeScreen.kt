@@ -5,17 +5,28 @@
 
 package io.github.hewel.jellypilot.ui
 
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.RuntimeShader
+import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,10 +34,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -38,6 +59,7 @@ import coil3.request.ImageRequest
 import io.github.hewel.jellypilot.AppViewModel
 import io.github.hewel.jellypilot.R
 import kotlin.math.ceil
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun HomeScreen(state: AppUiState, model: AppViewModel, scroll: LazyListState) {
@@ -65,28 +87,93 @@ private fun HomeContent(state: AppUiState, model: AppViewModel, scroll: LazyList
   val rows = state.homeRows.ifEmpty {
     if (state.items.isEmpty()) emptyList() else listOf(HomeRowUi("latest", stringResource(R.string.latest_media), state.items))
   }
-  val pager = rememberPagerState(pageCount = { featured.size })
+  var heroIndex by rememberSaveable(state.activeProfileKey) { mutableIntStateOf(0) }
+  if (featured.isNotEmpty() && heroIndex >= featured.size) heroIndex = 0
+  val morphProgress = remember { Animatable(1f) }
+  var morphTime by remember { mutableFloatStateOf(0f) }
+  // Run the desktop-style 1.05s liquid fBm warp whenever the hero slide changes.
+  LaunchedEffect(heroIndex, featured.size, state.preferences.reducedMotion) {
+    if (state.preferences.reducedMotion || featured.size <= 1) {
+      morphProgress.snapTo(1f)
+      return@LaunchedEffect
+    }
+    morphTime += 1.37f
+    morphProgress.snapTo(0f)
+    morphProgress.animateTo(1f, animationSpec = tween(1050, easing = FastOutSlowInEasing))
+  }
+  // Smooth 7-second auto-advance carousel across all libraries.
+  LaunchedEffect(featured.size, state.preferences.reducedMotion, preview) {
+    if (featured.size <= 1 || state.preferences.reducedMotion || preview) return@LaunchedEffect
+    while (true) {
+      delay(7_000L)
+      heroIndex = (heroIndex + 1) % featured.size
+    }
+  }
   val background = MaterialTheme.colorScheme.background
   val dark = background.luminance() <= 0.5f
   val palettes = if (dark) emptyList() else featured.map { item ->
     key(item.playTargetId ?: item.id) { rememberHeroPalette(item) }
   }
   val atmosphere = if (palettes.isEmpty()) null else {
-    palettes.getOrNull(pager.currentPage)?.animatedColors(state.preferences.reducedMotion)
+    palettes.getOrNull(heroIndex)?.animatedColors(state.preferences.reducedMotion)
   }
-  val featuredTarget by remember(pager, featured) {
-    derivedStateOf { featured.getOrNull(pager.settledPage)?.let { it.playTargetId ?: it.id } }
-  }
+  val featuredTarget = featured.getOrNull(heroIndex)?.let { it.playTargetId ?: it.id }
   var openShelfId by rememberSaveable(state.activeProfileKey) { mutableStateOf<String?>(null) }
   LazyColumn(state = scroll, modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(bottom = if (dockInset > 0.dp) dockInset + 12.dp else 24.dp)) {
     if (featured.isNotEmpty()) item(key = "featured") {
-      Box {
-        HorizontalPager(pager, key = { featured[it].playTargetId ?: featured[it].id },
-          verticalAlignment = if (dark) Alignment.CenterVertically else Alignment.Bottom) { page ->
+      val morphShader = remember {
+        if (Build.VERSION.SDK_INT >= 33) RuntimeShader(HERO_LIQUID_MORPH_AGSL) else null
+      }
+      var dragAccum by remember { mutableFloatStateOf(0f) }
+      Box(
+        Modifier
+          .fillMaxWidth()
+          .pointerInput(featured.size) {
+            if (featured.size <= 1) return@pointerInput
+            detectHorizontalDragGestures(
+              onDragStart = { dragAccum = 0f },
+              onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
+              onDragEnd = {
+                if (dragAccum < -64f) heroIndex = (heroIndex + 1) % featured.size
+                else if (dragAccum > 64f) heroIndex = (heroIndex + featured.size - 1) % featured.size
+                dragAccum = 0f
+              },
+            )
+          }
+          .onPreviewKeyEvent { event ->
+            if (event.type == KeyEventType.KeyDown && featured.size > 1) {
+              when (event.key) {
+                Key.DirectionRight -> { heroIndex = (heroIndex + 1) % featured.size; true }
+                Key.DirectionLeft -> { heroIndex = (heroIndex + featured.size - 1) % featured.size; true }
+                else -> false
+              }
+            } else false
+          },
+      ) {
+        val p = morphProgress.value
+        val morphModifier = if (Build.VERSION.SDK_INT >= 33 && morphShader != null && p in 0.005f..0.995f) {
+          Modifier.graphicsLayer {
+            morphShader.setFloatUniform("u_res", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
+            morphShader.setFloatUniform("u_progress", p)
+            morphShader.setFloatUniform("u_time", morphTime + p * 1.2f)
+            renderEffect = AndroidRenderEffect.createRuntimeShaderEffect(morphShader, "u_content").asComposeRenderEffect()
+          }
+        } else {
+          Modifier
+        }
+        AnimatedContent(
+          targetState = heroIndex.coerceIn(0, featured.lastIndex),
+          modifier = morphModifier,
+          transitionSpec = {
+            fadeIn(tween(1050, easing = FastOutSlowInEasing)) togetherWith
+              fadeOut(tween(1050, easing = FastOutSlowInEasing))
+          },
+          label = "heroLiquidMorph",
+        ) { page ->
           val item = featured[page]
           val playback = item.playbackEpisode ?: item
-          val quality = rememberHeroQuality(item, state.activeProfileKey, model, load = !preview && pager.settledPage == page)
+          val quality = rememberHeroQuality(item, state.activeProfileKey, model, load = !preview && heroIndex == page)
           CinemaHero(item, heroMinHeight, 20.dp, 9.dp, palettes.getOrNull(page), atmosphere, bandHeight = 284.dp,
             horizontalPadding = gutter, contentMaxWidth = if (wide) 560.dp else Dp.Unspecified,
             openDetail = if (enabled) ({ model.showDetail(item.actionItemId) }) else null,
@@ -104,13 +191,25 @@ private fun HomeContent(state: AppUiState, model: AppViewModel, scroll: LazyList
             val caption = heroPlaybackCaption(playback, includeEpisodeTitle = item.playbackEpisode != null && playback.title != item.title)
               ?: item.metadata.takeIf { it.isNotBlank() }
             caption?.let { Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium) }
-            CinemaPlayActions(item, playback, enabled, model::playItem, model::setFavorite, model::setWatchlist, progressEdge = true)
+            CinemaPlayActions(
+              item = item,
+              playback = playback,
+              enabled = enabled,
+              play = { id, fromBeginning -> model.playItem(id, fromBeginning, transcode = false) },
+              setFavorite = model::setFavorite,
+              setWatchlist = model::setWatchlist,
+              progressEdge = true,
+              playTranscode = { id, fromBeginning -> model.playItem(id, fromBeginning, transcode = true) },
+            )
             if (featured.size > 1) Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
               val dot = if (dark) Color.White else MaterialTheme.colorScheme.onSurface
               repeat(featured.size) { index ->
-                val selected = index == pager.currentPage
-                Box(Modifier.size(width = if (selected) 16.dp else 6.dp, height = 6.dp)
-                  .clip(CircleShape).background(dot.copy(alpha = if (selected) 1f else if (dark) 0.35f else 0.55f)))
+                val selected = index == heroIndex
+                val dotWidth by animateDpAsState(if (selected) 20.dp else 6.dp, tween(240), label = "dotWidth")
+                Box(Modifier.size(width = dotWidth, height = 6.dp)
+                  .clip(CircleShape)
+                  .background(dot.copy(alpha = if (selected) 1f else if (dark) 0.35f else 0.55f))
+                  .clickable { heroIndex = index })
               }
             }
           }
@@ -190,6 +289,56 @@ private fun HomeContent(state: AppUiState, model: AppViewModel, scroll: LazyList
   }
 }
 
+// AGSL port of the desktop 4-octave fBm liquid melt warp + chromatic aberration.
+private const val HERO_LIQUID_MORPH_AGSL = """
+uniform shader u_content;
+uniform float2 u_res;
+uniform float u_progress;
+uniform float u_time;
+
+float hash21(float2 p) {
+  float3 p3 = fract(float3(p.x, p.y, p.x) * 0.1031);
+  p3 += dot(p3, float3(p3.y, p3.z, p3.x) + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float noise(float2 p) {
+  float2 i = floor(p);
+  float2 f = fract(p);
+  float2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash21(i), hash21(i + float2(1.0, 0.0)), u.x),
+    mix(hash21(i + float2(0.0, 1.0)), hash21(i + float2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float fbm(float2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 4; i++) {
+    v += a * noise(p);
+    p *= 2.0;
+    a *= 0.5;
+  }
+  return v;
+}
+
+half4 main(float2 fragCoord) {
+  float2 uv = fragCoord / max(u_res, float2(1.0));
+  float env = sin(clamp(u_progress, 0.0, 1.0) * 3.14159265);
+  float nn = fbm(uv * 3.2 + float2(u_time * 0.08));
+  float warp = fbm(uv * 5.4 - float2(u_time * 0.06));
+  float2 offset = (float2(nn, warp) - 0.5) * env * 0.045 * u_res;
+  float ca = env * 0.004 * u_res.x;
+  float2 base = clamp(fragCoord + offset, float2(0.0), u_res);
+  half r = u_content.eval(clamp(base + float2(ca, 0.0), float2(0.0), u_res)).r;
+  half4 g = u_content.eval(base);
+  half b = u_content.eval(clamp(base - float2(ca, 0.0), float2(0.0), u_res)).b;
+  return half4(r, g.g, b, g.a);
+}
+"""
+
 private val LandscapeCardWidth = 170.dp
 
 /** Prefer distinct cards in the first viewport, but keep every continuation in server order otherwise. */
@@ -202,7 +351,7 @@ internal fun continuationCards(items: List<MediaUi>, featuredTarget: String?, vi
 }
 
 @Composable
-private fun RecoveryCard(recovery: RecoveryUi, model: AppViewModel, enabled: Boolean, gutter: Dp) {
+internal fun RecoveryCard(recovery: RecoveryUi, model: AppViewModel, enabled: Boolean, gutter: Dp) {
   Surface(Modifier.fillMaxWidth().padding(horizontal = gutter), shape = MaterialTheme.shapes.medium,
     color = MaterialTheme.colorScheme.surfaceContainer) {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -225,23 +374,45 @@ private fun RecoveryCard(recovery: RecoveryUi, model: AppViewModel, enabled: Boo
 }
 
 @Composable
-private fun ContinueCard(item: MediaUi, model: AppViewModel, enabled: Boolean, width: Dp = LandscapeCardWidth) {
+internal fun ContinueCard(item: MediaUi, model: AppViewModel, enabled: Boolean, width: Dp = LandscapeCardWidth) {
   val enlarged = LocalDensity.current.fontScale > 1.3f
-  Column(Modifier.width(width).clip(MaterialTheme.shapes.medium).clickable(enabled = enabled, role = Role.Button) { model.showDetail(item.id) },
-    verticalArrangement = Arrangement.spacedBy(5.dp)) {
+  var focused by remember { mutableStateOf(false) }
+  val focusScale by animateFloatAsState(if (focused) 1.04f else 1f, tween(130), label = "continueScale")
+  Column(
+    Modifier
+      .graphicsLayer {
+        scaleX = focusScale
+        scaleY = focusScale
+      }
+      .width(width)
+      .clip(MaterialTheme.shapes.medium)
+      .onFocusChanged { focused = it.isFocused }
+      .then(if (focused) Modifier.border(2.5.dp, Color.White, MaterialTheme.shapes.medium).padding(2.dp) else Modifier)
+      .clickable(enabled = enabled, role = Role.Button) { model.showDetail(item.id) },
+    verticalArrangement = Arrangement.spacedBy(5.dp),
+  ) {
     Box {
       LandscapeCardImage(item, width, if (width == LandscapeCardWidth) 96.dp else width * 9 / 16)
-      CinemaIconButton(R.drawable.ic_player_play, playbackLabel(item),
-        { model.playItem(item.playTargetId ?: item.id, item.played) },
-        enabled && item.playable && !item.updating, circle = true, modifier = Modifier.align(Alignment.Center))
+      Box(
+        modifier = Modifier
+          .align(Alignment.Center)
+          .size(44.dp)
+          .clip(CircleShape)
+          .background(Color.Black.copy(alpha = 0.62f))
+          .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+        contentAlignment = Alignment.Center,
+      ) {
+        PilotIcon(R.drawable.ic_player_play, null, Modifier.size(20.dp), Color.White)
+      }
     }
     Text(item.seriesTitle ?: item.title, maxLines = if (enlarged) Int.MAX_VALUE else 1,
       overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
     val episode = item.episodeCode
     val remaining = remainingTime(item)
+    val cleanTitle = cleanMediaName(item.title)
     val caption = listOfNotNull(
       episode,
-      item.title.takeIf { item.seriesTitle != null && remaining == null },
+      cleanTitle.takeIf { item.seriesTitle != null && remaining == null },
       remaining ?: item.runtimeMinutes?.let { stringResource(R.string.runtime_minutes, it) }
         ?: item.metadata.takeIf { episode == null && it.isNotBlank() },
     ).joinToString(" · ")

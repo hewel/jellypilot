@@ -179,6 +179,7 @@ struct ClientState {
   tmdb_language_memory: std::collections::HashMap<(TmdbMediaKind, String), Option<String>>,
   tmdb_language_store: tmdb::TmdbLanguageCache,
   device_name: String,
+  playback_capabilities: PlaybackCapabilities,
 }
 
 impl ClientState {
@@ -202,6 +203,76 @@ impl Drop for ClientState {
 struct ValidatedSavedUser {
   id: String,
   name: Option<String>,
+}
+
+/// Build a Jellyfin/Emby `DeviceProfile` that direct-plays all streams within
+/// the device's hardware decoder limits and requests H.264/AAC HLS transcoding
+/// when a video exceeds those resolution or bitrate limits.
+fn build_transcode_device_profile(
+  capabilities: &PlaybackCapabilities,
+  max_bitrate: i64,
+) -> serde_json::Value {
+  let mut conditions = Vec::new();
+  if let Some(max_width) = capabilities.max_video_width {
+    conditions.push(serde_json::json!({
+      "Condition": "LessThanEqual",
+      "Property": "Width",
+      "Value": max_width.to_string(),
+      "IsRequired": false
+    }));
+  }
+  if let Some(max_height) = capabilities.max_video_height {
+    conditions.push(serde_json::json!({
+      "Condition": "LessThanEqual",
+      "Property": "Height",
+      "Value": max_height.to_string(),
+      "IsRequired": false
+    }));
+  }
+  let codec_profiles = if conditions.is_empty() {
+    serde_json::json!([])
+  } else {
+    serde_json::json!([
+      {
+        "Type": "Video",
+        "Conditions": conditions
+      }
+    ])
+  };
+  serde_json::json!({
+    "Name": "JellyPilot",
+    "MaxStreamingBitrate": max_bitrate,
+    "MaxStaticBitrate": max_bitrate,
+    "MusicStreamingTranscodingBitrate": 384_000,
+    "DirectPlayProfiles": [
+      { "Type": "Video" },
+      { "Type": "Audio" }
+    ],
+    "TranscodingProfiles": [
+      {
+        "Type": "Video",
+        "Context": "Streaming",
+        "Protocol": "hls",
+        "Container": "ts",
+        "VideoCodec": "h264",
+        "AudioCodec": "aac,mp3,ac3,eac3",
+        "MaxAudioChannels": "6",
+        "BreakOnNonKeyFrames": true,
+        "CopyTimestamps": true
+      }
+    ],
+    "ContainerProfiles": [],
+    "CodecProfiles": codec_profiles,
+    "SubtitleProfiles": [
+      { "Format": "srt", "Method": "External" },
+      { "Format": "subrip", "Method": "External" },
+      { "Format": "ass", "Method": "External" },
+      { "Format": "ssa", "Method": "External" },
+      { "Format": "vtt", "Method": "External" },
+      { "Format": "pgssub", "Method": "External" },
+      { "Format": "dvdsub", "Method": "External" }
+    ]
+  })
 }
 
 impl JellyfinClient {
@@ -250,8 +321,20 @@ impl JellyfinClient {
         tmdb_base_url: TMDB_API_BASE.to_string(),
         tmdb_language_memory: std::collections::HashMap::new(),
         tmdb_language_store: tmdb::TmdbLanguageCache::in_dir(storage_dir),
+        playback_capabilities: PlaybackCapabilities::default(),
       })),
     }
+  }
+
+  /// Configure hardware decoder / bitrate limits for server transcode negotiation.
+  pub fn set_playback_capabilities(&self, capabilities: PlaybackCapabilities) {
+    self.state.write().playback_capabilities = capabilities;
+  }
+
+  /// Current hardware decoder / bitrate limits used for playback negotiation.
+  #[must_use]
+  pub fn playback_capabilities(&self) -> PlaybackCapabilities {
+    self.state.read().playback_capabilities.clone()
   }
 
   /// Create a client pre-seeded with a saved profile's identity for
@@ -1864,18 +1947,23 @@ impl JellyfinClient {
   ) -> Result<PlaybackInfoResponse, JellyfinError> {
     let user_id = self.user_id()?;
     let path = format!("/Items/{}/PlaybackInfo", item_id);
+    let capabilities = self.playback_capabilities();
+    let transcode_enabled = capabilities.is_limited();
+    let max_bitrate = capabilities.max_streaming_bitrate.unwrap_or(140_000_000);
+    let device_profile = transcode_enabled.then(|| build_transcode_device_profile(&capabilities, max_bitrate));
 
     let request = PlaybackInfoRequest {
       user_id,
       device_id: self.device_id(),
-      max_streaming_bitrate: Some(140_000_000), // 140 Mbps
+      max_streaming_bitrate: Some(max_bitrate),
       start_time_ticks,
       audio_stream_index,
       subtitle_stream_index,
       enable_direct_play: true,
       enable_direct_stream: true,
-      enable_transcoding: false,
+      enable_transcoding: transcode_enabled,
       auto_open_live_stream: false,
+      device_profile,
     };
 
     self.post(&path, &request).await
@@ -1946,16 +2034,18 @@ impl JellyfinClient {
     Ok(parse_intro_skipper_ranges(response))
   }
 
-  /// Build the direct play URL for a media source.
+  /// Build the stream URL for a media source (DirectPlay, DirectStream, or
+  /// HLS Transcode when device playback limits are configured).
   /// Always uses HTTP streaming URL - even for "File" protocol sources,
   /// since the file path is on the server, not accessible locally.
   fn build_stream_url(&self, item_id: &str, media_source: &MediaSource) -> Option<String> {
-    let (server_url, token, provider) = {
+    let (server_url, token, provider, transcode_allowed) = {
       let state = self.state.read();
       (
         state.server_url.as_ref()?.clone(),
         state.access_token.as_ref()?.clone(),
         state.provider,
+        state.playback_capabilities.is_limited(),
       )
     };
 
@@ -1968,6 +2058,14 @@ impl JellyfinClient {
         if media_source.add_api_key_to_direct_stream_url != Some(false) {
           append_api_key_if_missing(&mut url, &token, provider);
         }
+        return Some(url.into());
+      }
+    }
+
+    if transcode_allowed && !media_source.supports_direct_play && media_source.supports_transcoding {
+      if let Some(path_or_url) = media_source.transcoding_url.as_deref() {
+        let mut url = session_scoped_url(&server_url, path_or_url)?;
+        append_api_key_if_missing(&mut url, &token, provider);
         return Some(url.into());
       }
     }

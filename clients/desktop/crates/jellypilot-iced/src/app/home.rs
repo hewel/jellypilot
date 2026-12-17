@@ -249,21 +249,21 @@ fn artwork_specs(data: &HomeState) -> Vec<ImageSpec> {
       .featured_item()
       .and_then(|featured| candidates.iter().position(|(_, item)| item.id == featured.id))
       .unwrap_or(0);
-    let batch_start = (selected_idx / HERO_BATCH_SIZE) * HERO_BATCH_SIZE;
-    let batch_end = (batch_start + HERO_BATCH_SIZE).min(candidates.len());
-    // Retain logos & backdrops for the entire active 10-item batch (plus the
-    // first slide of the next batch) so manual dot clicks morph instantly.
-    for &(section, candidate) in &candidates[batch_start..batch_end] {
+    let total = candidates.len();
+    // Retain only prev / current / next hero backdrops & logos to keep RAM lean
+    // while keeping arrow clicks and auto-advance transitions instant.
+    let neighbor_indices = [
+      (selected_idx + total - 1) % total,
+      selected_idx,
+      (selected_idx + 1) % total,
+    ];
+    for idx in neighbor_indices {
+      let (section, candidate) = candidates[idx];
       specs.extend(ArtworkPlacement::Hero.spec(candidate));
       specs.extend(ArtworkPlacement::HeroBackdrop.spec(candidate));
-      if candidates.len() > 1 {
+      if total > 1 {
         specs.extend(ArtworkPlacement::Selection(section).spec(candidate));
       }
-    }
-    if candidates.len() > HERO_BATCH_SIZE {
-      let next_batch_first = candidates[batch_end % candidates.len()].1;
-      specs.extend(ArtworkPlacement::Hero.spec(next_batch_first));
-      specs.extend(ArtworkPlacement::HeroBackdrop.spec(next_batch_first));
     }
   }
   for row in data.rows() {

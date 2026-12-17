@@ -3,7 +3,7 @@ pub(crate) mod account;
 mod activation_guard;
 pub(crate) mod browse;
 mod detail;
-mod hero_morph;
+pub(crate) mod hero_morph;
 pub(crate) mod home;
 pub(crate) mod image_observer;
 mod image_transition;

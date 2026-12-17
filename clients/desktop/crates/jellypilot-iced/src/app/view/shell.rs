@@ -179,7 +179,7 @@ fn control_only_view(state: &State) -> Element<'_, Message> {
 /// Picks the ambient backdrop image for the fixed full-window morph shader:
 /// on Detail, uses the selected item's backdrop if loaded; otherwise falls
 /// back to the Home screen's current featured backdrop.
-fn ambient_backdrop_handle(state: &State) -> Option<iced::widget::image::Handle> {
+pub(crate) fn ambient_backdrop_handle(state: &State) -> Option<iced::widget::image::Handle> {
   let full = state.full.as_ref()?;
   if let Destination::Detail(item_id) = &state.shell.destination {
     if let Some(handle) = full

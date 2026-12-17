@@ -950,7 +950,30 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
         refreshWatchlist(token)
         val home = sdk.videoHome(token)
         val latest = libraries.map { library -> library to sdk.libraryLatest(token, library.id) }
-        val candidates = sdk.homeFeaturedItems(home, latest.map { it.second }).take(5)
+        val seenIds = mutableSetOf<String>()
+        val seenSeries = mutableSetOf<String>()
+        val candidates = buildList {
+          fun tryAdd(item: VideoLibraryItem) {
+            if (size >= 10) return
+            val seriesKey = if (item.itemType.equals("Episode", true)) item.seriesId else if (item.itemType.equals("Series", true)) item.id else null
+            if (item.id in seenIds || (seriesKey != null && seriesKey in seenSeries)) return
+            seenIds += item.id
+            if (seriesKey != null) seenSeries += seriesKey
+            add(item)
+          }
+          home.continueWatching.filter { !it.played && (it.resumePositionSeconds ?: 0.0) > 0.0 }.forEach(::tryAdd)
+          val pools = buildList {
+            latest.forEach { (_, items) -> if (items.isNotEmpty()) add(items) }
+            if (home.nextUp.isNotEmpty()) add(home.nextUp)
+          }
+          val maxLen = pools.maxOfOrNull { it.size } ?: 0
+          for (i in 0 until maxLen) {
+            if (size >= 10) break
+            for (pool in pools) {
+              pool.getOrNull(i)?.let(::tryAdd)
+            }
+          }
+        }
         val parentIds = candidates.filter { it.itemType == "Episode" }.mapNotNull { it.seriesId }.distinct()
         val parents = if (parentIds.isEmpty()) emptyMap() else sdk.videoItemsByIds(token, parentIds).associateBy { it.id }
         currentCoroutineContext().ensureActive()
@@ -1201,11 +1224,44 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
   fun sendRemoteCommand(generation: ULong, key: RemoteControlTargetKey, command: RemoteControlCommand) = remoteController.execute(generation, key, command)
   fun playRemoteItem(generation: ULong, key: RemoteControlTargetKey) = remoteController.play(generation, key)
 
-  fun playItem(id: String, fromBeginning: Boolean = false) {
+  fun playItem(id: String, fromBeginning: Boolean = false, transcode: Boolean = false) {
     if (rejectWhileCleanupPending()) return
-    val choice = state.value.detailTracks?.takeIf { it.targetId == id }
+    val current = state.value
+    val choice = current.detailTracks?.takeIf { it.targetId == id }
     val selection = choice?.let { PlaybackSelection(null, it.selectedAudio, it.selectedSubtitle) }
-    playback.play(id, fromBeginning, selection)
+    val preview = resolvePlaybackPreview(current, id)
+    playback.play(id, fromBeginning, selection, preview, transcode = transcode)
+  }
+
+  private fun resolvePlaybackPreview(current: AppUiState, id: String): PlaybackPreview? {
+    val detail = current.detail
+    if (detail != null && (detail.id == id || detail.playTargetId == id || detail.playbackEpisode?.id == id)) {
+      val ep = detail.playbackEpisode?.takeIf { it.id == id } ?: detail.takeIf { it.episodeCode != null }
+      return PlaybackPreview(
+        title = detail.seriesTitle?.takeIf { it.isNotBlank() } ?: detail.title,
+        episodeLabel = ep?.let { listOfNotNull(it.episodeCode, it.title).joinToString(" · ").takeIf { s -> s.isNotBlank() } },
+        logo = detail.logo,
+      )
+    }
+    current.detailItems.firstOrNull { it.id == id }?.let { ep ->
+      return PlaybackPreview(
+        title = detail?.title?.takeIf { it.isNotBlank() } ?: ep.seriesTitle?.takeIf { it.isNotBlank() } ?: ep.title,
+        episodeLabel = listOfNotNull(ep.episodeCode, ep.title).joinToString(" · ").takeIf { it.isNotBlank() },
+        logo = ep.logo ?: detail?.logo,
+      )
+    }
+    val match = current.featured.firstOrNull { it.id == id || it.playTargetId == id }
+      ?: current.homeRows.asSequence().flatMap { it.items.asSequence() }.firstOrNull { it.id == id || it.playTargetId == id }
+      ?: current.items.firstOrNull { it.id == id || it.playTargetId == id }
+      ?: current.listItems.firstOrNull { it.id == id || it.playTargetId == id }
+    return match?.let { item ->
+      PlaybackPreview(
+        title = item.seriesTitle?.takeIf { it.isNotBlank() } ?: item.title,
+        episodeLabel = item.takeIf { it.episodeCode != null }
+          ?.let { listOfNotNull(it.episodeCode, it.title).joinToString(" · ").takeIf { s -> s.isNotBlank() } },
+        logo = item.logo,
+      )
+    }
   }
   fun playPlayback() = playback.playPlayback()
   fun pausePlayback() = playback.pausePlayback()

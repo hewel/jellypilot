@@ -20,10 +20,10 @@ use crate::{
 };
 
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-pub const MAX_CACHED_BYTES: usize = 32 * 1024 * 1024;
-pub const MAX_CACHED_ENTRIES: usize = 256;
-pub const MAX_RASTER_CACHED_BYTES: usize = 64 * 1024 * 1024;
-pub const MAX_RASTER_CACHED_ENTRIES: usize = 512;
+pub const MAX_CACHED_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_CACHED_ENTRIES: usize = 160;
+pub const MAX_RASTER_CACHED_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_RASTER_CACHED_ENTRIES: usize = 256;
 pub const MAX_ACTIVE_LOADS: usize = 24;
 pub const MAX_ACTIVE_BYTES: usize = 384 * 1024 * 1024;
 pub const DECODE_PIXEL_BUFFER_RESERVATIONS: usize = 2;

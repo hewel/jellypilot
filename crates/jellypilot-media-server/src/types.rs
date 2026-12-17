@@ -808,6 +808,25 @@ pub struct MediaStream {
   pub is_external: bool,
 }
 
+/// Hardware decoder and streaming limits used to negotiate direct play vs.
+/// server transcoding with Jellyfin/Emby. When all fields are `None`, the
+/// client requests direct play only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaybackCapabilities {
+  pub max_video_width: Option<u32>,
+  pub max_video_height: Option<u32>,
+  pub max_streaming_bitrate: Option<i64>,
+}
+
+impl PlaybackCapabilities {
+  #[must_use]
+  pub fn is_limited(&self) -> bool {
+    self.max_video_width.is_some()
+      || self.max_video_height.is_some()
+      || self.max_streaming_bitrate.is_some()
+  }
+}
+
 /// Playback info request.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "PascalCase")]
@@ -826,6 +845,8 @@ pub(crate) struct PlaybackInfoRequest {
   pub enable_direct_stream: bool,
   pub enable_transcoding: bool,
   pub auto_open_live_stream: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub device_profile: Option<serde_json::Value>,
 }
 
 /// Playback info response.

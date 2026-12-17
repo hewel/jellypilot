@@ -40,11 +40,11 @@ class JellyPilotApplication : Application(), SingletonImageLoader.Factory, ViewM
   }
 
   override fun newImageLoader(context: Context): ImageLoader = ImageLoader.Builder(context)
-    .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.20).build() }
+    .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.12).build() }
     .diskCache {
       // Coil owns original network bytes as well as decode/memory caching; Rust only supplies references.
       DiskCache.Builder().directory(context.cacheDir.resolve("artwork").toOkioPath())
-        .maxSizeBytes(512L * 1024L * 1024L).build()
+        .maxSizeBytes(128L * 1024L * 1024L).build()
     }
     .components {
       add(ArtworkScopeInterceptor { sdk })

@@ -8,7 +8,7 @@ extensions.configure<com.android.build.api.dsl.LibraryExtension> {
   ndkVersion = "28.2.13676358"
   defaultConfig {
     minSdk = 26
-    ndk { abiFilters += "arm64-v8a" }
+    ndk { abiFilters += providers.environmentVariable("JELLYPILOT_ANDROID_ABI").orElse("arm64-v8a").get() }
     consumerProguardFiles("consumer-rules.pro")
   }
   compileOptions {

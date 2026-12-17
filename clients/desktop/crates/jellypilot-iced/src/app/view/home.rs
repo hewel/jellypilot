@@ -990,25 +990,27 @@ fn hero_imagery<'a>(
     .boxed();
   let active = observe_home(layer, state, spec, ImageAxis::Vertical);
 
-  // Actively observe (prefetch) backdrops and logos for every slide in the
-  // current 10-item hero batch (plus the first slide of the next batch) so
-  // clicking any dot or arrow morphs the backdrop in lockstep with the title.
+  // Prefetch only the adjacent prev & next slides' backdrops and logos so
+  // auto-advance and arrow clicks morph instantly without holding 10 full-HD
+  // RGBA textures in RAM at once.
   let home = &state.full.as_ref().expect("FullUi required").home;
   let candidates: Vec<(HomeSection, &VideoLibraryItem)> = home.data.hero_candidates().collect();
-  if candidates.len() <= 1 {
+  let total = candidates.len();
+  if total <= 1 {
     return (active, 0.0);
   }
   let selected_idx = item
     .and_then(|featured| candidates.iter().position(|(_, c)| c.id == featured.id))
     .unwrap_or(0);
-  let batch_start = (selected_idx / HERO_BATCH_SIZE) * HERO_BATCH_SIZE;
-  let batch_end = (batch_start + HERO_BATCH_SIZE).min(candidates.len());
+  let prev_idx = (selected_idx + total - 1) % total;
+  let next_idx = (selected_idx + 1) % total;
 
   let mut prefetch = Row::<Element<'_, Message>>::new().height(1.0);
-  for (_, candidate) in &candidates[batch_start..batch_end] {
-    if item.is_some_and(|featured| featured.id == candidate.id) {
+  for idx in [next_idx, prev_idx] {
+    if idx == selected_idx {
       continue;
     }
+    let (_, candidate) = candidates[idx];
     prefetch = prefetch
       .push(observe_home(
         space().width(1.0).height(1.0).boxed(),
@@ -1020,22 +1022,6 @@ fn hero_imagery<'a>(
         space().width(1.0).height(1.0).boxed(),
         state,
         ArtworkPlacement::Hero.spec(candidate),
-        ImageAxis::Vertical,
-      ));
-  }
-  if candidates.len() > HERO_BATCH_SIZE {
-    let next_batch_first = candidates[batch_end % candidates.len()].1;
-    prefetch = prefetch
-      .push(observe_home(
-        space().width(1.0).height(1.0).boxed(),
-        state,
-        ArtworkPlacement::HeroBackdrop.spec(next_batch_first),
-        ImageAxis::Vertical,
-      ))
-      .push(observe_home(
-        space().width(1.0).height(1.0).boxed(),
-        state,
-        ArtworkPlacement::Hero.spec(next_batch_first),
         ImageAxis::Vertical,
       ));
   }

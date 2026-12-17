@@ -768,7 +768,7 @@ fn active_playable(state: &State) -> Option<&Playable> {
     .or(state.playback.playable.as_ref())
 }
 
-fn starting_logo(state: &State) -> Option<(iced::widget::image::Handle, (f32, f32))> {
+pub(crate) fn starting_logo(state: &State) -> Option<(iced::widget::image::Handle, (f32, f32))> {
   let fit = |dims: Option<(u32, u32)>| -> (f32, f32) {
     const MAX_W: f32 = 420.0;
     const MAX_H: f32 = 170.0;
@@ -922,7 +922,7 @@ fn clean_media_name(raw: &str) -> String {
 /// Clean media title resolution: for episodes, the primary identity is the
 /// series name (`parentBaseModel.name`), with `S01E01 · Episode Name` as the
 /// subtitle; for movies, the clean movie name.
-fn starting_title(state: &State) -> (String, Option<String>) {
+pub(crate) fn starting_title(state: &State) -> (String, Option<String>) {
   let resolve_episode =
     |name: &str, series: Option<&str>, season: Option<i32>, episode: Option<i32>| {
       let clean_ep = clean_media_name(name);

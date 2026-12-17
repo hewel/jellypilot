@@ -45,7 +45,7 @@ const DIRECT_PLAYBACK_CACHE_OPTIONS: [(&str, &str); 8] = [
   ("demuxer-seekable-cache", "demuxer-seekable-cache=yes"),
   ("cache-pause", "cache-pause=yes"),
   ("cache-pause-initial", "cache-pause-initial=yes"),
-  ("cache-pause-wait", "cache-pause-wait=3"),
+  ("cache-pause-wait", "cache-pause-wait=1.5"),
 ];
 const MPV_FILE_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -2446,7 +2446,7 @@ fn provider_index_for_mpv_track(
 }
 
 fn direct_playback_file_options(play_method: &str, configured_args: &[String]) -> Vec<String> {
-  if !matches!(play_method, "DirectPlay" | "DirectStream") {
+  if !matches!(play_method, "DirectPlay" | "DirectStream" | "Transcode") {
     return Vec::new();
   }
   DIRECT_PLAYBACK_CACHE_OPTIONS

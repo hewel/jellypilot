@@ -184,6 +184,23 @@ impl JellypilotSdk {
         Ok(Arc::new(Self { sdk }))
     }
 
+    /// Configure hardware decoder / bitrate limits so streams exceeding device
+    /// capabilities negotiate HLS transcoding while smaller streams Direct Play.
+    pub fn set_playback_limits(
+        &self,
+        max_video_width: Option<u32>,
+        max_video_height: Option<u32>,
+        max_streaming_bitrate: Option<i64>,
+    ) {
+        self.sdk.set_playback_capabilities(
+            jellypilot_media_server::PlaybackCapabilities {
+                max_video_width,
+                max_video_height,
+                max_streaming_bitrate,
+            },
+        );
+    }
+
     /// Saved profiles plus the only profile eligible for startup restore.
     pub async fn saved_profiles(&self) -> Result<SavedProfilesSnapshot, SdkError> {
         self.sdk

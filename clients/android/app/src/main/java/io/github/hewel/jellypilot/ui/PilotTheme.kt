@@ -30,20 +30,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Native projection of the shared palette and mobile design roles.
+// Native projection of the shared OLED palette and mobile design roles.
 private val DarkColors = darkColorScheme(
-  primary = Color(0xFF6366F1), onPrimary = Color.White,
-  primaryContainer = Color(0xFF1A1B37), onPrimaryContainer = Color(0xFFE0E2FF),
-  secondary = Color(0xFF818CF8), onSecondary = Color(0xFF0B0A24),
-  secondaryContainer = Color(0xFF18192F), onSecondaryContainer = Color(0xFF818CF8),
+  primary = Color.White, onPrimary = Color(0xFF0A0A0A),
+  primaryContainer = Color(0xFF1A1B24), onPrimaryContainer = Color.White,
+  secondary = Color(0xFFD4D4D8), onSecondary = Color(0xFF0A0A0A),
+  secondaryContainer = Color(0xFF16161C), onSecondaryContainer = Color.White,
   tertiary = Color(0xFF34D399), onTertiary = Color(0xFF001F16),
-  background = Color(0xFF0A0B0E), onBackground = Color.White,
-  surface = Color(0xFF15161C), onSurface = Color.White,
-  surfaceVariant = Color(0xFF1B1D26), onSurfaceVariant = Color(0xFFA1A1AA),
-  surfaceContainerLowest = Color(0xFF0E0F14), surfaceContainerLow = Color(0xFF121318),
-  surfaceContainer = Color(0xFF191A21), surfaceContainerHigh = Color(0xFF20222B),
-  surfaceContainerHighest = Color(0xFF2A2D38),
-  outline = Color(0xFF52525B), outlineVariant = Color(0xFF23262B),
+  background = Color(0xFF000000), onBackground = Color.White,
+  surface = Color(0xFF0A0A0E), onSurface = Color.White,
+  surfaceVariant = Color(0xFF14141A), onSurfaceVariant = Color(0xFFA1A1AA),
+  surfaceContainerLowest = Color(0xFF000000), surfaceContainerLow = Color(0xFF0A0A0D),
+  surfaceContainer = Color(0xFF121217), surfaceContainerHigh = Color(0xFF191920),
+  surfaceContainerHighest = Color(0xFF22222B),
+  outline = Color(0xFF52525B), outlineVariant = Color(0xFF22222A),
   error = Color(0xFFFF6B7A), onError = Color(0xFF330006),
   errorContainer = Color(0xFF4B1119), onErrorContainer = Color(0xFFFFD9DE),
 )
@@ -93,15 +93,16 @@ internal data class PilotColors(
 
 private val DarkPilot = PilotColors(
   body = Color(0xFFD4D4D8), metadata = DarkColors.onSurfaceVariant, insetMetadata = DarkColors.onSurfaceVariant,
-  sidebar = Color(0xFF0F1016), favorite = Color(0xFFF87171), filterSurface = DarkColors.surfaceContainer,
+  sidebar = Color(0xFF000000), favorite = Color(0xFFF87171), filterSurface = DarkColors.surfaceContainer,
   switchOff = Color(0xFF686B77), accountSurface = DarkColors.surfaceContainer, settingsSurface = DarkColors.surfaceContainerLow,
-  trackSelection = Color.White.copy(alpha = 0.06f),
+  trackSelection = Color.White.copy(alpha = 0.08f),
   navigation = BottomNavColors(
-    tint = Color(0xFF14161E).copy(alpha = 0.88f), solid = DarkColors.surfaceContainerHigh,
-    active = Color(0xFFADB4FF), inactive = Color(0xFFC8CAD4),
-    rim = DarkColors.onSurface.copy(alpha = 0.06f),
-    shadow = Color.Black.copy(alpha = 0.20f),
+    tint = Color(0xFF0A0A0E).copy(alpha = 0.88f), solid = DarkColors.surfaceContainerHigh,
+    active = Color.White, inactive = Color(0xFFA1A1AA),
+    rim = Color.White.copy(alpha = 0.12f),
+    shadow = Color.Black.copy(alpha = 0.35f),
   ),
+  action = Color.White,
 )
 private val LightPilot = PilotColors(
   body = Color(0xFF475569), metadata = LightColors.onSurfaceVariant,
@@ -152,18 +153,18 @@ internal object PilotPlayerTokens {
   val disabled = Color.White.copy(alpha = 0.3f)
   val rail = Color.White.copy(alpha = 0.18f)
   val chip = Color.Black.copy(alpha = 0.6f)
-  val back = Color(0xFF0A0B0E).copy(alpha = 0.4f)
-  val active = Color(0xFFADB4FF)
+  val back = Color(0xFF000000).copy(alpha = 0.48f)
+  val active = Color.White
   val muted = Color(0xFFBEC1CE)
   val phoneMeta = Color(0xFFE2E3E9)
   val phoneOff = Color(0xFF858894)
-  val onControl = Color(0xFF0A0B0E)
-  val hud = Color(0xFF0C0D13).copy(alpha = 0.84f)
+  val onControl = Color(0xFF0A0A0A)
+  val hud = Color(0xFF0A0A0D).copy(alpha = 0.86f)
   val subtle = Color.White.copy(alpha = 0.10f)
   val track = Color.White.copy(alpha = 0.30f)
-  val played = listOf(Color(0xFF6366F1), Color(0xFF9FAAFF))
-  val phoneVeil = Color(0xFF030409).copy(alpha = 0.19f)
-  val phonePanelSelected = Color(0xFFE3E4FF).copy(alpha = 0.10f)
+  val played = listOf(Color.White, Color(0xFFE4E4E7))
+  val phoneVeil = Color(0xFF000000).copy(alpha = 0.22f)
+  val phonePanelSelected = Color.White.copy(alpha = 0.14f)
   val phoneActionDisc = Color.White.copy(alpha = 0.52f)
   val phoneActionRim = Color.White.copy(alpha = 0.24f)
   val seekDisc = Color(0xFF090A0F).copy(alpha = 0.52f)
@@ -178,28 +179,26 @@ internal object PilotPlayerTokens {
 }
 
 private const val Manrope = "fonts/ManropeV5VF.ttf"
-private const val MiSans = "fonts/MiSansVF.ttf"
 
 // Android matches on style weight; each font's wght axis controls the actual strokes.
-private enum class BrandRole(val style: Int, val manrope: Int, val miSans: Int) {
-  SheetTitle(300, 300, 270),
-  Regular(400, 400, 330),
-  Emphasis(450, 400, 360),
-  Action(500, 450, 430),
-  Heading(550, 480, 430),
+private enum class BrandRole(val style: Int, val manrope: Int) {
+  SheetTitle(300, 300),
+  Regular(400, 400),
+  Emphasis(450, 400),
+  Action(500, 450),
+  Heading(550, 480),
 }
 
 @Composable
 internal fun PilotTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
   val assets = LocalContext.current.applicationContext.assets
-  val chinese = Build.VERSION.SDK_INT < 29 && LocalConfiguration.current.locales[0].language == "zh"
-  val (typography, sheetTitle) = remember(assets, chinese) {
+  val (typography, sheetTitle) = remember(assets) {
     val faces = if (Build.VERSION.SDK_INT >= 29) brandFaces(assets) else null
     fun face(role: BrandRole): TextStyle {
       val weight = FontWeight(role.style)
       val family = faces?.getValue(role) ?: FontFamily(Font(
-        if (chinese) MiSans else Manrope, assets, weight,
-        variationSettings = FontVariation.Settings(FontVariation.weight(if (chinese) role.miSans else role.manrope)),
+        Manrope, assets, weight,
+        variationSettings = FontVariation.Settings(FontVariation.weight(role.manrope)),
       ))
       return TextStyle(fontFamily = family, fontWeight = weight)
     }
@@ -254,12 +253,11 @@ private fun brandFaces(assets: AssetManager): Map<BrandRole, FontFamily> {
     }
     return PlatformFontFamily.Builder(font).build()
   }
-  // Every variation shares the asset's original buffer across Activity recreations.
+  // Every variation shares the asset's original buffer across Activity recreations;
+  // Android's system sans-serif fallback handles CJK glyphs without bundling MiSans.
   val latin = PlatformFont.Builder(assets, Manrope).buildFace(BrandRole.Regular, BrandRole.Regular.manrope)
-  val han = PlatformFont.Builder(assets, MiSans).buildFace(BrandRole.Regular, BrandRole.Regular.miSans)
   return BrandRole.entries.associateWith { role ->
     FontFamily(Typeface.CustomFallbackBuilder(latin.family(role, role.manrope))
-      .addCustomFallback(han.family(role, role.miSans))
       .setStyle(FontStyle(role.style, FontStyle.FONT_SLANT_UPRIGHT))
       .setSystemFallback("sans-serif").build())
   }.also { cachedBrandFaces = it }

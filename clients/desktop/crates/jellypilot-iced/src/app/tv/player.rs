@@ -829,13 +829,37 @@ pub fn view(state: &State) -> Element<'_, AppMessage> {
 }
 
 fn full_chrome(state: &State, scale: f32) -> Element<'_, AppMessage> {
-  let title = state
-    .playback
-    .view
-    .now_playing
-    .as_ref()
-    .map(|playing| playing.item.title.clone())
-    .unwrap_or_else(|| state.t("player-waiting"));
+  let (title, subtitle) = crate::app::view::player::starting_title(state);
+  let brand: Element<'_, AppMessage> =
+    if let Some((logo, (w, h))) = crate::app::view::player::starting_logo(state) {
+      let max_w = 300.0 * scale;
+      let max_h = 88.0 * scale;
+      let logo_scale = (max_w / w).min(max_h / h).min(1.0);
+      iced::widget::Image::new(logo)
+        .content_fit(iced::ContentFit::Contain)
+        .width((w * logo_scale).max(72.0 * scale))
+        .height((h * logo_scale).max(32.0 * scale))
+        .boxed()
+    } else {
+      ellipsis_text(title)
+        .font(HEADING_FONT)
+        .size(style::SECTION * scale)
+        .color(style::PALETTE.text.heading)
+        .boxed()
+    };
+  let mut identity = Column::<Element<'_, AppMessage>>::new()
+    .spacing(4.0 * scale)
+    .align_x(Alignment::Start)
+    .push(brand);
+  if let Some(sub) = subtitle {
+    identity = identity.push(
+      ellipsis_text(sub)
+        .font(HEADING_FONT)
+        .size(style::META * scale)
+        .color(style::PALETTE.text.secondary)
+        .boxed(),
+    );
+  }
   let top = row![
     action_button(
       state,
@@ -844,10 +868,7 @@ fn full_chrome(state: &State, scale: f32) -> Element<'_, AppMessage> {
       Some(state.t("common-back")),
       scale
     ),
-    ellipsis_text(title)
-      .font(HEADING_FONT)
-      .size(style::SECTION * scale)
-      .color(style::PALETTE.text.heading),
+    identity,
     space().width(Fill),
     action_button(
       state,

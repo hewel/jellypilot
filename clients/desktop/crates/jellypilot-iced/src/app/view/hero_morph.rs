@@ -22,7 +22,7 @@ const MORPH_DURATION: Duration = Duration::from_millis(1050);
 
 /// Renders the fixed full-window backdrop with a GPU liquid fBm melt
 /// transition and optional ambient poster blur.
-pub(super) fn backdrop(
+pub(crate) fn backdrop(
   handle: Option<image::Handle>,
   blur_amount: f32,
   home_mode: bool,
@@ -525,13 +525,26 @@ impl primitive::Primitive for MorphPrimitive {
         pipeline.current_tex = upload_rgba(device, queue, curr_handle);
       }
     }
-    if pipeline.next_tex.as_ref().map(|t| t.id) != Some(next_id) {
+    if curr_id == next_id {
+      // Morph at rest: free the second texture slot instead of uploading a
+      // duplicate full-resolution GPU texture and running a second blur pass.
+      pipeline.next_tex = None;
+    } else if pipeline.next_tex.as_ref().map(|t| t.id) != Some(next_id) {
       pipeline.next_tex = upload_rgba(device, queue, next_handle);
     }
 
-    let (Some(curr), Some(next)) = (&pipeline.current_tex, &pipeline.next_tex) else {
+    let Some(curr) = &pipeline.current_tex else {
       pipeline.bind_group = None;
       return;
+    };
+    let next = if curr_id == next_id {
+      curr
+    } else {
+      let Some(next) = &pipeline.next_tex else {
+        pipeline.bind_group = None;
+        return;
+      };
+      next
     };
 
     if pipeline.bound_ids != Some((curr.id, next.id)) {
