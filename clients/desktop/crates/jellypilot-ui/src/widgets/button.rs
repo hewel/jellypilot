@@ -35,7 +35,9 @@ pub fn style(theme: &Theme, variant: ButtonVariant, status: button::Status) -> b
     let mut border_width = 0.0;
 
     let radius = match variant {
-        ButtonVariant::Pill | ButtonVariant::PillActive => TOKENS.radii.lg,
+        ButtonVariant::Primary | ButtonVariant::Pill | ButtonVariant::PillActive => {
+            TOKENS.radii.full
+        }
         _ => TOKENS.radii.xl,
     };
 
@@ -132,27 +134,37 @@ pub fn style(theme: &Theme, variant: ButtonVariant, status: button::Status) -> b
 pub fn hero_glass(theme: &Theme, variant: ButtonVariant, status: button::Status) -> button::Style {
     let mut style = style(theme, variant, status);
 
+    style.border.radius = TOKENS.radii.full.into();
+    style.border.smoothing = 0.0;
+
     if variant == ButtonVariant::Primary {
         return style;
     }
 
-    style.border.width = 0.0;
-    style.border.color = Color::TRANSPARENT;
-
-    let fill_alpha = match status {
-        button::Status::Active => 0.10,
-        button::Status::Hovered => 0.24,
-        button::Status::Pressed => 0.18,
-        button::Status::Disabled => return style,
-    };
-
     let colors = palette(theme).colors;
-    let ink = if colors.background == LIGHT_PALETTE.colors.background {
+    let is_light = colors.background == LIGHT_PALETTE.colors.background;
+    let ink = if is_light {
         colors.onSurface
     } else {
         Color::WHITE
     };
-    style.background = Some(Background::Color(ink.scale_alpha(fill_alpha)));
+
+    let background = match status {
+        button::Status::Active => {
+            if is_light {
+                ink.scale_alpha(0.10)
+            } else {
+                colors.surfaceContainer.scale_alpha(0.62)
+            }
+        }
+        button::Status::Hovered => ink.scale_alpha(0.22),
+        button::Status::Pressed => ink.scale_alpha(0.16),
+        button::Status::Disabled => return style,
+    };
+
+    style.border.width = 1.0;
+    style.border.color = colors.borderSubtle;
+    style.background = Some(Background::Color(background));
     style.text_color = ink;
     style
 }

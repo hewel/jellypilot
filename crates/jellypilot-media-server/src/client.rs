@@ -179,6 +179,7 @@ struct ClientState {
   tmdb_language_memory: std::collections::HashMap<(TmdbMediaKind, String), Option<String>>,
   tmdb_language_store: tmdb::TmdbLanguageCache,
   device_name: String,
+  playback_capabilities: PlaybackCapabilities,
 }
 
 impl ClientState {
@@ -202,6 +203,76 @@ impl Drop for ClientState {
 struct ValidatedSavedUser {
   id: String,
   name: Option<String>,
+}
+
+/// Build a Jellyfin/Emby `DeviceProfile` that direct-plays all streams within
+/// the device's hardware decoder limits and requests H.264/AAC HLS transcoding
+/// when a video exceeds those resolution or bitrate limits.
+fn build_transcode_device_profile(
+  capabilities: &PlaybackCapabilities,
+  max_bitrate: i64,
+) -> serde_json::Value {
+  let mut conditions = Vec::new();
+  if let Some(max_width) = capabilities.max_video_width {
+    conditions.push(serde_json::json!({
+      "Condition": "LessThanEqual",
+      "Property": "Width",
+      "Value": max_width.to_string(),
+      "IsRequired": false
+    }));
+  }
+  if let Some(max_height) = capabilities.max_video_height {
+    conditions.push(serde_json::json!({
+      "Condition": "LessThanEqual",
+      "Property": "Height",
+      "Value": max_height.to_string(),
+      "IsRequired": false
+    }));
+  }
+  let codec_profiles = if conditions.is_empty() {
+    serde_json::json!([])
+  } else {
+    serde_json::json!([
+      {
+        "Type": "Video",
+        "Conditions": conditions
+      }
+    ])
+  };
+  serde_json::json!({
+    "Name": "JellyPilot",
+    "MaxStreamingBitrate": max_bitrate,
+    "MaxStaticBitrate": max_bitrate,
+    "MusicStreamingTranscodingBitrate": 384_000,
+    "DirectPlayProfiles": [
+      { "Type": "Video" },
+      { "Type": "Audio" }
+    ],
+    "TranscodingProfiles": [
+      {
+        "Type": "Video",
+        "Context": "Streaming",
+        "Protocol": "hls",
+        "Container": "ts",
+        "VideoCodec": "h264",
+        "AudioCodec": "aac,mp3,ac3,eac3",
+        "MaxAudioChannels": "6",
+        "BreakOnNonKeyFrames": true,
+        "CopyTimestamps": true
+      }
+    ],
+    "ContainerProfiles": [],
+    "CodecProfiles": codec_profiles,
+    "SubtitleProfiles": [
+      { "Format": "srt", "Method": "External" },
+      { "Format": "subrip", "Method": "External" },
+      { "Format": "ass", "Method": "External" },
+      { "Format": "ssa", "Method": "External" },
+      { "Format": "vtt", "Method": "External" },
+      { "Format": "pgssub", "Method": "External" },
+      { "Format": "dvdsub", "Method": "External" }
+    ]
+  })
 }
 
 impl JellyfinClient {
@@ -250,8 +321,20 @@ impl JellyfinClient {
         tmdb_base_url: TMDB_API_BASE.to_string(),
         tmdb_language_memory: std::collections::HashMap::new(),
         tmdb_language_store: tmdb::TmdbLanguageCache::in_dir(storage_dir),
+        playback_capabilities: PlaybackCapabilities::default(),
       })),
     }
+  }
+
+  /// Configure hardware decoder / bitrate limits for server transcode negotiation.
+  pub fn set_playback_capabilities(&self, capabilities: PlaybackCapabilities) {
+    self.state.write().playback_capabilities = capabilities;
+  }
+
+  /// Current hardware decoder / bitrate limits used for playback negotiation.
+  #[must_use]
+  pub fn playback_capabilities(&self) -> PlaybackCapabilities {
+    self.state.read().playback_capabilities.clone()
   }
 
   /// Create a client pre-seeded with a saved profile's identity for
@@ -490,14 +573,15 @@ impl JellyfinClient {
       )
     };
 
+    let target_width = if source_max_width == u32::MAX {
+      u32::from(payload.kind.max_width())
+    } else {
+      source_max_width
+    };
     let origin_url = sized_origin_url_for_width(
       &payload.remote_url,
       payload.provider,
-      payload
-        .kind
-        .max_width()
-        .min(source_max_width.try_into().unwrap_or(u16::MAX))
-        .into(),
+      target_width,
       payload.kind.quality().into(),
     )?;
     validate_remote_url_for_server(&server_url, &origin_url)?;
@@ -1863,18 +1947,24 @@ impl JellyfinClient {
   ) -> Result<PlaybackInfoResponse, JellyfinError> {
     let user_id = self.user_id()?;
     let path = format!("/Items/{}/PlaybackInfo", item_id);
+    let capabilities = self.playback_capabilities();
+    let transcode_enabled = capabilities.is_limited();
+    let max_bitrate = capabilities.max_streaming_bitrate.unwrap_or(140_000_000);
+    let device_profile =
+      transcode_enabled.then(|| build_transcode_device_profile(&capabilities, max_bitrate));
 
     let request = PlaybackInfoRequest {
       user_id,
       device_id: self.device_id(),
-      max_streaming_bitrate: Some(140_000_000), // 140 Mbps
+      max_streaming_bitrate: Some(max_bitrate),
       start_time_ticks,
       audio_stream_index,
       subtitle_stream_index,
       enable_direct_play: true,
       enable_direct_stream: true,
-      enable_transcoding: false,
+      enable_transcoding: transcode_enabled,
       auto_open_live_stream: false,
+      device_profile,
     };
 
     self.post(&path, &request).await
@@ -1945,18 +2035,28 @@ impl JellyfinClient {
     Ok(parse_intro_skipper_ranges(response))
   }
 
-  /// Build the direct play URL for a media source.
+  /// Build the stream URL for a media source (DirectPlay, DirectStream, or
+  /// HLS Transcode when device playback limits are configured).
   /// Always uses HTTP streaming URL - even for "File" protocol sources,
   /// since the file path is on the server, not accessible locally.
   fn build_stream_url(&self, item_id: &str, media_source: &MediaSource) -> Option<String> {
-    let (server_url, token, provider) = {
+    let (server_url, token, provider, transcode_allowed) = {
       let state = self.state.read();
       (
         state.server_url.as_ref()?.clone(),
         state.access_token.as_ref()?.clone(),
         state.provider,
+        state.playback_capabilities.is_limited(),
       )
     };
+
+    if transcode_allowed && media_source.supports_transcoding {
+      if let Some(path_or_url) = media_source.transcoding_url.as_deref() {
+        let mut url = session_scoped_url(&server_url, path_or_url)?;
+        append_api_key_if_missing(&mut url, &token, provider);
+        return Some(url.into());
+      }
+    }
 
     if !media_source.supports_direct_play && media_source.supports_direct_stream {
       if let Some(path_or_url) = media_source.direct_stream_url.as_deref() {
@@ -2825,6 +2925,7 @@ impl<'a> JellyfinLibrary<'a> {
         ],
         None,
       ),
+      VideoLibraryKind::BoxSets => (vec![jellyfin_api::models::BaseItemKind::BoxSet], None),
     };
 
     let response = jellyfin_api::apis::library_api::get_items(
@@ -5558,10 +5659,13 @@ fn map_video_item_detail(
   let item_kind = item.r#type?;
   if !matches!(
     item_kind,
-    jellyfin_api::models::BaseItemKind::Movie | jellyfin_api::models::BaseItemKind::Episode
+    jellyfin_api::models::BaseItemKind::Movie
+      | jellyfin_api::models::BaseItemKind::Episode
+      | jellyfin_api::models::BaseItemKind::BoxSet
   ) {
     return None;
   }
+  let is_boxset = matches!(item_kind, jellyfin_api::models::BaseItemKind::BoxSet);
 
   let metadata = jellyfin_detail_metadata(server_url, &item);
   let media_info = map_jellyfin_video_media_info(&item);
@@ -5658,13 +5762,13 @@ fn map_video_item_detail(
       .as_ref()
       .and_then(|data| data.played_percentage.flatten()),
     resume_position_seconds,
-    can_resume: resume_position_seconds.unwrap_or(0.0) > 0.0 && !played,
-    can_play: true,
+    can_resume: !is_boxset && resume_position_seconds.unwrap_or(0.0) > 0.0 && !played,
+    can_play: !is_boxset,
     artwork_image_id,
     backdrop_image_id,
     series_poster_image_id,
     logo_image_id,
-    media_info: Some(media_info),
+    media_info: (!is_boxset).then_some(media_info),
     metadata,
   })
 }
@@ -5728,6 +5832,7 @@ fn map_video_library_shortcut(
   let collection_type = match item.collection_type.flatten() {
     Some(jellyfin_api::models::CollectionType::Movies) => "movies",
     Some(jellyfin_api::models::CollectionType::Tvshows) => "tvshows",
+    Some(jellyfin_api::models::CollectionType::Boxsets) => "boxsets",
     None | Some(jellyfin_api::models::CollectionType::Unknown)
       if matches!(
         item.r#type,
@@ -6155,6 +6260,7 @@ fn emby_browse_items_query(query: EmbyBrowseItemsQuery) -> Vec<(&'static str, St
     VideoLibraryKind::Movies => "Movie",
     VideoLibraryKind::TvShows => "Series",
     VideoLibraryKind::Mixed => "Movie,Series",
+    VideoLibraryKind::BoxSets => "BoxSet",
   };
   let mut params = vec![
     ("StartIndex", query.start_index.to_string()),
@@ -7004,9 +7110,10 @@ fn map_emby_video_item_detail(
   server_url: &str,
   item: emby_api::models::BaseItemDto,
 ) -> Option<VideoItemDetail> {
-  if !matches!(item.r#type.as_deref()?, "Movie" | "Episode") {
+  if !matches!(item.r#type.as_deref()?, "Movie" | "Episode" | "BoxSet") {
     return None;
   }
+  let is_boxset = item.r#type.as_deref() == Some("BoxSet");
 
   let metadata = emby_detail_metadata(server_url, &item);
   let media_info = map_emby_video_media_info(&item);
@@ -7103,13 +7210,13 @@ fn map_emby_video_item_detail(
     favorite: user_data.and_then(|data| data.is_favorite).unwrap_or(false),
     played_percentage: user_data.and_then(|data| data.played_percentage.flatten()),
     resume_position_seconds,
-    can_resume: resume_position_seconds.unwrap_or(0.0) > 0.0 && !played,
-    can_play: true,
+    can_resume: !is_boxset && resume_position_seconds.unwrap_or(0.0) > 0.0 && !played,
+    can_play: !is_boxset,
     artwork_image_id,
     backdrop_image_id,
     logo_image_id,
     series_poster_image_id,
-    media_info: Some(media_info),
+    media_info: (!is_boxset).then_some(media_info),
     metadata,
   })
 }
@@ -7173,6 +7280,7 @@ fn map_emby_video_library_shortcut(
   let collection_type = match item.collection_type.as_deref() {
     Some("movies") => "movies".to_string(),
     Some("tvshows") => "tvshows".to_string(),
+    Some("boxsets") => "boxsets".to_string(),
     None | Some("") | Some("mixed")
       if matches!(
         item.r#type.as_deref(),

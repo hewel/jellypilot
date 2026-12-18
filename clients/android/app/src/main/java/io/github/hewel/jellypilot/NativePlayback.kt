@@ -339,7 +339,7 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
     }
     if (!queued) error("Player is closed")
     return try {
-      val loaded = withTimeout(30_000) { submitted.await() }
+      val loaded = withTimeout(45_000) { submitted.await() }
       check(stillCurrent() && admissionEligible) { "Playback admission changed" }
       loaded
     }

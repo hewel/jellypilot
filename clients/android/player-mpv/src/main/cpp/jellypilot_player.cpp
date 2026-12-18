@@ -45,8 +45,10 @@ extern "C" {
 
 #define LOG_TAG "JellyPilotPlayer"
 #define ALOGV(...) __android_log_print(ANDROID_LOG_VERBOSE, LOG_TAG, __VA_ARGS__)
+#define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define ALOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 #define ALOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define ALOG_MPV(...) __android_log_print(ANDROID_LOG_INFO, "JP_MPV", __VA_ARGS__)
 
 #define JNI_FN(name) \
   Java_io_github_hewel_jellypilot_player_MpvJni_native##name
@@ -133,13 +135,33 @@ constexpr BaselineOption kBaselineOptions[] = {
     // timeline, without mpv expanding M3U/PLS into untracked playlist entries.
     {"demuxer", "lavf"},
     {"vo", "null"},
-    {"gpu-api", "vulkan,opengl"},
-    {"gpu-context", "androidvk,android"},
+    // Prefer OpenGL ES (android) first so zero-copy hwdec=mediacodec
+    // (SurfaceTexture / GL_TEXTURE_EXTERNAL_OES) engages on mobile GPUs
+    // instead of falling back to CPU frame copies under androidvk.
+    {"gpu-api", "opengl,vulkan"},
+    {"gpu-context", "android,androidvk"},
     {"opengl-es", "yes"},
     {"target-colorspace-hint", "yes"},
     {"hwdec", "mediacodec,mediacodec-copy"},
     {"hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1"},
-    {"ao", "audiotrack,aaudio"},
+    // Mobile GPU-friendly gpu-next profile so 1080p & 4K HDR play smoothly
+    // without overloading mid-range Mali/Adreno shaders or ballooning RAM.
+    {"video-sync", "audio"},
+    {"scale", "bilinear"},
+    {"cscale", "bilinear"},
+    {"dscale", "bilinear"},
+    {"correct-downscaling", "no"},
+    {"linear-downscaling", "no"},
+    {"sigmoid-upscaling", "no"},
+    {"hdr-compute-peak", "no"},
+    {"dither", "no"},
+    {"framedrop", "vo"},
+    {"vd-lavc-fast", "yes"},
+    {"cache", "yes"},
+    {"demuxer-max-bytes", "64MiB"},
+    {"demuxer-max-back-bytes", "16MiB"},
+    {"demuxer-readahead-secs", "20"},
+    {"ao", "aaudio,audiotrack"},
     {"audio-set-media-role", "yes"},
     {"tls-verify", "yes"},
     {"keep-open", "yes"},
@@ -293,7 +315,16 @@ void *event_thread_main(void *arg) {
             c = '?';
           }
         }
-        jstring jprefix = env->NewStringUTF(msg->prefix ? msg->prefix : "");
+        const char *prefix = msg->prefix ? msg->prefix : "";
+        if (msg->log_level <= MPV_LOG_LEVEL_WARN ||
+            strcmp(prefix, "vd") == 0 ||
+            strcmp(prefix, "ao") == 0 ||
+            strncmp(prefix, "vo", 2) == 0 ||
+            strncmp(prefix, "ffmpeg", 6) == 0 ||
+            strcmp(prefix, "cplayer") == 0) {
+          ALOG_MPV("[%s] %s", prefix, text.c_str());
+        }
+        jstring jprefix = env->NewStringUTF(prefix);
         jstring jtext = env->NewStringUTF(text.c_str());
         env->CallVoidMethod(instance->listener, PlayerInstance::onLog, jprefix,
                             static_cast<jint>(msg->log_level), jtext);
@@ -533,7 +564,10 @@ JNIEXPORT void JNICALL JNI_FN(AttachSurface)(JNIEnv *env, jclass /*clazz*/,
     return;
   }
   // Queued VO reinit runs on the core thread while the Surface is valid.
-  if (mpv_set_property_string(instance->mpv, "vo", "gpu-next") < 0) {
+  // Use `vo=gpu` (OpenGL ES + android_surface) so zero-copy `hwdec=mediacodec`
+  // works directly in Surface mode on MediaTek/Snapdragon/Exynos hardware
+  // decoders without falling back to ByteBuffer copies or CPU software decode.
+  if (mpv_set_property_string(instance->mpv, "vo", "gpu") < 0) {
     throw_player_exception(env, "mpv rejected video output initialization");
   }
 }

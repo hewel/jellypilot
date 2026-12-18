@@ -378,7 +378,7 @@ impl HomeState {
   }
 
   fn refresh_hero_candidates(&mut self) {
-    self.hero_candidates = home_hero::candidates(
+    self.hero_candidates = home_hero::carousel_candidates(
       &self.rows[HomeSection::ContinueWatching.index()].items,
       &self.rows[HomeSection::NextUp.index()].items,
       self.rows.iter().skip(2).map(|row| &row.items),

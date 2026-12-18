@@ -12,8 +12,8 @@ use iced::widget::image::Image;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::Widget as _;
 use iced::widget::{
-  button, column, container, mouse_area, responsive, row, scrollable, space, stack, text, Column,
-  Row, Stack,
+  button, column, container, hover, mouse_area, responsive, row, scrollable, space, stack, text,
+  Column, Row, Stack,
 };
 use iced::{Alignment, Background, ContentFit, Degrees, Element, Fill, Length};
 use jellypilot_core::cards::{card_title, hero_headline, is_episode_item, logo_display_size};
@@ -27,9 +27,9 @@ use jellypilot_ui::icons::{icon_sized, icon_with_color, Icon, IconControlState, 
 use jellypilot_ui::overlay::{focus_tooltip, TooltipOptions};
 use jellypilot_ui::tokens::{ThemePalette, TOKENS};
 use jellypilot_ui::variants::{ButtonVariant, SurfaceVariant};
-use jellypilot_ui::widgets::artwork_blur;
 use jellypilot_ui::widgets::control_button::{control_button, control_button_content};
 use jellypilot_ui::widgets::ellipsis_text::ellipsis_text;
+use jellypilot_ui::widgets::library;
 use jellypilot_ui::widgets::skeleton::{
   skeleton_block, skeleton_block_with_radius, skeleton_panel,
 };
@@ -38,13 +38,15 @@ const THUMB_FRAME_WIDTH: f32 = 272.0;
 const THUMB_FRAME_HEIGHT: f32 = 153.0;
 const POSTER_FRAME_WIDTH: f32 = 175.0;
 const POSTER_FRAME_HEIGHT: f32 = 262.0;
-const HERO_HEIGHT: f32 = 440.0;
+const HERO_HEIGHT: f32 = 540.0;
 const SECTION_TITLE_SIZE: f32 = 20.0;
 const HERO_LOGO_HEIGHT: f32 = 88.0;
 /// The rail stays smaller than direct-resume cards, including its focus gutter.
 const RAIL_IMAGE_WIDTH: f32 = 96.0;
+#[allow(dead_code)]
 const RAIL_IMAGE_HEIGHT: f32 = 54.0;
 const RAIL_CARD_WIDTH: f32 = RAIL_IMAGE_WIDTH + TOKENS.spacing.s0_5 * 2.0 + 4.0;
+#[allow(dead_code)]
 const RAIL_ROW_HEIGHT: f32 = 76.0;
 
 fn hero_rail_scroll_id() -> iced::widget::Id {
@@ -101,10 +103,14 @@ pub(crate) const fn section_frame_size(section: HomeSection) -> (f32, f32) {
 
 const fn section_scroll_height(section: HomeSection) -> f32 {
   if section.is_action() {
-    THUMB_FRAME_HEIGHT + 58.0
+    THUMB_FRAME_HEIGHT + 108.0
   } else {
-    POSTER_FRAME_HEIGHT + 58.0
+    POSTER_FRAME_HEIGHT + 108.0
   }
+}
+
+fn hero_height(viewport_height: f32) -> f32 {
+  (viewport_height * 0.68).max(560.0)
 }
 
 pub fn view(state: &State) -> Element<'_, Message> {
@@ -136,7 +142,8 @@ fn home_content(state: &State, viewport: iced::Size) -> Element<'_, Message> {
           .featured_section(),
       )
     });
-  let mut scrim_start = HERO_HEIGHT;
+  let hero_height = hero_height(viewport.height);
+  let mut scrim_start = hero_height;
   if featured.is_some() || home_is_loading(state) {
     content = content.push(
       (if let Some((item, section)) = featured {
@@ -145,6 +152,7 @@ fn home_content(state: &State, viewport: iced::Size) -> Element<'_, Message> {
           item,
           section.unwrap_or(HomeSection::ContinueWatching),
           viewport.width,
+          hero_height,
           skeleton_phase,
           reduced_motion,
         );
@@ -153,7 +161,7 @@ fn home_content(state: &State, viewport: iced::Size) -> Element<'_, Message> {
         // and first-content arrival.
         super::motion::transition(hero, super::motion::hero_key(state))
       } else {
-        featured_skeleton(skeleton_phase, reduced_motion)
+        featured_skeleton(hero_height, skeleton_phase, reduced_motion)
       })
       .boxed(),
     );
@@ -241,17 +249,16 @@ fn featured_hero<'a>(
   item: &'a VideoLibraryItem,
   section: HomeSection,
   width: f32,
+  hero_height: f32,
   skeleton_phase: f32,
   reduced_motion: bool,
 ) -> (Element<'a, Message>, f32) {
   let palette = state.palette();
   let home = &state.full.as_ref().expect("FullUi required").home;
   let inner_width = (width - TOKENS.spacing.s9 * 2.0).max(1.0);
-  // Disjoint columns keep localized actions and long titles out of the rail.
-  // Shrink the rail viewport, never the fixed foreground, on narrow windows.
-  let text_zone = (inner_width * 0.46).clamp(340.0, 480.0).min(inner_width);
-  let rail_width = (inner_width - text_zone - TOKENS.spacing.s6).clamp(0.0, 630.0);
-  let metadata_size = 12.0;
+  // Full-bleed hero composition over the ambient backdrop.
+  let text_zone = (inner_width * 0.68).clamp(360.0, 720.0).min(inner_width);
+  let metadata_size = 13.0;
   let secondary = hero_secondary_line(state, section, item);
   let metadata_height = if secondary.is_empty() {
     0.0
@@ -274,7 +281,7 @@ fn featured_hero<'a>(
     ImageAxis::Vertical,
   );
   let mut info = Column::<Element<'_, Message>>::new()
-    .spacing(TOKENS.spacing.s2_5)
+    .spacing(TOKENS.spacing.s3)
     .align_x(Alignment::Start)
     .push((headline).boxed());
   if !secondary.is_empty() {
@@ -292,7 +299,7 @@ fn featured_hero<'a>(
     state.t("home-play")
   };
   let play_enabled = state.playback.view.engine_available;
-  let scrim_start = HERO_HEIGHT - TOKENS.spacing.s9 - 40.0 - TOKENS.spacing.s2_5 - metadata_height;
+  let scrim_start = hero_height - TOKENS.spacing.s9 - 40.0 - TOKENS.spacing.s2_5 - metadata_height;
   let backdrop = hero_backdrop(
     state,
     home
@@ -415,105 +422,127 @@ fn featured_hero<'a>(
     .boxed(),
   );
 
+  const HERO_BATCH_SIZE: usize = 10;
   let candidates: Vec<(HomeSection, &VideoLibraryItem)> = home.data.hero_candidates().collect();
+  let total = candidates.len();
   let selected_index = candidates
     .iter()
     .position(|(_, candidate)| candidate.id == item.id)
     .unwrap_or(0);
-  let mut selection = Row::<Element<'_, Message>>::new()
-    .spacing(TOKENS.spacing.s2_5)
-    .align_y(Alignment::Center)
-    .width(Fill);
-  // One candidate is a static hero: no rail, no navigation controls.
-  if candidates.len() > 1 {
-    let mut cards = Row::<Element<'_, Message>>::new()
-      .spacing(TOKENS.spacing.s2_5)
-      .align_y(Alignment::Start);
-    for (index, (candidate_section, candidate)) in candidates.iter().enumerate() {
-      cards = cards.push(
-        (hero_rail_card(
-          state,
-          *candidate_section,
-          candidate,
-          index == selected_index,
-          skeleton_phase,
-          reduced_motion,
-        ))
-        .boxed(),
-      );
-    }
-    let rail = scrollable(cards)
-      .smooth_scroll(false)
-      .id(hero_rail_scroll_id())
-      .direction(Direction::Horizontal(Scrollbar::new()))
-      .width(Fill)
-      .height(RAIL_ROW_HEIGHT)
-      .style(jellypilot_ui::theme::scrollable);
-    let previous_id = selected_index
-      .checked_sub(1)
-      .and_then(|index| candidates.get(index))
+  // Carousel dot navigation in batches of 10 across all libraries;
+  // advancing past the 10th item automatically loads the next batch of 10.
+  if total > 1 {
+    let batch_index = selected_index / HERO_BATCH_SIZE;
+    let batch_count = total.div_ceil(HERO_BATCH_SIZE);
+    let batch_start = batch_index * HERO_BATCH_SIZE;
+    let batch_end = (batch_start + HERO_BATCH_SIZE).min(total);
+    let previous_id = candidates
+      .get((selected_index + total - 1) % total)
       .map(|(_, candidate)| candidate.id.clone());
     let next_id = candidates
-      .get(selected_index + 1)
+      .get((selected_index + 1) % total)
       .map(|(_, candidate)| candidate.id.clone());
     let previous = control_button(Some(Icon::ChevronLeft), None, ButtonVariant::Text)
-      .icon_size(IconSize::Sm)
+      .icon_size(IconSize::Xs)
       .content_centered(true)
       .spacing(0.0)
-      .padding(6)
-      .width(Length::Fixed(40.0))
-      .min_height(40.0)
+      .padding(4)
+      .width(Length::Fixed(32.0))
+      .min_height(32.0)
       .style(hero_style(ButtonVariant::Text))
       .id(iced::widget::Id::new("home-hero-rail-prev"))
       .on_press_maybe(previous_id.map(|id| Message::Home(HomeMessage::HeroSelected(id))));
     let next = control_button(Some(Icon::ChevronRight), None, ButtonVariant::Text)
-      .icon_size(IconSize::Sm)
+      .icon_size(IconSize::Xs)
       .content_centered(true)
       .spacing(0.0)
-      .padding(6)
-      .width(Length::Fixed(40.0))
-      .min_height(40.0)
+      .padding(4)
+      .width(Length::Fixed(32.0))
+      .min_height(32.0)
       .style(hero_style(ButtonVariant::Text))
       .id(iced::widget::Id::new("home-hero-rail-next"))
       .on_press_maybe(next_id.map(|id| Message::Home(HomeMessage::HeroSelected(id))));
-    selection = selection.push((rail).boxed()).push(
-      row![
-        focus_tooltip(
-          previous,
-          state.t("common-previous"),
-          TooltipOptions::default()
-        ),
-        focus_tooltip(next, state.t("common-next"), TooltipOptions::default()),
-      ]
-      .spacing(TOKENS.spacing.s1)
+    let mut dots = Row::<Element<'_, Message>>::new()
+      .spacing(TOKENS.spacing.s1_5)
+      .align_y(Alignment::Center);
+    for (offset, (_, candidate)) in candidates[batch_start..batch_end].iter().enumerate() {
+      let active = batch_start + offset == selected_index;
+      let dot_width = if active { 24.0 } else { 8.0 };
+      let dot = button(space::horizontal())
+        .width(Length::Fixed(dot_width))
+        .height(Length::Fixed(6.0))
+        .padding(0)
+        .on_press(Message::Home(HomeMessage::HeroSelected(
+          candidate.id.clone(),
+        )))
+        .style(move |_theme, status| {
+          let alpha = if active {
+            0.9
+          } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+            0.65
+          } else {
+            0.35
+          };
+          button::Style {
+            background: Some(Background::Color(
+              palette.colors.onSurface.scale_alpha(alpha),
+            )),
+            border: iced::Border {
+              radius: TOKENS.radii.full.into(),
+              ..iced::Border::default()
+            },
+            ..button::Style::default()
+          }
+        });
+      dots = dots.push(dot.boxed());
+    }
+    let mut carousel_nav = Row::<Element<'_, Message>>::new()
+      .spacing(TOKENS.spacing.s3)
       .align_y(Alignment::Center)
+      .push(focus_tooltip(
+        previous,
+        state.t("common-previous"),
+        TooltipOptions::default(),
+      ))
+      .push(dots.boxed())
+      .push(focus_tooltip(
+        next,
+        state.t("common-next"),
+        TooltipOptions::default(),
+      ));
+    if batch_count > 1 {
+      carousel_nav = carousel_nav.push(
+        text(format!("{}/{}", batch_index + 1, batch_count))
+          .size(11)
+          .color(palette.colors.onSurface.scale_alpha(0.55))
+          .boxed(),
+      );
+    }
+    info = info.push(
+      (container(carousel_nav).padding(iced::Padding {
+        top: TOKENS.spacing.s2,
+        ..iced::Padding::ZERO
+      }))
       .boxed(),
     );
   }
 
+  let _ = (skeleton_phase, reduced_motion);
   let foreground = container(container(info).width(text_zone))
     .padding(iced::Padding {
-      left: TOKENS.spacing.s9,
-      bottom: TOKENS.spacing.s9,
-      ..iced::Padding::ZERO
-    })
-    .width(Fill)
-    .height(Fill)
-    .align_y(Alignment::End);
-  let selection = container(container(selection).width(rail_width))
-    .padding(iced::Padding {
+      top: 76.0,
       right: TOKENS.spacing.s9,
-      bottom: TOKENS.spacing.s9,
-      ..iced::Padding::ZERO
+      bottom: TOKENS.spacing.s7,
+      left: TOKENS.spacing.s9,
     })
     .width(Fill)
     .height(Fill)
-    .align_x(Alignment::End)
+    .align_x(Alignment::Start)
     .align_y(Alignment::End);
 
-  let hero = container(stack![foreground, selection])
+  let hero = container(foreground)
     .width(Fill)
-    .height(HERO_HEIGHT)
+    .height(hero_height)
     .clip(true);
   (
     iced::advanced::Widget::_boxed(HeroGlass {
@@ -525,8 +554,12 @@ fn featured_hero<'a>(
   )
 }
 
-fn featured_skeleton<'a>(phase: f32, reduced_motion: bool) -> Element<'a, Message> {
-  let backdrop = skeleton_block(Fill, HERO_HEIGHT, phase, reduced_motion);
+fn featured_skeleton<'a>(
+  hero_height: f32,
+  phase: f32,
+  reduced_motion: bool,
+) -> Element<'a, Message> {
+  let backdrop = skeleton_block(Fill, hero_height, phase, reduced_motion);
   let copy = column![
     skeleton_block(340.0, HERO_LOGO_HEIGHT, phase, reduced_motion),
     skeleton_block(280.0, 18.0, phase, reduced_motion),
@@ -611,15 +644,22 @@ fn section_row<'a>(
       .boxed(),
     );
   }
-  let cards = scrollable(cards)
-    .smooth_scroll(false)
-    .id(widget::Id::from(format!(
-      "home-row-{}",
-      home_row.section.index()
-    )))
-    .direction(Direction::Horizontal(Scrollbar::new()))
-    .height(section_scroll_height(home_row.section))
-    .style(jellypilot_ui::theme::scrollable);
+  let cards = scrollable(container(cards).padding(iced::Padding {
+    top: 8.0,
+    right: 4.0,
+    bottom: 28.0,
+    left: 4.0,
+  }))
+  .smooth_scroll(false)
+  .id(widget::Id::from(format!(
+    "home-row-{}",
+    home_row.section.index()
+  )))
+  .direction(Direction::Horizontal(
+    Scrollbar::new().width(6).scroller_width(6).margin(2),
+  ))
+  .height(section_scroll_height(home_row.section))
+  .style(jellypilot_ui::theme::scrollable);
 
   column![
     text(state.kernel.locale.message(&home_row.title))
@@ -668,6 +708,15 @@ fn video_card<'a>(
 
   if is_action_card {
     let play_enabled = state.playback.view.engine_available;
+    let hovered = state
+      .full
+      .as_ref()
+      .expect("FullUi required")
+      .home
+      .data
+      .hovered_card
+      .as_deref()
+      == Some(item.id.as_str());
     // A ControlButton (not the plain iced button) gives the direct-resume
     // surface a stable widget id and keyboard activation; the custom style
     // keeps the artwork chrome-free so only the keyboard focus ring draws.
@@ -701,6 +750,26 @@ fn video_card<'a>(
             .boxed(),
           );
         }
+        if hovered && play_enabled {
+          let play_badge = container(icon_with_color(
+            Icon::Play,
+            IconSize::Custom(18.0),
+            palette.colors.onAction,
+          ))
+          .width(Length::Fixed(48.0))
+          .height(Length::Fixed(48.0))
+          .align_x(Alignment::Center)
+          .align_y(Alignment::Center)
+          .style(move |_| container::Style {
+            background: Some(Background::Color(palette.colors.primary)),
+            border: iced::Border {
+              radius: TOKENS.radii.full.into(),
+              ..iced::Border::default()
+            },
+            ..container::Style::default()
+          });
+          artwork = artwork.push((container(play_badge).center_x(Fill).center_y(Fill)).boxed());
+        }
         artwork.boxed()
       },
       ButtonVariant::Text,
@@ -720,16 +789,7 @@ fn video_card<'a>(
       .width(frame_width)
       .height(frame_height)
       .push((playable_artwork).boxed());
-    if state
-      .full
-      .as_ref()
-      .expect("FullUi required")
-      .home
-      .data
-      .hovered_card
-      .as_deref()
-      == Some(item.id.as_str())
-    {
+    if hovered {
       let details = control_button(Some(Icon::Info), None, ButtonVariant::Tonal)
         .icon_size(IconSize::Xs)
         .padding(TOKENS.spacing.s2)
@@ -771,7 +831,6 @@ fn video_card<'a>(
     return container(column![artwork, copy].width(Fill))
       .width(frame_width)
       .clip(true)
-      .style(|theme| jellypilot_ui::theme::surface_variant(theme, SurfaceVariant::Canvas))
       .boxed();
   }
 
@@ -818,10 +877,52 @@ fn video_card<'a>(
     );
   }
 
-  poster_card(artwork_layers, copy)
+  let card = poster_card(artwork_layers, copy)
     .width(frame_width)
-    .on_press(Message::OpenDetail(Box::new(item.clone())))
-    .boxed()
+    .on_press(Message::OpenDetail(Box::new(item.clone())));
+  let is_series = item.item_type.eq_ignore_ascii_case("Series");
+  let play_action = if is_series {
+    Some(Message::OpenDetail(Box::new(item.clone())))
+  } else {
+    state
+      .playback
+      .view
+      .engine_available
+      .then(|| play_message(state, item))
+  };
+  if let Some(action) = play_action {
+    let play_label = if is_series {
+      state.t("common-play")
+    } else if has_resume_position(item) {
+      state.t("common-resume")
+    } else {
+      state.t("common-play")
+    };
+    let play_control = control_button(Some(Icon::Play), None, ButtonVariant::Primary)
+      .padding(12)
+      .width(Length::Fixed(48.0))
+      .min_height(48.0)
+      .icon_size(IconSize::Custom(18.0))
+      .content_centered(true)
+      .id(iced::widget::Id::from(format!(
+        "home-poster-play-{}-{}",
+        section.index(),
+        item.id
+      )))
+      .on_press(action)
+      .style(library::card_play);
+    let overlay = container(focus_tooltip(
+      play_control,
+      play_label,
+      TooltipOptions::default(),
+    ))
+    .width(Length::Fixed(frame_width))
+    .height(Length::Fixed(frame_height))
+    .center_x(Fill)
+    .center_y(Fill);
+    return hover(card, overlay).boxed();
+  }
+  card.boxed()
 }
 
 fn unplayed_badge_text(section: HomeSection, item: &VideoLibraryItem) -> Option<String> {
@@ -870,69 +971,63 @@ fn play_message(state: &State, item: &VideoLibraryItem) -> Message {
     selection: Box::default(),
   })))
 }
-/// A full-width, aspect-preserving page underlay. The transparent-to-solid
-/// vertical fade follows the detail Hero's readable-copy/solid-tail pattern.
+/// Observes the featured Hero backdrop so `image_observer` loads it into
+/// `home.artwork`, while the fixed full-window `hero_morph::backdrop` in
+/// `shell.rs` renders the seamless GPU morph, blur, and readability veil
+/// with zero hard edges.
 fn hero_imagery<'a>(
   state: &'a State,
   item: Option<&VideoLibraryItem>,
   width: f32,
-  scrim_start: f32,
+  _scrim_start: f32,
 ) -> (Element<'a, Message>, f32) {
   let spec = item.and_then(|item| ArtworkPlacement::HeroBackdrop.spec(item));
-  let cell = spec.as_ref().and_then(|spec| {
-    state
-      .full
-      .as_ref()
-      .expect("FullUi required")
-      .home
-      .artwork
-      .get(&spec.key)
-  });
-  let Some(backdrop) = hero_backdrop(state, cell, width, scrim_start) else {
-    // The under-layer does not affect layout; keep a measurable image area
-    // while the foreground still determines the page's height.
-    let placeholder = space::horizontal()
-      .width(width)
-      .height(width * 9.0 / 16.0)
-      .boxed();
-    return (
-      observe_home(placeholder, state, spec, ImageAxis::Vertical),
-      0.0,
-    );
-  };
-  let height = backdrop.size.height;
-  let image = container(super::image_transition::fade(
-    Image::new(backdrop.handle)
-      .content_fit(ContentFit::Contain)
-      .width(Fill)
-      .height(height),
-    super::motion::hero_key(state),
-  ))
-  .id(widget::Id::new("home-backdrop"))
-  .width(Fill)
-  .height(height);
-  let fade = backdrop.fade;
+  let layer = container(space::horizontal())
+    .id(widget::Id::new("home-backdrop"))
+    .width(width)
+    .height(1.0)
+    .boxed();
+  let active = observe_home(layer, state, spec, ImageAxis::Vertical);
+
+  // Prefetch only the adjacent prev & next slides' backdrops and logos so
+  // auto-advance and arrow clicks morph instantly without holding 10 full-HD
+  // RGBA textures in RAM at once.
+  let home = &state.full.as_ref().expect("FullUi required").home;
+  let candidates: Vec<(HomeSection, &VideoLibraryItem)> = home.data.hero_candidates().collect();
+  let total = candidates.len();
+  if total <= 1 {
+    return (active, 0.0);
+  }
+  let selected_idx = item
+    .and_then(|featured| candidates.iter().position(|(_, c)| c.id == featured.id))
+    .unwrap_or(0);
+  let prev_idx = (selected_idx + total - 1) % total;
+  let next_idx = (selected_idx + 1) % total;
+
+  let mut prefetch = Row::<Element<'_, Message>>::new().height(1.0);
+  for idx in [next_idx, prev_idx] {
+    if idx == selected_idx {
+      continue;
+    }
+    let (_, candidate) = candidates[idx];
+    prefetch = prefetch
+      .push(observe_home(
+        space().width(1.0).height(1.0).boxed(),
+        state,
+        ArtworkPlacement::HeroBackdrop.spec(candidate),
+        ImageAxis::Vertical,
+      ))
+      .push(observe_home(
+        space().width(1.0).height(1.0).boxed(),
+        state,
+        ArtworkPlacement::Hero.spec(candidate),
+        ImageAxis::Vertical,
+      ));
+  }
+
   (
-    observe_home(
-      stack![
-        image,
-        // The image may extend far below the Hero; end at the actual copy
-        // fade, not at the image's already-opaque tail.
-        artwork_blur::bottom(
-          scrim_start.clamp(0.0, height),
-          TOKENS.artwork_blur.hero,
-          TOKENS.radii.none.into(),
-        ),
-        hero_fade(fade),
-      ]
-      .width(Fill)
-      .height(height)
-      .boxed(),
-      state,
-      spec,
-      ImageAxis::Vertical,
-    ),
-    height,
+    stack![active, prefetch].width(width).height(1.0).boxed(),
+    0.0,
   )
 }
 
@@ -1274,6 +1369,7 @@ fn hero_secondary_line(state: &State, section: HomeSection, item: &VideoLibraryI
 }
 
 /// Concrete episode identity and honest action/source role for the rail tooltip.
+#[allow(dead_code)]
 fn rail_label(locale: Localizer, section: HomeSection, item: &VideoLibraryItem) -> String {
   let role = if has_resume_position(item) {
     locale.text("home-resume")
@@ -1294,6 +1390,7 @@ fn rail_label(locale: Localizer, section: HomeSection, item: &VideoLibraryItem) 
 
 /// Image-only selection surface; hover/focus reveals identity without
 /// selecting it. Selection and keyboard focus keep distinct rings.
+#[allow(dead_code)]
 fn hero_rail_card<'a>(
   state: &'a State,
   section: HomeSection,
@@ -1363,6 +1460,7 @@ fn hero_rail_card<'a>(
 }
 
 /// Unframed transition from the scrolling image into the page surface.
+#[allow(dead_code)]
 fn hero_fade(gradient: gradient::Linear) -> Element<'static, Message> {
   container(space::vertical())
     .width(Fill)
@@ -1416,6 +1514,7 @@ fn card_artwork<'a>(
       .artwork
       .get(&spec.key)
   });
+  let loaded_key = u64::from(cell.is_some_and(|cell| cell.state == ImageStatus::Ready));
   let content = if spec.is_some() && cell.is_none() {
     skeleton_panel(
       size.0,
@@ -1429,6 +1528,7 @@ fn card_artwork<'a>(
   } else {
     render_card_artwork(state, cell, name, size, radius, phase, reduced_motion)
   };
+  let content = super::motion::transition(content, loaded_key);
   observe_home(content, state, spec, ImageAxis::Horizontal)
 }
 

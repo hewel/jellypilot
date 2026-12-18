@@ -3,6 +3,7 @@ package io.github.hewel.jellypilot
 import io.github.hewel.jellypilot.ffi.*
 import io.github.hewel.jellypilot.player.ExternalSubtitle as NativeSubtitle
 import io.github.hewel.jellypilot.player.*
+import io.github.hewel.jellypilot.ui.ArtworkUi
 import io.github.hewel.jellypilot.ui.PlaybackUi
 import io.github.hewel.jellypilot.ui.SkippedSegmentUi
 import java.util.concurrent.atomic.AtomicBoolean
@@ -47,6 +48,13 @@ internal class PlaybackTransitions(
   }
 }
 
+/** Immediate title/logo metadata known before `preparePlayback` or `itemDetail` completes. */
+internal data class PlaybackPreview(
+  val title: String? = null,
+  val episodeLabel: String? = null,
+  val logo: ArtworkUi? = null,
+)
+
 /** One app-owned bridge between SDK business sessions and physically acknowledged native operations. */
 internal class MediaPlaybackCoordinator(
   private val sdk: JellypilotSdk,
@@ -57,7 +65,13 @@ internal class MediaPlaybackCoordinator(
   onOpenPlayer: () -> Unit,
   private val onRecoveryChanged: () -> Unit = {},
 ) : AutoCloseable {
-  private class Playing(val session: PlaybackSession, val plan: PlaybackPlan, val profile: ProfileScopeRef, val restoring: Boolean) {
+  private class Playing(
+    val session: PlaybackSession,
+    val plan: PlaybackPlan,
+    val profile: ProfileScopeRef,
+    val restoring: Boolean,
+    preview: PlaybackPreview? = null,
+  ) {
     val generation = AtomicLong(-1)
     val reports = Mutex()
     var sequence = 0uL
@@ -67,7 +81,12 @@ internal class MediaPlaybackCoordinator(
     var previousId: String? = null
     var nextId: String? = null
     var queueOffset = 0
-    var ui = PlaybackUi(title = plan.title, currentItemId = plan.itemId)
+    var ui = PlaybackUi(
+      title = preview?.title?.takeIf { it.isNotBlank() } ?: plan.title,
+      episodeLabel = preview?.episodeLabel?.takeIf { it.isNotBlank() },
+      logo = preview?.logo,
+      currentItemId = plan.itemId,
+    )
     val pendingTracks = mutableMapOf<TrackKind, Int>()
   }
 
@@ -143,18 +162,31 @@ internal class MediaPlaybackCoordinator(
     }
   }
 
-  fun play(itemId: String, fromBeginning: Boolean = false, selection: PlaybackSelection? = null) {
-    requestStart(itemId, if (fromBeginning) PlaybackStartPosition.Beginning else PlaybackStartPosition.Resume, selection) { true }
+  fun play(
+    itemId: String,
+    fromBeginning: Boolean = false,
+    selection: PlaybackSelection? = null,
+    preview: PlaybackPreview? = null,
+    transcode: Boolean = false,
+  ) {
+    requestStart(itemId, if (fromBeginning) PlaybackStartPosition.Beginning else PlaybackStartPosition.Resume, selection, preview, transcode) { true }
   }
 
-  private fun requestStart(itemId: String, position: PlaybackStartPosition, selection: PlaybackSelection?, originCurrent: () -> Boolean) {
+  private fun requestStart(
+    itemId: String,
+    position: PlaybackStartPosition,
+    selection: PlaybackSelection?,
+    preview: PlaybackPreview? = null,
+    transcode: Boolean = false,
+    originCurrent: () -> Boolean,
+  ) {
     cancelPlaybackGestures()
     val command = intent.incrementAndGet()
     preparing?.cancel()
     scope.launch {
       transitions.withLock {
         if (!canStart(command) || !originCurrent()) return@withLock
-        start(itemId, position, selection, command, originCurrent = originCurrent)
+        start(itemId, position, selection, command, preview = preview, transcode = transcode, originCurrent = originCurrent)
       }
     }
   }
@@ -162,7 +194,7 @@ internal class MediaPlaybackCoordinator(
   private fun canStart(command: Long): Boolean = !closed && eligible.get() && intent.get() == command && !sdk.contentMutationsBlocked()
 
   private suspend fun start(itemId: String, position: PlaybackStartPosition, selection: PlaybackSelection?, command: Long,
-    restoring: Boolean = false, continueSession: Boolean = false, originCurrent: () -> Boolean) {
+    restoring: Boolean = false, continueSession: Boolean = false, preview: PlaybackPreview? = null, transcode: Boolean = false, originCurrent: () -> Boolean) {
     var token: OperationToken? = null
     var created: Playing? = null
     try {
@@ -177,11 +209,16 @@ internal class MediaPlaybackCoordinator(
         fail(); return
       }
       if (!canStart(command) || !originCurrent()) { player.stopAndWait(); return }
+      if (transcode) {
+        sdk.setPlaybackLimits(1920u, 1080u, 12_000_000L)
+      } else {
+        sdk.setPlaybackLimits(null, null, null)
+      }
       token = sdk.newOperationToken()
       preparing = token
       val session = sdk.preparePlayback(token, itemId, position, selection ?: PlaybackSelection(null, null, null))
       val plan = session.plan()
-      val entry = Playing(session, plan, token.scopeRef(), restoring)
+      val entry = Playing(session, plan, token.scopeRef(), restoring, preview)
       created = entry
       current = entry
       // A Back or admission loss during preparation must not reopen the player.
@@ -192,15 +229,20 @@ internal class MediaPlaybackCoordinator(
       val autoSkip = sdk.businessPreferences().introMode == IntroSkipMode.AUTOMATIC
       entry.ui = entry.ui.copy(autoSkipAvailable = sdk.activeProfile()?.capabilities?.introSkipper == true && plan.itemType == "Episode", autoSkipEnabled = autoSkip)
       transitions.present(entry.ui)
+      // Fetch logo, clean series/episode title, and queue in parallel with stream
+      // startup so the loading sweep displays the real logo instead of raw text.
+      scope.launch { loadEpisodeContext(entry) }
       val accepted = withContext(NonCancellable) { session.runAdmitted(object : PlaybackHostOperation {
         override suspend fun execute(): Boolean {
           if (!canStart(command) || !originCurrent() || current !== entry) return false
           // The SDK resolves embedded/Off IDs; external IDs only exist after native loading.
+          // When server HLS transcoding strips embedded subtitles, `mpvSubtitleIndex` is null
+          // and `subtitleStreamIndex` may refer to an embedded track not in `externalSubtitles`;
+          // fall back to no startup subtitle rather than aborting playback.
           val subtitle = plan.mpvSubtitleIndex?.let { StartupSubtitle.Track(it.toInt()) }
             ?: plan.subtitleStreamIndex?.let { index ->
               val source = plan.externalSubtitles.indexOfFirst { it.providerIndex == index }
-              if (source < 0) return false
-              StartupSubtitle.External(source)
+              if (source >= 0) StartupSubtitle.External(source) else null
             }
           return player.startMedia(
             MediaLoad(
@@ -231,7 +273,6 @@ internal class MediaPlaybackCoordinator(
       entry.loaded = true
       entry.latest = player.snapshot.value
       scope.launch { observe(entry, true) }
-      scope.launch { loadEpisodeContext(entry) }
       onRecoveryChanged()
     } catch (cancelled: CancellationException) {
       withContext(NonCancellable) {
@@ -524,20 +565,34 @@ internal class MediaPlaybackCoordinator(
   }
 
   private suspend fun loadEpisodeContext(entry: Playing) {
-    if (entry.plan.itemType != "Episode") return
     val token = try { sdk.newOperationToken() } catch (_: Exception) { return }
     try {
       val detail = sdk.itemDetail(token, entry.plan.itemId)
       if (current !== entry || entry.finishing) return
+      val presentation = CatalogPresentation(entry.profile, emptySet())
+      val presented = presentation.item(detail)
+      var resolvedLogo = presented.logo ?: entry.ui.logo
+      if (entry.plan.itemType != "Episode") {
+        publish(entry) { copy(title = detail.name.ifBlank { entry.plan.title }, logo = resolvedLogo) }
+        return
+      }
+      if (resolvedLogo == null) {
+        val seriesId = entry.plan.seriesId?.takeIf { it.isNotBlank() }
+        if (seriesId != null) {
+          val seriesDetail = runCatching { sdk.itemDetail(token, seriesId) }.getOrNull()
+          if (current !== entry || entry.finishing) return
+          resolvedLogo = seriesDetail?.let { presentation.item(it).logo }
+        }
+      }
       entry.previousId = entry.session.adjacent(false)
       entry.nextId = entry.session.adjacent(true)
-      val episode = CatalogPresentation(entry.profile, emptySet()).item(detail)
       publish(entry) { copy(title = detail.seriesName?.takeIf { it.isNotBlank() } ?: entry.plan.title,
-        episodeLabel = listOfNotNull(episode.episodeCode, detail.name).joinToString(" · "),
+        episodeLabel = listOfNotNull(presented.episodeCode, detail.name).joinToString(" · "),
+        logo = resolvedLogo,
         seasonNumber = detail.seasonNumber,
         canPrevious = entry.previousId != null, canNext = entry.nextId != null, queueHasMore = true) }
       loadQueue(entry)
-    } catch (_: Exception) { if (current === entry) fail() }
+    } catch (_: Exception) { if (current === entry && entry.plan.itemType == "Episode") fail() }
     finally { token.cancel(); token.destroy() }
   }
 
@@ -642,7 +697,7 @@ internal class MediaPlaybackCoordinator(
     if (!stillCurrent()) return
     when (command) {
       is RemoteCommand.Start -> requestStart(command.itemId, command.startPositionSeconds?.let { PlaybackStartPosition.At(it) } ?: PlaybackStartPosition.Resume,
-        PlaybackSelection(command.mediaSourceId, command.audioStreamIndex, command.subtitleStreamIndex), stillCurrent)
+        PlaybackSelection(command.mediaSourceId, command.audioStreamIndex, command.subtitleStreamIndex), originCurrent = stillCurrent)
       RemoteCommand.Resume -> resume(stillCurrent)
       RemoteCommand.Pause -> pausePlayback()
       RemoteCommand.TogglePause -> if (player.snapshot.value.paused) resume(stillCurrent) else pausePlayback()

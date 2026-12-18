@@ -13,6 +13,37 @@ pub const COMPILE_SDK: u32 = 37;
 pub const RUST_TARGET: &str = "aarch64-linux-android";
 pub const ABI: &str = "arm64-v8a";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AndroidAbiSpec {
+  pub abi: &'static str,
+  pub rust_target: &'static str,
+  pub clang_prefix: &'static str,
+  pub sysroot_triple: &'static str,
+  pub cpu_family: &'static str,
+  pub cpu: &'static str,
+}
+
+pub fn active_abi() -> AndroidAbiSpec {
+  match env::var("JELLYPILOT_ANDROID_ABI").ok().as_deref() {
+    Some("armeabi-v7a") => AndroidAbiSpec {
+      abi: "armeabi-v7a",
+      rust_target: "armv7-linux-androideabi",
+      clang_prefix: "armv7a-linux-androideabi",
+      sysroot_triple: "arm-linux-androideabi",
+      cpu_family: "arm",
+      cpu: "armv7-a",
+    },
+    _ => AndroidAbiSpec {
+      abi: ABI,
+      rust_target: RUST_TARGET,
+      clang_prefix: RUST_TARGET,
+      sysroot_triple: RUST_TARGET,
+      cpu_family: "aarch64",
+      cpu: "armv8-a",
+    },
+  }
+}
+
 #[derive(Debug)]
 pub struct Toolchain {
   pub sdk_root: PathBuf,
@@ -29,7 +60,9 @@ pub fn android_root() -> PathBuf {
 }
 
 pub fn artifact_root() -> PathBuf {
-  crate::root().join("target/android/mpv").join(ABI)
+  crate::root()
+    .join("target/android/mpv")
+    .join(active_abi().abi)
 }
 
 pub fn bindings_dir() -> PathBuf {
@@ -37,7 +70,9 @@ pub fn bindings_dir() -> PathBuf {
 }
 
 pub fn jni_libs_dir() -> PathBuf {
-  android_root().join("core-bridge/build/jniLibs").join(ABI)
+  android_root()
+    .join("core-bridge/build/jniLibs")
+    .join(active_abi().abi)
 }
 
 pub fn sdk_root() -> Result<PathBuf> {
@@ -169,13 +204,14 @@ pub fn resolve() -> Result<Toolchain> {
     )?;
   }
   let cmake_bin_dir = resolve_cmake(&sdk_root)?;
+  let spec = active_abi();
   Ok(Toolchain {
     sdk_root,
     ndk_root,
     llvm_bin_dir,
     sysroot,
     host_tag,
-    clang_triple: format!("{RUST_TARGET}{MIN_API}"),
+    clang_triple: format!("{}{MIN_API}", spec.clang_prefix),
     cmake_bin_dir,
   })
 }

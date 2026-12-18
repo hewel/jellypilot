@@ -5,7 +5,14 @@ package io.github.hewel.jellypilot.ui
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
@@ -21,20 +28,32 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -51,6 +70,99 @@ import io.github.hewel.jellypilot.player.TrackKind
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+
+@Composable
+private fun PlaybackTitleSweep(
+  title: String,
+  subtitle: String?,
+  logo: ArtworkUi? = null,
+  modifier: Modifier = Modifier,
+) {
+  val transition = rememberInfiniteTransition(label = "loadingSweep")
+  val rawPhase by transition.animateFloat(
+    initialValue = 0f,
+    targetValue = 1f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 1800, easing = LinearEasing),
+      repeatMode = RepeatMode.Restart,
+    ),
+    label = "sweepPhase",
+  )
+  val fill = if (rawPhase < 0.72f) {
+    val t = rawPhase / 0.72f
+    1f - (1f - t) * (1f - t) * (1f - t)
+  } else {
+    1f
+  }
+  Column(
+    modifier = modifier.padding(horizontal = 32.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Box(contentAlignment = Alignment.Center) {
+      if (logo != null) {
+        MediaLogo(logo, title, Modifier.alpha(0.24f), 260.dp, 96.dp, maxTitleLines = 1, alignment = Alignment.Center)
+        MediaLogo(
+          logo,
+          title,
+          Modifier.drawWithContent {
+            clipRect(right = size.width * fill) { this@drawWithContent.drawContent() }
+          },
+          260.dp,
+          96.dp,
+          maxTitleLines = 1,
+          alignment = Alignment.Center,
+        )
+      } else {
+        val style = MaterialTheme.typography.displaySmall.copy(fontSize = 32.sp, lineHeight = 38.sp)
+        Text(
+          text = title,
+          style = style,
+          color = Color.White.copy(alpha = 0.28f),
+          textAlign = TextAlign.Center,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = title,
+          style = style,
+          color = Color.White,
+          textAlign = TextAlign.Center,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.drawWithContent {
+            clipRect(right = size.width * fill) { this@drawWithContent.drawContent() }
+          },
+        )
+      }
+    }
+    Box(
+      modifier = Modifier
+        .width(200.dp)
+        .height(3.dp)
+        .clip(RoundedCornerShape(99.dp))
+        .background(Color.White.copy(alpha = 0.16f)),
+    ) {
+      Box(
+        modifier = Modifier
+          .fillMaxHeight()
+          .fillMaxWidth(fill.coerceAtLeast(0.02f))
+          .clip(RoundedCornerShape(99.dp))
+          .background(Color.White),
+      )
+    }
+    if (!subtitle.isNullOrBlank()) {
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.titleSmall,
+        color = Color.White.copy(alpha = 0.72f),
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
 
 private val PhoneTopScrim = Brush.verticalGradient(*PilotPlayerTokens.phoneTopScrim)
 private val PhoneBottomScrim = Brush.verticalGradient(*PilotPlayerTokens.phoneBottomScrim)
@@ -178,8 +290,79 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
       val sideShade = minOf(maxWidth, panelWidth + 240.dp)
       val gestureBounds = playerGestureBounds(maxWidth.value, maxHeight.value)
       val feedbackBounds = playerGestureBounds(maxWidth.value, maxHeight.value, minimumEdge = 0f)
-      Box(Modifier.fillMaxSize().observePlayerMultitouch(gestureArbitration)
-        .onFocusChanged { controlsFocused = it.hasFocus }.focusGroup()) {
+      Box(
+        Modifier
+          .fillMaxSize()
+          .observePlayerMultitouch(gestureArbitration)
+          .onFocusChanged { controlsFocused = it.hasFocus }
+          .onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown || panel != null || locked) return@onPreviewKeyEvent false
+            when (event.key) {
+              Key.MediaPlayPause -> {
+                if (snapshot.paused) model.playPlayback() else model.pausePlayback()
+                chrome.reveal()
+                true
+              }
+              Key.MediaPlay -> {
+                model.playPlayback()
+                chrome.interacted()
+                true
+              }
+              Key.MediaPause -> {
+                model.pausePlayback()
+                chrome.reveal()
+                true
+              }
+              Key.MediaRewind -> {
+                model.seekPlayback((snapshot.positionSeconds - 10.0).coerceAtLeast(0.0))
+                chrome.reveal()
+                true
+              }
+              Key.MediaFastForward -> {
+                val maxDur = snapshot.durationSeconds ?: (snapshot.positionSeconds + 10.0)
+                model.seekPlayback((snapshot.positionSeconds + 10.0).coerceAtMost(maxDur))
+                chrome.reveal()
+                true
+              }
+              Key.MediaNext -> {
+                if (playback?.canNext == true) { model.nextEpisode(); true } else false
+              }
+              Key.MediaPrevious -> {
+                if (playback?.canPrevious == true) { model.previousEpisode(); true } else false
+              }
+              Key.DirectionCenter, Key.Enter -> {
+                if (!controls) {
+                  if (snapshot.paused) model.playPlayback() else model.pausePlayback()
+                  chrome.reveal()
+                  true
+                } else false
+              }
+              Key.DirectionLeft -> {
+                if (!controls) {
+                  model.seekPlayback((snapshot.positionSeconds - 10.0).coerceAtLeast(0.0))
+                  chrome.reveal()
+                  true
+                } else false
+              }
+              Key.DirectionRight -> {
+                if (!controls) {
+                  val maxDur = snapshot.durationSeconds ?: (snapshot.positionSeconds + 10.0)
+                  model.seekPlayback((snapshot.positionSeconds + 10.0).coerceAtMost(maxDur))
+                  chrome.reveal()
+                  true
+                } else false
+              }
+              Key.DirectionUp, Key.DirectionDown, Key.Menu -> {
+                if (!controls) {
+                  chrome.reveal()
+                  true
+                } else false
+              }
+              else -> false
+            }
+          }
+          .focusGroup(),
+      ) {
         AndroidView(
           modifier = Modifier.fillMaxSize(),
           factory = { context -> SurfaceView(context).apply {
@@ -252,8 +435,15 @@ internal fun NativePlayerScreen(model: AppViewModel, player: NativePlayback, bac
           if (canLock && !compact) PlayerLockButton(
             Modifier.align(AbsoluteAlignment.CenterLeft).absoluteOffset(x = 24.dp, y = (-8).dp), lock)
         }
-        if (playbackError == null && (snapshot.status == PlayerStatus.LOADING || snapshot.status == PlayerStatus.BUFFERING || !ready)) {
-          CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp))
+        if (playbackError == null && (snapshot.status == PlayerStatus.LOADING || !ready)) {
+          PlaybackTitleSweep(
+            title = cleanMediaName(playback?.title ?: stringResource(R.string.player)),
+            subtitle = playback?.episodeLabel?.let(::cleanMediaName),
+            logo = playback?.logo,
+            modifier = Modifier.align(Alignment.Center),
+          )
+        } else if (playbackError == null && snapshot.status == PlayerStatus.BUFFERING) {
+          CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp), color = Color.White)
         }
         if (playbackError != null) Surface(Modifier.align(Alignment.Center)
           .padding(16.dp).widthIn(max = 500.dp).reservePlayerOverlayTouchArea(),

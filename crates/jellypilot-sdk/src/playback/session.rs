@@ -140,7 +140,11 @@ impl PlaybackSession {
         volume_memory: Option<(SeasonVolumeKey, SeasonVolumeStore)>,
     ) -> Self {
         let source = &prepared.resolution.media_source;
-        let play_method = play_method(source).to_owned();
+        let play_method = super::preparation::play_method_for_stream(
+            source,
+            client.playback_capabilities().is_limited(),
+        )
+        .to_owned();
         let tracks = source
             .media_streams
             .iter()

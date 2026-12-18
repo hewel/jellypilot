@@ -238,9 +238,36 @@ fn prepare_artwork(surface: &mut Surface) -> Task<Message> {
 
 fn artwork_specs(data: &HomeState) -> Vec<ImageSpec> {
   let mut specs = Vec::new();
+  let candidates: Vec<(HomeSection, &VideoLibraryItem)> = data.hero_candidates().collect();
   if let Some(item) = data.featured_item() {
     specs.extend(ArtworkPlacement::Hero.spec(item));
     specs.extend(ArtworkPlacement::HeroBackdrop.spec(item));
+  }
+  if !candidates.is_empty() {
+    let selected_idx = data
+      .featured_item()
+      .and_then(|featured| {
+        candidates
+          .iter()
+          .position(|(_, item)| item.id == featured.id)
+      })
+      .unwrap_or(0);
+    let total = candidates.len();
+    // Retain only prev / current / next hero backdrops & logos to keep RAM lean
+    // while keeping arrow clicks and auto-advance transitions instant.
+    let neighbor_indices = [
+      (selected_idx + total - 1) % total,
+      selected_idx,
+      (selected_idx + 1) % total,
+    ];
+    for idx in neighbor_indices {
+      let (section, candidate) = candidates[idx];
+      specs.extend(ArtworkPlacement::Hero.spec(candidate));
+      specs.extend(ArtworkPlacement::HeroBackdrop.spec(candidate));
+      if total > 1 {
+        specs.extend(ArtworkPlacement::Selection(section).spec(candidate));
+      }
+    }
   }
   for row in data.rows() {
     if let jellypilot_core::LoadState::Ready(items) = &row.items {
@@ -248,15 +275,6 @@ fn artwork_specs(data: &HomeState) -> Vec<ImageSpec> {
         items
           .iter()
           .filter_map(|item| ArtworkPlacement::Card(row.section).spec(item)),
-      );
-    }
-  }
-  let mut candidates = data.hero_candidates().peekable();
-  if let Some((section, item)) = candidates.next() {
-    if candidates.peek().is_some() {
-      specs.extend(ArtworkPlacement::Selection(section).spec(item));
-      specs.extend(
-        candidates.filter_map(|(section, item)| ArtworkPlacement::Selection(section).spec(item)),
       );
     }
   }

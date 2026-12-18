@@ -238,7 +238,7 @@ impl Compositor {
         present_mode: wgpu::PresentMode::AutoVsync,
         alpha_mode: wgpu::CompositeAlphaMode::Opaque,
         view_formats: Vec::new(),
-        desired_maximum_frame_latency: 1,
+        desired_maximum_frame_latency: 2,
       },
     );
     surface.hdr = hdr;

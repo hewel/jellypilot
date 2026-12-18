@@ -208,6 +208,12 @@ pub fn start_load(
   surface.data.clear();
   surface.data.requested_season_number = requested_season_number;
   surface.artwork.clear();
+  let mut initial_specs = Vec::new();
+  initial_specs.extend(preview_hero_image_spec(&item, DETAIL_LOGO_KEY));
+  initial_specs.extend(preview_hero_image_spec(&item, DETAIL_BACKDROP_KEY));
+  if !initial_specs.is_empty() {
+    surface.artwork.retain(&initial_specs);
+  }
   kernel
     .request_gate
     .set_detail_item(Some(item_id.to_owned()));
@@ -356,6 +362,7 @@ fn start_followup(surface: &mut Surface, kernel: &mut Kernel, only_missing: bool
       season_number: Option<i32>,
     },
     Movie(String),
+    BoxSet(String),
     Show {
       item_id: String,
       selected_season_id: Option<String>,
@@ -385,6 +392,11 @@ fn start_followup(surface: &mut Surface, kernel: &mut Kernel, only_missing: bool
       if item.item_type.eq_ignore_ascii_case("movie") =>
     {
       Followup::Movie(item.id.clone())
+    }
+    jellypilot_core::LoadState::Ready(DetailContent::Item(item))
+      if item.item_type.eq_ignore_ascii_case("boxset") =>
+    {
+      Followup::BoxSet(item.id.clone())
     }
     jellypilot_core::LoadState::Ready(DetailContent::Show(show)) => Followup::Show {
       item_id: show.id.clone(),
@@ -454,6 +466,18 @@ fn start_followup(surface: &mut Surface, kernel: &mut Kernel, only_missing: bool
       }
       surface.data.season_neighbors = jellypilot_core::LoadState::Idle;
       start_similar_load(surface, kernel, item_id)
+    }
+    Followup::BoxSet(item_id) => {
+      if only_missing
+        && !matches!(
+          surface.data.similar_items,
+          jellypilot_core::LoadState::Idle | jellypilot_core::LoadState::Loading
+        )
+      {
+        return Task::none();
+      }
+      surface.data.season_neighbors = jellypilot_core::LoadState::Idle;
+      start_collection_items_load(surface, kernel, item_id)
     }
     Followup::Show {
       item_id,
@@ -582,6 +606,45 @@ fn start_similar_load(
     async move {
       load_similar_items(client.as_ref(), item_id)
         .await
+        .map_err(|error| error.to_string())
+    },
+    move |result| Message::Detail(DetailMessage::SimilarLoaded { token, result }),
+  )
+}
+
+fn start_collection_items_load(
+  surface: &mut Surface,
+  kernel: &mut Kernel,
+  boxset_id: String,
+) -> Task<Message> {
+  let Some(token) = kernel
+    .request_gate
+    .begin_detail_aux(DetailAuxKind::SimilarItems)
+  else {
+    return Task::none();
+  };
+  surface.data.similar_items = jellypilot_core::LoadState::Loading;
+  let Some(client) = kernel.client.as_ref().map(Arc::clone) else {
+    surface.data.similar_items = jellypilot_core::LoadState::Failed(UiText::new(SIMILAR_FAILURE));
+    return Task::none();
+  };
+  Task::perform(
+    async move {
+      client
+        .library()
+        .browse_video(jellypilot_media_server::VideoLibraryPageRequest {
+          library_id: boxset_id,
+          collection_type: jellypilot_media_server::VideoLibraryKind::Mixed,
+          start_index: 0,
+          limit: 100,
+          sort: jellypilot_media_server::VideoLibrarySort::ReleaseDate,
+          sort_direction: jellypilot_media_server::VideoLibrarySortDirection::Ascending,
+          played_filter: jellypilot_media_server::VideoLibraryPlayedFilter::All,
+          favorites_only: false,
+          filters: jellypilot_media_server::VideoLibraryFilters::default(),
+        })
+        .await
+        .map(|page| page.items)
         .map_err(|error| error.to_string())
     },
     move |result| Message::Detail(DetailMessage::SimilarLoaded { token, result }),
@@ -879,6 +942,33 @@ fn prepare_artwork(surface: &mut Surface) -> Task<Message> {
   Task::none()
 }
 
+pub(crate) fn preview_hero_image_spec(item: &VideoLibraryItem, key: &str) -> Option<ImageSpec> {
+  let image_id = if key == DETAIL_LOGO_KEY {
+    item.logo_image_id.as_ref()?
+  } else if item.item_type.eq_ignore_ascii_case("episode") {
+    item
+      .series_backdrop_image_id
+      .as_ref()
+      .or(item.backdrop_image_id.as_ref())
+      .or(item.artwork_image_id.as_ref())?
+  } else {
+    item
+      .backdrop_image_id
+      .as_ref()
+      .or(item.artwork_image_id.as_ref())?
+  };
+  Some(ImageSpec {
+    key: key.to_owned(),
+    image_id: image_id.clone(),
+    size_class: if key == DETAIL_LOGO_KEY {
+      ArtworkSizeClass::Hero
+    } else {
+      ArtworkSizeClass::Backdrop
+    },
+    derived: DerivedArtwork::default(),
+  })
+}
+
 pub(crate) fn detail_next_up_key(item_id: &str) -> String {
   format!("detail-next-up:{item_id}")
 }
@@ -900,7 +990,7 @@ pub(crate) fn cast_image_spec(
   Some(ImageSpec {
     key: format!("detail-cast:{index}"),
     image_id: image_id.clone(),
-    size_class: ArtworkSizeClass::Card,
+    size_class: ArtworkSizeClass::Avatar,
     derived: DerivedArtwork::default(),
   })
 }

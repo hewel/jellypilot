@@ -469,7 +469,16 @@ pub fn type_local_track_index(
 }
 
 pub fn play_method(media_source: &MediaSource) -> &'static str {
-    if media_source.supports_direct_play {
+    play_method_for_stream(media_source, false)
+}
+
+pub fn play_method_for_stream(media_source: &MediaSource, transcode_allowed: bool) -> &'static str {
+    if transcode_allowed
+        && media_source.supports_transcoding
+        && media_source.transcoding_url.is_some()
+    {
+        "Transcode"
+    } else if media_source.supports_direct_play {
         "DirectPlay"
     } else if media_source.supports_direct_stream && media_source.direct_stream_url.is_some() {
         "DirectStream"
@@ -651,12 +660,22 @@ pub async fn prepare_media(
     }) {
         return Err(PlaybackError::SubtitleUrlUnavailable);
     }
-    let mpv_audio_index = resolve_mpv_track(
-        &media_source.media_streams,
-        "Audio",
-        selection.audio_stream_index,
-    )?;
-    let mpv_subtitle_index = if selected_external_subtitle_index.is_some() {
+    let is_transcode = !media_source.supports_direct_play
+        && media_source.supports_transcoding
+        && media_source.transcoding_url.is_some()
+        && stream_url.as_str().contains(".m3u8");
+    let mpv_audio_index = if is_transcode {
+        // Server HLS transcode already carries the selected audio track as its
+        // sole stream; forcing the original container track index would fail.
+        None
+    } else {
+        resolve_mpv_track(
+            &media_source.media_streams,
+            "Audio",
+            selection.audio_stream_index,
+        )?
+    };
+    let mpv_subtitle_index = if selected_external_subtitle_index.is_some() || is_transcode {
         None
     } else {
         resolve_mpv_track(

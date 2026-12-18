@@ -61,6 +61,7 @@ pub(crate) mod viewing_queue;
 
 pub(crate) const PLAYER_IMAGE_KEY: &str = "now-playing";
 pub(crate) const PLAYER_THUMBNAIL_KEY: &str = "now-playing-thumbnail";
+pub(crate) const PLAYER_LOGO_KEY: &str = "now-playing-logo";
 
 #[derive(Clone)]
 pub enum QueueState {
@@ -155,6 +156,7 @@ pub struct Surface {
   account_admission: Option<jellypilot_sdk::PlaybackAdmission>,
   pub view: SessionView,
   pub playable: Option<Playable>,
+  pub pending_playable: Option<Playable>,
   pub adjacent_playables: [Option<Playable>; 2],
   pub queue: QueueState,
   queue_session: Option<SessionToken>,
@@ -203,6 +205,7 @@ impl Surface {
       session,
       account_admission: None,
       playable: None,
+      pending_playable: None,
       adjacent_playables: [None, None],
       queue: QueueState::Unavailable,
       queue_session: None,
@@ -993,6 +996,7 @@ pub(crate) fn initialize_playback(
   surface.retained_player_bar = None;
   surface.notice = None;
   surface.playable = None;
+  surface.pending_playable = None;
   surface.adjacent_playables = [None, None];
   clear_queue(surface);
   surface.artwork.clear();
@@ -1122,6 +1126,12 @@ fn apply_local_playback_intent(
   quit_requested: bool,
   intent: PlaybackIntent,
 ) -> PlaybackUpdate {
+  let starting_artwork = if let PlaybackIntent::Start { item, .. } = &intent {
+    surface.pending_playable = Some(item.clone());
+    Some(prepare_player_artwork(surface, kernel))
+  } else {
+    None
+  };
   if matches!(
     &intent,
     PlaybackIntent::Start { .. }
@@ -1131,12 +1141,16 @@ fn apply_local_playback_intent(
   ) {
     kernel.request_gate.begin_remote_play();
   }
-  apply_playback_input(
+  let mut update = apply_playback_input(
     surface,
     kernel,
     quit_requested,
     PlaybackInput::Intent(Box::new(intent)),
-  )
+  );
+  if let Some(artwork_task) = starting_artwork {
+    update.task = Task::batch([artwork_task, update.task]);
+  }
+  update
 }
 
 fn episode_queue_request(
@@ -1720,7 +1734,10 @@ fn update_playback(
       };
       if let Some(playable) = started.as_deref() {
         surface.playable = Some(playable.clone());
+        surface.pending_playable = None;
         surface.adjacent_playables = [None, None];
+      } else if !surface.view.busy {
+        surface.pending_playable = None;
       }
       let mut tasks = vec![finish_playback_step(
         surface,
@@ -2351,6 +2368,7 @@ fn clear_inactive_playback(surface: &mut Surface) -> Task<Message> {
     "clearing inactive playback"
   );
   surface.playable = None;
+  surface.pending_playable = None;
   surface.adjacent_playables = [None, None];
   clear_queue(surface);
   surface.artwork.clear();
@@ -2548,13 +2566,25 @@ fn prepare_player_artwork(surface: &mut Surface, kernel: &mut Kernel) -> Task<Me
   if !surface.artwork_enabled {
     return Task::none();
   }
-  let mut specs = Vec::with_capacity(2);
-  if let Some(playable) = surface.playable.as_ref() {
+  let mut specs = Vec::with_capacity(3);
+  if let Some(playable) = surface
+    .pending_playable
+    .as_ref()
+    .or(surface.playable.as_ref())
+  {
     if let Some(image_id) = playable.image_id() {
       specs.push(ImageSpec {
         key: PLAYER_IMAGE_KEY.to_owned(),
         image_id: image_id.to_owned(),
         size_class: ArtworkSizeClass::Card,
+        derived: DerivedArtwork::default(),
+      });
+    }
+    if let Some(image_id) = player_logo_id(playable) {
+      specs.push(ImageSpec {
+        key: PLAYER_LOGO_KEY.to_owned(),
+        image_id: image_id.to_owned(),
+        size_class: ArtworkSizeClass::Hero,
         derived: DerivedArtwork::default(),
       });
     }
@@ -2583,6 +2613,14 @@ fn prepare_player_artwork(surface: &mut Surface, kernel: &mut Kernel) -> Task<Me
       |completion| Message::Playback(PlaybackMessage::ArtworkLoaded(completion)),
     )
   }))
+}
+
+fn player_logo_id(playable: &Playable) -> Option<&str> {
+  match playable {
+    Playable::Library(item) => item.logo_image_id.as_deref(),
+    Playable::Detail(item) => item.logo_image_id.as_deref(),
+    Playable::Media(_) => None,
+  }
 }
 
 fn player_thumbnail_id(playable: &Playable) -> Option<&str> {

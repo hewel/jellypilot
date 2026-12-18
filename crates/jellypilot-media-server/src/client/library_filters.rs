@@ -410,6 +410,7 @@ fn map_entry(key: &Key, raw: Value) -> Result<Entry, JellyfinError> {
     VideoLibraryKind::Movies => item_type == Some("Movie"),
     VideoLibraryKind::TvShows => item_type == Some("Series"),
     VideoLibraryKind::Mixed => matches!(item_type, Some("Movie" | "Series")),
+    VideoLibraryKind::BoxSets => item_type == Some("BoxSet"),
   };
   if !type_matches {
     return Err(failed(

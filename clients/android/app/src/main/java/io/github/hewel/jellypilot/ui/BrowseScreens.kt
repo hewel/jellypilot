@@ -1,5 +1,6 @@
 package io.github.hewel.jellypilot.ui
 
+import android.content.pm.PackageManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -14,9 +15,17 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -59,10 +68,12 @@ internal fun LibraryScreen(state: AppUiState, model: AppViewModel, grid: LazyGri
 internal fun SearchScreen(state: AppUiState, model: AppViewModel, grid: LazyGridState) {
   val searchFocus = remember { FocusRequester() }
   val keyboard = LocalSoftwareKeyboardController.current
+  val context = LocalContext.current
+  val isTv = remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
   val backPreview = LocalBackPreview.current
   var focusedOnce by rememberSaveable { mutableStateOf(false) }
-  LaunchedEffect(backPreview) {
-    if (!backPreview && !focusedOnce) {
+  LaunchedEffect(backPreview, isTv) {
+    if (!backPreview && !focusedOnce && !isTv) {
       searchFocus.requestFocus()
       focusedOnce = true
     }
@@ -114,11 +125,34 @@ private fun SearchField(value: String, onChange: (String) -> Unit, clear: () -> 
   val label = stringResource(R.string.query_hint)
   val interaction = remember { MutableInteractionSource() }
   val focused by interaction.collectIsFocusedAsState()
+  val focusManager = LocalFocusManager.current
+  val keyboard = LocalSoftwareKeyboardController.current
   val colors = MaterialTheme.colorScheme
   val shape = MaterialTheme.shapes.medium
   val style = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
   BasicTextField(
-    value, onChange, modifier.semantics { contentDescription = label }, singleLine = true,
+    value,
+    onChange,
+    modifier
+      .onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown) {
+          when (event.key) {
+            Key.DirectionUp -> {
+              keyboard?.hide()
+              focusManager.moveFocus(FocusDirection.Up)
+              true
+            }
+            Key.DirectionDown -> {
+              keyboard?.hide()
+              focusManager.moveFocus(FocusDirection.Down)
+              true
+            }
+            else -> false
+          }
+        } else false
+      }
+      .semantics { contentDescription = label },
+    singleLine = true,
     textStyle = style, cursorBrush = SolidColor(colors.primary), interactionSource = interaction,
     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { submit() }),
     decorationBox = { input ->

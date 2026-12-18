@@ -62,6 +62,8 @@ class MpvMedia3Player(
 
   // TrackGroup -> TrackKind for resolving selection overrides.
   private var groupKinds: Map<TrackGroup, TrackKind> = emptyMap()
+  private var lastTrackSource: List<PlayerTrack> = emptyList()
+  private var cachedTracks: Tracks = Tracks.EMPTY
   private var lastSelectionParameters = TrackSelectionParameters.DEFAULT
 
   private var boundHolder: SurfaceHolder? = null
@@ -340,23 +342,31 @@ class MpvMedia3Player(
   }
 
   private fun buildTracks(tracks: List<PlayerTrack>): Tracks {
+    if (tracks == lastTrackSource) return cachedTracks
+    lastTrackSource = tracks
     if (tracks.isEmpty()) {
       groupKinds = emptyMap()
+      cachedTracks = Tracks.EMPTY
       return Tracks.EMPTY
     }
     val groups = mutableListOf<Tracks.Group>()
     val kinds = mutableMapOf<TrackGroup, TrackKind>()
-    for (kind in TrackKind.entries) {
-      val ofKind = tracks.filter { it.kind == kind }
-      if (ofKind.isEmpty()) continue
-      val formats = ofKind.map { it.toFormat() }.toTypedArray()
-      val group = TrackGroup(*formats)
-      val selected = BooleanArray(ofKind.size) { ofKind[it].isSelected }
-      groups += Tracks.Group(group, /* adaptiveSupported= */ false, handledTrackSupport(ofKind.size), selected)
-      kinds[group] = kind
+    // Media3 forbids combining tracks with different languages or role flags in
+    // one TrackGroup; give each distinct track its own TrackGroup to avoid
+    // throwing IllegalStateException on every snapshot tick.
+    for (track in tracks) {
+      val group = TrackGroup("${track.kind.name}-${track.mpvId}", track.toFormat())
+      groups += Tracks.Group(
+        group,
+        /* adaptiveSupported= */ false,
+        handledTrackSupport(1),
+        booleanArrayOf(track.isSelected),
+      )
+      kinds[group] = track.kind
     }
     groupKinds = kinds
-    return Tracks(groups)
+    cachedTracks = Tracks(groups)
+    return cachedTracks
   }
 
   // Preserve Media3's IntDef across Kotlin's dynamically constructed array boundary.

@@ -11,7 +11,10 @@
 //! `PosterCard` is currently mouse- and touch-interactive; keyboard focus
 //! navigation across stream grids is reserved for a future navigation design pass.
 
+use std::time::{Duration, Instant};
+
 use crate::tokens::TOKENS;
+use crate::widgets::motion;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse;
 use iced::advanced::overlay;
@@ -20,14 +23,20 @@ use iced::advanced::widget::{self, Operation, Tree, Widget};
 use iced::advanced::Shell;
 use iced::border::Radius;
 use iced::touch;
-use iced::{Element, Event, Length, Rectangle, Size, Vector};
+use iced::{Border, Color, Element, Event, Length, Rectangle, Shadow, Size, Vector};
 
 /// Default corner radius for the poster artwork.
 pub const POSTER_RADIUS: f32 = TOKENS.radii.xl;
+const HOVER_DURATION: Duration = Duration::from_millis(240);
+const HOVER_LIFT_PX: f32 = 6.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 struct State {
     is_pressed: bool,
+    is_hovered: bool,
+    hover_progress: f32,
+    hover_from: f32,
+    hover_started: Option<Instant>,
 }
 
 /// A card widget displaying a poster artwork with copy beneath it.
@@ -228,11 +237,44 @@ where
             );
         }
 
+        let bounds = layout.bounds();
+        let state = tree.state.downcast_mut::<State>();
+        let hovered_now = self.on_press.is_some() && cursor.is_over(bounds);
+        if hovered_now != state.is_hovered {
+            state.is_hovered = hovered_now;
+            if motion::enabled() {
+                state.hover_from = state.hover_progress;
+                state.hover_started = Some(Instant::now());
+                shell.request_redraw();
+            } else {
+                state.hover_progress = if hovered_now { 1.0 } else { 0.0 };
+                state.hover_started = None;
+            }
+        }
+        if let (Some(started), Event::Window(iced::window::Event::RedrawRequested(now))) =
+            (state.hover_started, event)
+        {
+            if !motion::enabled() {
+                state.hover_progress = if state.is_hovered { 1.0 } else { 0.0 };
+                state.hover_started = None;
+            } else {
+                let target = if state.is_hovered { 1.0 } else { 0.0 };
+                let elapsed = now.saturating_duration_since(started).as_secs_f32()
+                    / HOVER_DURATION.as_secs_f32();
+                let eased = TOKENS.easings.standard.sample(elapsed);
+                state.hover_progress = state.hover_from + (target - state.hover_from) * eased;
+                if elapsed >= 1.0 {
+                    state.hover_progress = target;
+                    state.hover_started = None;
+                } else {
+                    shell.request_redraw();
+                }
+            }
+        }
+
         if shell.is_event_captured() {
             return;
         }
-
-        let bounds = layout.bounds();
 
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
@@ -287,15 +329,60 @@ where
             return;
         };
 
-        self.poster.draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            poster_layout,
-            cursor,
-            viewport,
-        );
+        let state = tree.state.downcast_ref::<State>();
+        let lift = if state.is_pressed {
+            -2.0 * state.hover_progress
+        } else {
+            -HOVER_LIFT_PX * state.hover_progress
+        };
+        let poster_bounds = poster_layout.bounds();
+
+        renderer.with_translation(Vector::new(0.0, lift), |renderer| {
+            if state.hover_progress > 0.01 {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: poster_bounds,
+                        border: Border {
+                            radius: self.radius,
+                            smoothing: super::container::SURFACE_SMOOTHING,
+                            color: Color::TRANSPARENT,
+                            width: 0.0,
+                        },
+                        shadow: Shadow {
+                            color: Color::BLACK.scale_alpha(0.45 * state.hover_progress),
+                            offset: Vector::new(0.0, 10.0 * state.hover_progress),
+                            blur_radius: 22.0 * state.hover_progress,
+                        },
+                        snap: false,
+                    },
+                    Color::TRANSPARENT,
+                );
+            }
+            self.poster.draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                poster_layout,
+                cursor,
+                viewport,
+            );
+            if state.hover_progress > 0.01 {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: poster_bounds,
+                        border: Border {
+                            radius: self.radius,
+                            smoothing: super::container::SURFACE_SMOOTHING,
+                            color: Color::WHITE.scale_alpha(0.28 * state.hover_progress),
+                            width: 1.5,
+                        },
+                        ..renderer::Quad::default()
+                    },
+                    Color::TRANSPARENT,
+                );
+            }
+        });
 
         self.copy.draw(
             &tree.children[1],

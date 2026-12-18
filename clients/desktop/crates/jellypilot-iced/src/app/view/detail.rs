@@ -7,8 +7,8 @@ use overview::overview_layout;
 use super::image_observer::{observe_image, ImageAxis};
 use crate::app::artwork::{ArtworkSurface, ImageSpec, ImageStatus};
 use crate::app::detail::{
-  card_image_spec, cast_image_spec, episode_image_spec, hero_image_spec, DETAIL_BACKDROP_KEY,
-  DETAIL_LOGO_KEY,
+  card_image_spec, cast_image_spec, episode_image_spec, hero_image_spec, preview_hero_image_spec,
+  DETAIL_BACKDROP_KEY, DETAIL_LOGO_KEY,
 };
 use crate::app::item_actions::{self, Message as ItemActionsMessage};
 use crate::app::message::{DetailMessage, Message, PlaybackMessage};
@@ -20,11 +20,12 @@ use crate::i18n::{Localizer, UiText};
 use iced::widget::image::Image;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
-  column, container, responsive, row, scrollable, space, stack, text, Column, Row,
+  column, container, hover, responsive, row, scrollable, space, stack, text, Column, Row,
 };
 use iced::{gradient, padding};
 use iced::{Alignment, Background, ContentFit, Degrees, Element, Fill, Length, Pixels};
 use jellypilot_core::detail::{detail_episode_key, detail_similar_key, DetailContent};
+use jellypilot_core::home_hero::has_resume_position;
 use jellypilot_core::item_actions::Action;
 use jellypilot_core::LoadState;
 use jellypilot_media_server::{
@@ -385,33 +386,22 @@ fn hero_banner<'a>(
   state: &'a State,
   content: &HeroContent<'a>,
   width: f32,
-  skeleton_phase: f32,
-  reduced_motion: bool,
+  _skeleton_phase: f32,
+  _reduced_motion: bool,
 ) -> Element<'a, Message> {
-  let backdrop = artwork(
+  // Keep observing `DETAIL_BACKDROP_KEY` so `image_observer` loads it into
+  // `detail.artwork`, while the fixed full-window `hero_morph::backdrop` in
+  // `shell.rs` renders the sharp-to-blurred transition seamlessly with zero
+  // hard bottom cutoff line.
+  let observer = observe_detail(
+    container(space::horizontal())
+      .width(Fill)
+      .height(HERO_HEIGHT)
+      .boxed(),
     state,
     hero_spec(state, DETAIL_BACKDROP_KEY),
-    content.name,
-    (Fill, Length::Fixed(HERO_HEIGHT)),
-    ArtworkKind::Hero,
-    skeleton_phase,
-    reduced_motion,
+    ImageAxis::Vertical,
   );
-  let canvas = state.palette().colors.background;
-  let bottom = gradient::Linear::new(Degrees(180.0))
-    .add_stop(0.0, canvas.scale_alpha(0.30))
-    .add_stop(0.45, canvas.scale_alpha(0.28))
-    .add_stop(0.78, canvas.scale_alpha(0.72))
-    .add_stop(1.0, canvas);
-  let left = gradient::Linear::new(Degrees(90.0))
-    .add_stop(0.0, canvas.scale_alpha(0.55))
-    .add_stop(0.55, canvas.scale_alpha(0.0));
-  let scrim = |gradient: gradient::Linear| {
-    container(space::vertical())
-      .width(Fill)
-      .height(Fill)
-      .style(move |_| container::Style::default().background(Background::Gradient(gradient.into())))
-  };
   let identity = container(hero_title(
     state,
     content.name,
@@ -428,7 +418,7 @@ fn hero_banner<'a>(
   .width(Fill)
   .height(Fill)
   .align_y(Alignment::End);
-  stack![backdrop, scrim(left), scrim(bottom), identity,]
+  stack![observer, identity]
     .width(Fill)
     .height(HERO_HEIGHT)
     .boxed()
@@ -1535,17 +1525,20 @@ fn similar_section(
   skeleton_phase: f32,
   reduced_motion: bool,
 ) -> Element<'_, Message> {
-  let items = match &state
-    .full
-    .as_ref()
-    .expect("FullUi required")
-    .detail
-    .data
-    .similar_items
-  {
+  let detail = &state.full.as_ref().expect("FullUi required").detail.data;
+  let is_boxset = matches!(
+    &detail.content,
+    LoadState::Ready(DetailContent::Item(item)) if item.item_type.eq_ignore_ascii_case("boxset")
+  );
+  let heading = if is_boxset {
+    "In this Collection".to_owned()
+  } else {
+    state.t("detail-similar")
+  };
+  let items = match &detail.similar_items {
     LoadState::Loading => {
       return column![
-        section_title(state.palette(), state.t("detail-similar")),
+        section_title(state.palette(), heading),
         similar_skeletons(skeleton_phase, reduced_motion),
       ]
       .spacing(TOKENS.spacing.s3)
@@ -1554,7 +1547,7 @@ fn similar_section(
     LoadState::Ready(items) if !items.is_empty() => items,
     LoadState::Failed(error) => {
       return column![
-        section_title(state.palette(), state.t("detail-similar")),
+        section_title(state.palette(), heading),
         retryable_surface(
           state.palette(),
           state.kernel.locale,
@@ -1567,7 +1560,7 @@ fn similar_section(
     }
     LoadState::Idle | LoadState::Ready(_) => {
       return column![
-        section_title(state.palette(), state.t("detail-similar")),
+        section_title(state.palette(), heading),
         status_surface(state.palette(), state.t("detail-no-similar")),
       ]
       .spacing(14)
@@ -1584,12 +1577,9 @@ fn similar_section(
     .direction(Direction::Horizontal(Scrollbar::new()))
     .height(SIMILAR_SCROLL_HEIGHT)
     .style(jellypilot_ui::theme::scrollable);
-  column![
-    section_title(state.palette(), state.t("detail-similar")),
-    cards
-  ]
-  .spacing(14)
-  .boxed()
+  column![section_title(state.palette(), heading), cards]
+    .spacing(14)
+    .boxed()
 }
 
 fn similar_card<'a>(
@@ -1637,10 +1627,42 @@ fn similar_card<'a>(
     left: 0.0,
   })
   .width(Fill);
-  poster_card(poster, copy)
+  let card = poster_card(poster, copy)
     .width(SIMILAR_CARD_WIDTH)
-    .on_press(Message::OpenDetail(Box::new(item.clone())))
-    .boxed()
+    .on_press(Message::OpenDetail(Box::new(item.clone())));
+  let play_action = if item.item_type.eq_ignore_ascii_case("Series") {
+    Some(Message::OpenDetail(Box::new(item.clone())))
+  } else {
+    state.playback.view.engine_available.then(|| {
+      Message::Playback(PlaybackMessage::Intent(Box::new(PlaybackIntent::Start {
+        item: Playable::Library(item.clone()),
+        position: PlaybackStartPosition::Resume,
+        intro: state.kernel.intro_availability(),
+        selection: Box::default(),
+      })))
+    })
+  };
+  if let Some(action) = play_action {
+    let play_control = control_button(Some(Icon::Play), None, ButtonVariant::Primary)
+      .padding(12)
+      .width(Length::Fixed(48.0))
+      .min_height(48.0)
+      .icon_size(IconSize::Custom(18.0))
+      .content_centered(true)
+      .on_press(action)
+      .style(library::card_play);
+    let overlay = container(focus_tooltip(
+      play_control,
+      state.t("common-play"),
+      TooltipOptions::default(),
+    ))
+    .width(Length::Fixed(SIMILAR_CARD_WIDTH))
+    .height(Length::Fixed(SIMILAR_CARD_HEIGHT))
+    .center_x(Fill)
+    .center_y(Fill);
+    return hover(card, overlay).boxed();
+  }
+  card.boxed()
 }
 
 fn similar_skeletons<'a>(phase: f32, reduced_motion: bool) -> Element<'a, Message> {
@@ -1757,9 +1779,47 @@ fn episode_card<'a>(
         .boxed(),
       );
     }
-    let art = poster_card(art, space::vertical().height(0))
+    let episode_play_action = state.playback.view.engine_available.then(|| {
+      Message::Playback(PlaybackMessage::Intent(Box::new(PlaybackIntent::Start {
+        item: Playable::Library(episode.clone()),
+        position: if has_resume_position(episode) {
+          PlaybackStartPosition::Resume
+        } else {
+          PlaybackStartPosition::Beginning
+        },
+        intro: state.kernel.intro_availability(),
+        selection: Box::default(),
+      })))
+    });
+    let art_card = poster_card(art, space::vertical().height(0))
       .width(art_width)
-      .on_press(Message::OpenDetail(Box::new(episode.clone())));
+      .on_press_maybe(
+        episode_play_action
+          .clone()
+          .or_else(|| Some(Message::OpenDetail(Box::new(episode.clone())))),
+      );
+    let art: Element<'_, Message> = if let Some(action) = episode_play_action {
+      let play_btn = control_button(Some(Icon::Play), None, ButtonVariant::Primary)
+        .padding(12)
+        .width(Length::Fixed(48.0))
+        .min_height(48.0)
+        .icon_size(IconSize::Custom(18.0))
+        .content_centered(true)
+        .on_press(action)
+        .style(library::card_play);
+      let overlay = container(focus_tooltip(
+        play_btn,
+        state.t("common-play"),
+        TooltipOptions::default(),
+      ))
+      .width(Length::Fixed(art_width))
+      .height(Length::Fixed(art_height))
+      .center_x(Fill)
+      .center_y(Fill);
+      hover(art_card, overlay).boxed()
+    } else {
+      art_card.boxed()
+    };
     let mut copy = column![control_button_content(
       move |_| text(format!(
         "{}  {}",
@@ -1932,6 +1992,7 @@ fn playback_message(state: &State, item: Playable, position: PlaybackStartPositi
 
 #[derive(Clone, Copy)]
 enum ArtworkKind {
+  #[allow(dead_code)]
   Hero,
   Similar,
   Episode,
@@ -2165,14 +2226,27 @@ fn detail_skeleton(
   responsive(move |bounds| -> Element<'_, Message> {
     let inset = section_inset(bounds.width);
     let content_width = (bounds.width - inset * 2.0).max(1.0);
+    let detail_surface = &state.full.as_ref().expect("FullUi required").detail;
+    let preview_backdrop_spec = match &state.shell.destination {
+      crate::app::state::Destination::Detail(id) => detail_surface
+        .items
+        .get(id)
+        .and_then(|item| preview_hero_image_spec(item, DETAIL_BACKDROP_KEY)),
+      _ => None,
+    };
+    // Trigger full-res backdrop loading immediately on frame 1 while metadata loads,
+    // and keep the top hero area transparent so the morphing backdrop is visible right away.
+    let backdrop_observer = observe_detail(
+      container(space::horizontal())
+        .width(Fill)
+        .height(HERO_HEIGHT)
+        .boxed(),
+      state,
+      preview_backdrop_spec,
+      ImageAxis::Vertical,
+    );
     let banner = stack![
-      skeleton_block_with_radius(
-        Fill,
-        HERO_HEIGHT,
-        full_radius(0.0),
-        skeleton_phase,
-        reduced_motion
-      ),
+      backdrop_observer,
       container(skeleton_block(
         300.0_f32.min(content_width),
         HERO_LOGO_HEIGHT,

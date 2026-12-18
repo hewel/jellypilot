@@ -398,10 +398,19 @@ impl StatisticsReader {
     let demuxer_cache = decode_json(demuxer_cache);
     let cache = demuxer_cache
       .as_ref()
-      .map_or_else(CacheStatistics::default, |state| CacheStatistics {
-        forward_bytes: json_u64(state, "fw-bytes"),
-        total_bytes: json_u64(state, "total-bytes"),
-        duration_seconds: json_f64(state, "cache-duration").filter(|seconds| *seconds >= 0.0),
+      .map_or_else(CacheStatistics::default, |state| {
+        let total_bytes = match (
+          json_u64(state, "total-bytes"),
+          json_u64(state, "file-cache-bytes"),
+        ) {
+          (Some(ram), Some(disk)) => Some(ram.saturating_add(disk)),
+          (ram, disk) => ram.or(disk),
+        };
+        CacheStatistics {
+          forward_bytes: json_u64(state, "fw-bytes"),
+          total_bytes,
+          duration_seconds: json_f64(state, "cache-duration").filter(|seconds| *seconds >= 0.0),
+        }
       });
     let buffered_ranges = seekable_ranges(&demuxer_cache);
 

@@ -746,6 +746,23 @@ impl Host {
                     .to_str()
                     .ok_or("baseline path is not UTF-8")?,
             )?;
+            if !matches!(
+                context.adapter().get_info().device_type,
+                wgpu::DeviceType::DiscreteGpu
+            ) {
+                // Heavy 2D polar EWA scaling, linear/corrected downscaling, and
+                // sigmoid upscaling in the baseline saturate integrated/virtual
+                // GPUs on 4K 10-bit video (>140ms/frame); use fast hardware-
+                // friendly scaling while keeping HDR tone mapping intact.
+                option("scale", "spline36")?;
+                option("cscale", "bilinear")?;
+                option("dscale", "bilinear")?;
+                option("correct-downscaling", "no")?;
+                option("linear-downscaling", "no")?;
+                option("sigmoid-upscaling", "no")?;
+                option("hdr-compute-peak", "no")?;
+                option("dither", "ordered")?;
+            }
             for argument in &options.extra_args {
                 let (name, value) = parse_argument(argument)?;
                 option(name, value)?;
