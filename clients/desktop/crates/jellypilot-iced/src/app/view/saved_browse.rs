@@ -149,11 +149,11 @@ pub(super) fn page(state: &State) -> Element<'_, Message> {
       bottom: TOKENS.spacing.s10,
       left: inset,
     }))
-      .smooth_scroll(false)
-      .id("saved-filters-list")
-      .height(Fill)
-      .width(Fill)
-      .style(jellypilot_ui::theme::scrollable),
+    .smooth_scroll(false)
+    .id("saved-filters-list")
+    .height(Fill)
+    .width(Fill)
+    .style(jellypilot_ui::theme::scrollable),
   )
 }
 

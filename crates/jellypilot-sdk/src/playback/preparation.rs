@@ -472,19 +472,16 @@ pub fn play_method(media_source: &MediaSource) -> &'static str {
     play_method_for_stream(media_source, false)
 }
 
-pub fn play_method_for_stream(
-    media_source: &MediaSource,
-    transcode_allowed: bool,
-) -> &'static str {
-    if media_source.supports_direct_play {
-        "DirectPlay"
-    } else if media_source.supports_direct_stream && media_source.direct_stream_url.is_some() {
-        "DirectStream"
-    } else if transcode_allowed
+pub fn play_method_for_stream(media_source: &MediaSource, transcode_allowed: bool) -> &'static str {
+    if transcode_allowed
         && media_source.supports_transcoding
         && media_source.transcoding_url.is_some()
     {
         "Transcode"
+    } else if media_source.supports_direct_play {
+        "DirectPlay"
+    } else if media_source.supports_direct_stream && media_source.direct_stream_url.is_some() {
+        "DirectStream"
     } else {
         "DirectPlay"
     }

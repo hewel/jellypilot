@@ -237,7 +237,6 @@ fn prepare_artwork(surface: &mut Surface) -> Task<Message> {
 }
 
 fn artwork_specs(data: &HomeState) -> Vec<ImageSpec> {
-  const HERO_BATCH_SIZE: usize = 10;
   let mut specs = Vec::new();
   let candidates: Vec<(HomeSection, &VideoLibraryItem)> = data.hero_candidates().collect();
   if let Some(item) = data.featured_item() {
@@ -247,7 +246,11 @@ fn artwork_specs(data: &HomeState) -> Vec<ImageSpec> {
   if !candidates.is_empty() {
     let selected_idx = data
       .featured_item()
-      .and_then(|featured| candidates.iter().position(|(_, item)| item.id == featured.id))
+      .and_then(|featured| {
+        candidates
+          .iter()
+          .position(|(_, item)| item.id == featured.id)
+      })
       .unwrap_or(0);
     let total = candidates.len();
     // Retain only prev / current / next hero backdrops & logos to keep RAM lean

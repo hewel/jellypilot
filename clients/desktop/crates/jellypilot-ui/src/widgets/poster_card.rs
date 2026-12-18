@@ -259,8 +259,8 @@ where
                 state.hover_started = None;
             } else {
                 let target = if state.is_hovered { 1.0 } else { 0.0 };
-                let elapsed =
-                    now.saturating_duration_since(started).as_secs_f32() / HOVER_DURATION.as_secs_f32();
+                let elapsed = now.saturating_duration_since(started).as_secs_f32()
+                    / HOVER_DURATION.as_secs_f32();
                 let eased = TOKENS.easings.standard.sample(elapsed);
                 state.hover_progress = state.hover_from + (target - state.hover_from) * eased;
                 if elapsed >= 1.0 {

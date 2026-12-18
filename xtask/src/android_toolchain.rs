@@ -60,7 +60,9 @@ pub fn android_root() -> PathBuf {
 }
 
 pub fn artifact_root() -> PathBuf {
-  crate::root().join("target/android/mpv").join(active_abi().abi)
+  crate::root()
+    .join("target/android/mpv")
+    .join(active_abi().abi)
 }
 
 pub fn bindings_dir() -> PathBuf {

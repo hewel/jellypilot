@@ -102,9 +102,9 @@ pub fn view(state: &State) -> Element<'_, Message> {
   ]
   .width(Fill)
   .height(Fill);
-  let mut right = Column::<Element<'_, Message>>::new().spacing(0.0).push(
-    (container(main_stage).width(Fill).height(Fill)).boxed(),
-  );
+  let mut right = Column::<Element<'_, Message>>::new()
+    .spacing(0.0)
+    .push((container(main_stage).width(Fill).height(Fill)).boxed());
   // The docked bar is a player-control surface: it collapses over the surface
   // duration so the content above reclaims its slot as it exits. When playback
   // stops, the retained snapshot keeps drawing the real bar through the exit.
@@ -373,16 +373,16 @@ impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for Expandable
           shell.capture_event();
         }
       }
-      iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
-        if state.pressed {
-          state.pressed = false;
-          if hovered_now {
-            if let Some(message) = self.on_press.clone() {
-              shell.publish(message);
-            }
+      iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
+        if state.pressed =>
+      {
+        state.pressed = false;
+        if hovered_now {
+          if let Some(message) = self.on_press.clone() {
+            shell.publish(message);
           }
-          shell.capture_event();
         }
+        shell.capture_event();
       }
       _ => {}
     }
@@ -424,12 +424,9 @@ impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for Expandable
         palette.colors.action
       }))
     } else if state.hovered || state.progress > 0.02 {
-      Some(Background::Color(
-        palette
-          .colors
-          .onSurface
-          .scale_alpha(0.14 * state.progress.max(if state.hovered { 1.0 } else { 0.0 })),
-      ))
+      Some(Background::Color(palette.colors.onSurface.scale_alpha(
+        0.14 * state.progress.max(if state.hovered { 1.0 } else { 0.0 }),
+      )))
     } else {
       None
     };

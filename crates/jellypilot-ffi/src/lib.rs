@@ -192,13 +192,12 @@ impl JellypilotSdk {
         max_video_height: Option<u32>,
         max_streaming_bitrate: Option<i64>,
     ) {
-        self.sdk.set_playback_capabilities(
-            jellypilot_media_server::PlaybackCapabilities {
+        self.sdk
+            .set_playback_capabilities(jellypilot_media_server::PlaybackCapabilities {
                 max_video_width,
                 max_video_height,
                 max_streaming_bitrate,
-            },
-        );
+            });
     }
 
     /// Saved profiles plus the only profile eligible for startup restore.

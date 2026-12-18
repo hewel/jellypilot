@@ -484,7 +484,9 @@ fn featured_hero<'a>(
             0.35
           };
           button::Style {
-            background: Some(Background::Color(palette.colors.onSurface.scale_alpha(alpha))),
+            background: Some(Background::Color(
+              palette.colors.onSurface.scale_alpha(alpha),
+            )),
             border: iced::Border {
               radius: TOKENS.radii.full.into(),
               ..iced::Border::default()
@@ -642,14 +644,12 @@ fn section_row<'a>(
       .boxed(),
     );
   }
-  let cards = scrollable(
-    container(cards).padding(iced::Padding {
-      top: 8.0,
-      right: 4.0,
-      bottom: 28.0,
-      left: 4.0,
-    }),
-  )
+  let cards = scrollable(container(cards).padding(iced::Padding {
+    top: 8.0,
+    right: 4.0,
+    bottom: 28.0,
+    left: 4.0,
+  }))
   .smooth_scroll(false)
   .id(widget::Id::from(format!(
     "home-row-{}",
@@ -981,7 +981,6 @@ fn hero_imagery<'a>(
   width: f32,
   _scrim_start: f32,
 ) -> (Element<'a, Message>, f32) {
-  const HERO_BATCH_SIZE: usize = 10;
   let spec = item.and_then(|item| ArtworkPlacement::HeroBackdrop.spec(item));
   let layer = container(space::horizontal())
     .id(widget::Id::new("home-backdrop"))
@@ -1026,7 +1025,10 @@ fn hero_imagery<'a>(
       ));
   }
 
-  (stack![active, prefetch].width(width).height(1.0).boxed(), 0.0)
+  (
+    stack![active, prefetch].width(width).height(1.0).boxed(),
+    0.0,
+  )
 }
 
 struct HeroBackdrop {

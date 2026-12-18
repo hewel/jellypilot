@@ -297,7 +297,9 @@ struct BundledFallback {
 impl BundledFallback {
     fn new(locale: &str) -> Self {
         let common = PlatformFallback.common_fallback().to_vec();
-        let han = PlatformFallback.script_fallback(Script::Han, locale).to_vec();
+        let han = PlatformFallback
+            .script_fallback(Script::Han, locale)
+            .to_vec();
         Self { common, han }
     }
 }

@@ -1950,7 +1950,8 @@ impl JellyfinClient {
     let capabilities = self.playback_capabilities();
     let transcode_enabled = capabilities.is_limited();
     let max_bitrate = capabilities.max_streaming_bitrate.unwrap_or(140_000_000);
-    let device_profile = transcode_enabled.then(|| build_transcode_device_profile(&capabilities, max_bitrate));
+    let device_profile =
+      transcode_enabled.then(|| build_transcode_device_profile(&capabilities, max_bitrate));
 
     let request = PlaybackInfoRequest {
       user_id,
@@ -2049,6 +2050,14 @@ impl JellyfinClient {
       )
     };
 
+    if transcode_allowed && media_source.supports_transcoding {
+      if let Some(path_or_url) = media_source.transcoding_url.as_deref() {
+        let mut url = session_scoped_url(&server_url, path_or_url)?;
+        append_api_key_if_missing(&mut url, &token, provider);
+        return Some(url.into());
+      }
+    }
+
     if !media_source.supports_direct_play && media_source.supports_direct_stream {
       if let Some(path_or_url) = media_source.direct_stream_url.as_deref() {
         let mut url = session_scoped_url(&server_url, path_or_url)?;
@@ -2058,14 +2067,6 @@ impl JellyfinClient {
         if media_source.add_api_key_to_direct_stream_url != Some(false) {
           append_api_key_if_missing(&mut url, &token, provider);
         }
-        return Some(url.into());
-      }
-    }
-
-    if transcode_allowed && !media_source.supports_direct_play && media_source.supports_transcoding {
-      if let Some(path_or_url) = media_source.transcoding_url.as_deref() {
-        let mut url = session_scoped_url(&server_url, path_or_url)?;
-        append_api_key_if_missing(&mut url, &token, provider);
         return Some(url.into());
       }
     }

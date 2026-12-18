@@ -9,7 +9,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::android_toolchain::{self, Toolchain, ABI, MIN_API, NDK_VERSION, RUST_TARGET};
+#[cfg(test)]
+use crate::android_toolchain::RUST_TARGET;
+use crate::android_toolchain::{self, Toolchain, ABI, MIN_API, NDK_VERSION};
 use crate::{process, util};
 
 const POLLUTED_ENV: &[&str] = &[
@@ -106,7 +108,9 @@ struct Pin {
   abi: String,
   api_level: u32,
   ndk_version: String,
+  #[allow(dead_code)]
   cpu_family: String,
+  #[allow(dead_code)]
   cpu: String,
   deps: Vec<Dependency>,
   mpv: Mpv,
@@ -140,9 +144,12 @@ impl Pin {
       "Unsupported Android mpv pin schema {}",
       self.schema_version
     );
+    let active = android_toolchain::active_abi().abi;
     ensure!(
-      self.abi == ABI && self.api_level == MIN_API && self.ndk_version == NDK_VERSION,
-      "Android mpv pins must match {ABI}, API {MIN_API}, NDK {NDK_VERSION}"
+      (self.abi == ABI || self.abi == active)
+        && self.api_level == MIN_API
+        && self.ndk_version == NDK_VERSION,
+      "Android mpv pins must match {ABI} (or active ABI {active}), API {MIN_API}, NDK {NDK_VERSION}"
     );
     ensure!(
       matches!(self.mpv.source, Source::Git { .. }),
@@ -610,7 +617,10 @@ impl Build {
             .join("build/cmake/android.toolchain.cmake")
             .display()
         ))
-        .arg(format!("-DANDROID_ABI={}", android_toolchain::active_abi().abi))
+        .arg(format!(
+          "-DANDROID_ABI={}",
+          android_toolchain::active_abi().abi
+        ))
         .arg(format!("-DANDROID_PLATFORM=android-{}", self.pin.api_level))
         .arg(format!("-DCMAKE_INSTALL_PREFIX={}", self.prefix.display()))
         .args([

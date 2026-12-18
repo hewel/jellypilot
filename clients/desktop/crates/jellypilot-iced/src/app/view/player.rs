@@ -705,15 +705,9 @@ impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for LoadingLig
       };
       if let Some(clip) = clip.intersection(viewport) {
         renderer.with_layer(clip, |renderer| {
-          self.lit.draw(
-            lit_tree,
-            renderer,
-            theme,
-            style,
-            lit_layout,
-            cursor,
-            &clip,
-          );
+          self
+            .lit
+            .draw(lit_tree, renderer, theme, style, lit_layout, cursor, &clip);
         });
       }
     }
@@ -1062,7 +1056,9 @@ pub(crate) fn starting_indicator(state: &State) -> Option<Element<'_, Message>> 
       .center_x(Fill)
       .center_y(Fill)
       .style(|_| container::Style {
-        background: Some(iced::Background::Color(iced::Color::BLACK.scale_alpha(0.76))),
+        background: Some(iced::Background::Color(
+          iced::Color::BLACK.scale_alpha(0.76),
+        )),
         ..container::Style::default()
       })
       .boxed(),
@@ -1120,45 +1116,45 @@ pub fn embedded(state: &State) -> Element<'_, Message> {
     let top_left: Element<'_, Message> =
       if state.playback.view.now_playing.is_some() || active_playable(state).is_some() {
         let (title, subtitle) = starting_title(state);
-      let brand: Element<'_, Message> = if let Some((logo, (w, h))) = starting_logo(state) {
-        let scale = (280.0 / w).min(84.0 / h).min(1.0);
-        iced::widget::Image::new(logo)
-          .content_fit(ContentFit::Contain)
-          .width((w * scale).max(64.0))
-          .height((h * scale).max(28.0))
-          .boxed()
+        let brand: Element<'_, Message> = if let Some((logo, (w, h))) = starting_logo(state) {
+          let scale = (280.0 / w).min(84.0 / h).min(1.0);
+          iced::widget::Image::new(logo)
+            .content_fit(ContentFit::Contain)
+            .width((w * scale).max(64.0))
+            .height((h * scale).max(28.0))
+            .boxed()
+        } else {
+          text(title)
+            .font(jellypilot_ui::fonts::DISPLAY_FONT)
+            .size(26)
+            .color(DARK_PALETTE.text.heading)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .boxed()
+        };
+        let mut header = Column::<Element<'_, Message>>::new()
+          .spacing(TOKENS.spacing.s1)
+          .align_x(Alignment::Start)
+          .push(brand);
+        if let Some(sub) = subtitle {
+          header = header.push(
+            text(sub)
+              .font(HEADING_FONT)
+              .size(13)
+              .color(DARK_PALETTE.text.secondary)
+              .boxed(),
+          );
+        }
+        // Top-left header: Back button beside Logo/Series title + episode subtitle.
+        row![
+          observe_chrome_focus(back, embedded_player::FocusRegion::Back),
+          header,
+        ]
+        .spacing(TOKENS.spacing.s4)
+        .align_y(Alignment::Center)
+        .boxed()
       } else {
-        text(title)
-          .font(jellypilot_ui::fonts::DISPLAY_FONT)
-          .size(26)
-          .color(DARK_PALETTE.text.heading)
-          .wrapping(iced::widget::text::Wrapping::None)
-          .boxed()
+        observe_chrome_focus(back, embedded_player::FocusRegion::Back)
       };
-      let mut header = Column::<Element<'_, Message>>::new()
-        .spacing(TOKENS.spacing.s1)
-        .align_x(Alignment::Start)
-        .push(brand);
-      if let Some(sub) = subtitle {
-        header = header.push(
-          text(sub)
-            .font(HEADING_FONT)
-            .size(13)
-            .color(DARK_PALETTE.text.secondary)
-            .boxed(),
-        );
-      }
-      // Top-left header: Back button beside Logo/Series title + episode subtitle.
-      row![
-        observe_chrome_focus(back, embedded_player::FocusRegion::Back),
-        header,
-      ]
-      .spacing(TOKENS.spacing.s4)
-      .align_y(Alignment::Center)
-      .boxed()
-    } else {
-      observe_chrome_focus(back, embedded_player::FocusRegion::Back)
-    };
     layers = layers.push(
       (reveal_player_chrome(
         container(top_left)
@@ -1892,14 +1888,7 @@ fn embedded_identity<'a>(
         .color(palette.text.heading),];
       if has_queue {
         content = content
-          .push(
-            icon_with_color(
-              Icon::Playlist,
-              IconSize::Xs,
-              palette.text.secondary,
-            )
-            .boxed(),
-          )
+          .push(icon_with_color(Icon::Playlist, IconSize::Xs, palette.text.secondary).boxed())
           .push(
             icon_with_color(
               if episodes_open {
@@ -1949,8 +1938,7 @@ fn embedded_identity<'a>(
       .padding([TOKENS.spacing.s1, TOKENS.spacing.s2_5])
       .min_height(34.0)
       .on_press_maybe(
-        (!state.playback.view.busy)
-          .then_some(Message::Playback(PlaybackMessage::QueueMenuToggled)),
+        (!state.playback.view.busy).then_some(Message::Playback(PlaybackMessage::QueueMenuToggled)),
       ),
       state.t("detail-episodes"),
       TooltipOptions::default(),

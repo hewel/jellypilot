@@ -1992,6 +1992,7 @@ fn playback_message(state: &State, item: Playable, position: PlaybackStartPositi
 
 #[derive(Clone, Copy)]
 enum ArtworkKind {
+  #[allow(dead_code)]
   Hero,
   Similar,
   Episode,
