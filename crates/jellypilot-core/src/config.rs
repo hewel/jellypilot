@@ -1554,7 +1554,7 @@ mod tests {
         let defaults = load_from(&path).unwrap();
         assert_eq!(defaults, Settings::default());
         let mut store = store_at(path.clone(), defaults);
-        assert!(!store.set_intro_mode(IntroMode::Automatic).unwrap() && !path.exists());
+        assert!(!store.set_intro_mode(IntroMode::Manual).unwrap() && !path.exists());
 
         for (mode, display, content, active) in [
             (HdrOutput::Auto, true, true, true),
@@ -1835,13 +1835,13 @@ mod tests {
         let (scope_a, scope_b) = (test_scope("user-a"), test_scope("user-b"));
 
         assert!(store
-            .set_series_intro_mode("series-1", &scope_a, IntroMode::Manual)
+            .set_series_intro_mode("series-1", &scope_a, IntroMode::Automatic)
             .unwrap());
         assert!(!store
-            .set_series_intro_mode("series-1", &scope_b, IntroMode::Automatic)
+            .set_series_intro_mode("series-1", &scope_b, IntroMode::Manual)
             .unwrap());
         store
-            .set_series_intro_mode("series-2", &scope_b, IntroMode::Manual)
+            .set_series_intro_mode("series-2", &scope_b, IntroMode::Automatic)
             .unwrap();
         let reloaded = load_from(&path).unwrap();
         assert_eq!(
@@ -1849,13 +1849,13 @@ mod tests {
                 reloaded.series_intro_mode("series-1", &scope_a),
                 reloaded.series_intro_mode("series-1", &scope_b)
             ),
-            (IntroMode::Manual, IntroMode::Automatic)
+            (IntroMode::Automatic, IntroMode::Manual)
         );
 
         // Changing global mode drops matching overrides so reverting never resurrects them.
         assert!(
-            store.set_intro_mode(IntroMode::Manual).unwrap()
-                && store.set_intro_mode(IntroMode::Automatic).unwrap()
+            store.set_intro_mode(IntroMode::Automatic).unwrap()
+                && store.set_intro_mode(IntroMode::Manual).unwrap()
         );
         let reloaded = load_from(&path).unwrap();
         assert_eq!(
@@ -1863,7 +1863,7 @@ mod tests {
                 reloaded.series_intro_mode("series-1", &scope_a),
                 reloaded.series_intro_mode("series-2", &scope_b)
             ),
-            (IntroMode::Automatic, IntroMode::Automatic)
+            (IntroMode::Manual, IntroMode::Manual)
         );
 
         // Loading drops stale global-matching and duplicate records.
@@ -1872,17 +1872,17 @@ mod tests {
                 SeriesIntroPreference {
                     scope: scope_a.clone(),
                     series_id: "series-1".to_owned(),
-                    mode: IntroMode::Automatic,
-                },
-                SeriesIntroPreference {
-                    scope: scope_a.clone(),
-                    series_id: "series-2".to_owned(),
                     mode: IntroMode::Manual,
                 },
                 SeriesIntroPreference {
                     scope: scope_a.clone(),
                     series_id: "series-2".to_owned(),
                     mode: IntroMode::Automatic,
+                },
+                SeriesIntroPreference {
+                    scope: scope_a.clone(),
+                    series_id: "series-2".to_owned(),
+                    mode: IntroMode::Manual,
                 },
             ],
             ..Settings::default()
@@ -1894,7 +1894,7 @@ mod tests {
                 normalized.series_intro_mode("series-1", &scope_a),
                 normalized.series_intro_mode("series-2", &scope_a)
             ),
-            (IntroMode::Automatic, IntroMode::Manual)
+            (IntroMode::Manual, IntroMode::Automatic)
         );
         fs::remove_file(path).unwrap();
     }
