@@ -62,6 +62,8 @@ class MpvMedia3Player(
 
   // TrackGroup -> TrackKind for resolving selection overrides.
   private var groupKinds: Map<TrackGroup, TrackKind> = emptyMap()
+  private var lastTrackSource: List<PlayerTrack> = emptyList()
+  private var cachedTracks: Tracks = Tracks.EMPTY
   private var lastSelectionParameters = TrackSelectionParameters.DEFAULT
 
   private var boundHolder: SurfaceHolder? = null
@@ -272,34 +274,8 @@ class MpvMedia3Player(
   override fun handleSetTrackSelectionParameters(
     parameters: TrackSelectionParameters,
   ): ListenableFuture<*> {
-    // Emit intents for the new selection state; the business layer decides
-    // which mpv track ids these map to.
-    for ((group, selectionOverride) in parameters.overrides) {
-      val kind = groupKinds[group] ?: groupKindFromType(group.type) ?: continue
-      val formatId = if (selectionOverride.trackIndices.isEmpty()) {
-        PlayerIntent.FORMAT_ID_DISABLED
-      } else {
-        group.getFormat(selectionOverride.trackIndices[0]).id ?: continue
-      }
-      intentHandler.onPlayerIntent(PlayerIntent.SelectTrack(kind, formatId))
-    }
-    for (disabledType in parameters.disabledTrackTypes) {
-      trackKindFromTrackType(disabledType)?.let { kind ->
-        intentHandler.onPlayerIntent(
-          PlayerIntent.SelectTrack(kind, PlayerIntent.FORMAT_ID_DISABLED),
-        )
-      }
-    }
-    // A kind that had an override and now has none returns to auto selection.
-    for ((group, kind) in groupKinds) {
-      if (!parameters.overrides.containsKey(group) &&
-        lastSelectionParameters.overrides.containsKey(group) &&
-        group.type !in parameters.disabledTrackTypes
-      ) {
-        intentHandler.onPlayerIntent(
-          PlayerIntent.SelectTrack(kind, PlayerIntent.FORMAT_ID_AUTO),
-        )
-      }
+    for (intent in resolveTrackSelectionIntents(parameters, lastSelectionParameters, groupKinds)) {
+      intentHandler.onPlayerIntent(intent)
     }
     lastSelectionParameters = parameters
     return Futures.immediateVoidFuture()
@@ -340,23 +316,12 @@ class MpvMedia3Player(
   }
 
   private fun buildTracks(tracks: List<PlayerTrack>): Tracks {
-    if (tracks.isEmpty()) {
-      groupKinds = emptyMap()
-      return Tracks.EMPTY
-    }
-    val groups = mutableListOf<Tracks.Group>()
-    val kinds = mutableMapOf<TrackGroup, TrackKind>()
-    for (kind in TrackKind.entries) {
-      val ofKind = tracks.filter { it.kind == kind }
-      if (ofKind.isEmpty()) continue
-      val formats = ofKind.map { it.toFormat() }.toTypedArray()
-      val group = TrackGroup(*formats)
-      val selected = BooleanArray(ofKind.size) { ofKind[it].isSelected }
-      groups += Tracks.Group(group, /* adaptiveSupported= */ false, handledTrackSupport(ofKind.size), selected)
-      kinds[group] = kind
-    }
+    if (tracks == lastTrackSource) return cachedTracks
+    lastTrackSource = tracks
+    val (built, kinds) = buildMedia3Tracks(tracks)
     groupKinds = kinds
-    return Tracks(groups)
+    cachedTracks = built
+    return built
   }
 
   // Preserve Media3's IntDef across Kotlin's dynamically constructed array boundary.
@@ -422,6 +387,118 @@ class MpvMedia3Player(
   private companion object {
     const val MEDIA_ITEM_UID = "mpv-media-item"
     const val SEEK_TOLERANCE_MS = 1500L
+  }
+}
+
+@UnstableApi
+internal fun buildMedia3Tracks(
+  tracks: List<PlayerTrack>,
+): Pair<Tracks, Map<TrackGroup, TrackKind>> {
+  if (tracks.isEmpty()) return Tracks.EMPTY to emptyMap()
+  val groups = mutableListOf<Tracks.Group>()
+  val kinds = mutableMapOf<TrackGroup, TrackKind>()
+  // Media3 forbids combining tracks with different languages, role flags, or
+  // MIME types in one TrackGroup; give each distinct track its own TrackGroup.
+  for (track in tracks) {
+    val group = TrackGroup("${track.kind.name}-${track.mpvId}", track.toMedia3Format())
+    groups += Tracks.Group(
+      group,
+      /* adaptiveSupported= */ false,
+      handledMedia3Support(1),
+      booleanArrayOf(track.isSelected),
+    )
+    kinds[group] = track.kind
+  }
+  return Tracks(groups) to kinds
+}
+
+@UnstableApi
+internal fun resolveTrackSelectionIntents(
+  parameters: TrackSelectionParameters,
+  previousParameters: TrackSelectionParameters,
+  groupKinds: Map<TrackGroup, TrackKind>,
+): List<PlayerIntent.SelectTrack> {
+  val intents = mutableListOf<PlayerIntent.SelectTrack>()
+  val selectedKinds = mutableSetOf<TrackKind>()
+  for ((group, selectionOverride) in parameters.overrides) {
+    val kind = groupKinds[group] ?: media3TrackKind(group.type) ?: continue
+    val formatId = if (selectionOverride.trackIndices.isEmpty()) {
+      PlayerIntent.FORMAT_ID_DISABLED
+    } else {
+      group.getFormat(selectionOverride.trackIndices[0]).id ?: continue
+    }
+    selectedKinds += kind
+    intents += PlayerIntent.SelectTrack(kind, formatId)
+  }
+  for (disabledType in parameters.disabledTrackTypes) {
+    media3TrackKind(disabledType)?.let { kind ->
+      selectedKinds += kind
+      intents += PlayerIntent.SelectTrack(kind, PlayerIntent.FORMAT_ID_DISABLED)
+    }
+  }
+  // Aggregate per TrackKind so switching from TrackGroup A to TrackGroup B
+  // of the same kind does not emit a spurious AUTO intent for removed group A.
+  val previousOverrideKinds = buildSet {
+    for (group in previousParameters.overrides.keys) {
+      (groupKinds[group] ?: media3TrackKind(group.type))?.let(::add)
+    }
+  }
+  for (kind in previousOverrideKinds) {
+    if (kind !in selectedKinds) {
+      intents += PlayerIntent.SelectTrack(kind, PlayerIntent.FORMAT_ID_AUTO)
+    }
+  }
+  return intents
+}
+
+@C.FormatSupport
+private fun handledMedia3Support(count: Int): IntArray = IntArray(count) { C.FORMAT_HANDLED }
+
+private fun media3TrackKind(trackType: Int): TrackKind? = when (trackType) {
+  C.TRACK_TYPE_VIDEO -> TrackKind.VIDEO
+  C.TRACK_TYPE_AUDIO -> TrackKind.AUDIO
+  C.TRACK_TYPE_TEXT -> TrackKind.SUBTITLE
+  else -> null
+}
+
+private fun PlayerTrack.toMedia3Format(): Format = Format.Builder()
+  .setId(mpvId.toString())
+  .setLabel(title ?: language ?: "${kind.name.lowercase()} $mpvId")
+  .setLanguage(language)
+  .setSelectionFlags(
+    (if (isDefault) C.SELECTION_FLAG_DEFAULT else 0) or
+      (if (isForced) C.SELECTION_FLAG_FORCED else 0),
+  )
+  .setSampleMimeType(media3SampleMimeType(kind, codec))
+  .build()
+
+private fun media3SampleMimeType(kind: TrackKind, codec: String?): String = when (kind) {
+  TrackKind.VIDEO -> when (codec) {
+    "h264" -> MimeTypes.VIDEO_H264
+    "hevc", "h265" -> MimeTypes.VIDEO_H265
+    "av1" -> MimeTypes.VIDEO_AV1
+    "vp9" -> MimeTypes.VIDEO_VP9
+    "vp8" -> MimeTypes.VIDEO_VP8
+    else -> MimeTypes.VIDEO_UNKNOWN
+  }
+  TrackKind.AUDIO -> when (codec) {
+    "aac" -> MimeTypes.AUDIO_AAC
+    "opus" -> MimeTypes.AUDIO_OPUS
+    "ac3" -> MimeTypes.AUDIO_AC3
+    "eac3" -> MimeTypes.AUDIO_E_AC3
+    "flac" -> MimeTypes.AUDIO_FLAC
+    "mp3" -> MimeTypes.AUDIO_MPEG
+    "vorbis" -> MimeTypes.AUDIO_VORBIS
+    "dts" -> MimeTypes.AUDIO_DTS
+    "truehd" -> MimeTypes.AUDIO_TRUEHD
+    else -> MimeTypes.AUDIO_UNKNOWN
+  }
+  TrackKind.SUBTITLE -> when (codec) {
+    "ass", "ssa" -> MimeTypes.TEXT_SSA
+    "subrip", "srt" -> MimeTypes.APPLICATION_SUBRIP
+    "webvtt", "vtt" -> MimeTypes.TEXT_VTT
+    "hdmv_pgs_subtitle", "pgs" -> MimeTypes.APPLICATION_PGS
+    else -> MimeTypes.TEXT_UNKNOWN
   }
 }
 
