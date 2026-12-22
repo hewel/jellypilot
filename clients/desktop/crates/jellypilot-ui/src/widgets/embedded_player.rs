@@ -584,19 +584,20 @@ pub fn timeline_track<'a, Message: 'a>(
     ._boxed()
 }
 
-/// The read-only edge line of the minimal presentation: rail, real chapter
-/// and intro/credit markers, and gradient progress — no buffered layer, knob,
-/// or input. Seeking happens on the complete timeline after reveal.
+/// The read-only edge line of the minimal presentation: rail, buffered ranges,
+/// real chapter and intro/credit markers, and gradient progress — no knob or
+/// input. Seeking happens on the complete timeline after reveal.
 pub fn minimal_track<'a, Message: 'a>(
     position: f64,
     duration: f64,
+    buffered: &'a [(f64, f64)],
     chapters: &'a [f64],
     segments: &'a [(f64, f64)],
 ) -> Element<'a, Message> {
     (TimelineTrack {
         position,
         duration,
-        buffered: &[],
+        buffered,
         chapters,
         segments,
         hover: None,
