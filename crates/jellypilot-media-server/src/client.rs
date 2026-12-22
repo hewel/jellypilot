@@ -7180,6 +7180,7 @@ fn map_emby_video_library_shortcut(
   let collection_type = match item.collection_type.as_deref() {
     Some("movies") => "movies".to_string(),
     Some("tvshows") => "tvshows".to_string(),
+    Some("boxsets") => "boxsets".to_string(),
     None | Some("") | Some("mixed")
       if matches!(
         item.r#type.as_deref(),

@@ -382,7 +382,8 @@ fn start_followup(surface: &mut Surface, kernel: &mut Kernel, only_missing: bool
       }
     }
     jellypilot_core::LoadState::Ready(DetailContent::Item(item))
-      if item.item_type.eq_ignore_ascii_case("movie") =>
+      if item.item_type.eq_ignore_ascii_case("movie")
+        || item.item_type.eq_ignore_ascii_case("boxset") =>
     {
       Followup::Movie(item.id.clone())
     }
@@ -587,11 +588,28 @@ fn start_similar_load(
     };
     return Task::perform(
       async move {
-        sdk
-          .collection_items_page(op_token, item_id, 0, 100)
-          .await
-          .map(|page| page.items)
-          .map_err(|error| error.to_string())
+        const PAGE_SIZE: i32 = 100;
+        let mut all_items = Vec::new();
+        let mut start_index = 0i32;
+        loop {
+          let page = sdk
+            .collection_items_page(
+              Arc::clone(&op_token),
+              item_id.clone(),
+              start_index,
+              PAGE_SIZE,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+          let count = i32::try_from(page.items.len()).unwrap_or(0);
+          let has_more = page.has_more;
+          all_items.extend(page.items);
+          if !has_more || count == 0 {
+            break;
+          }
+          start_index = start_index.saturating_add(count);
+        }
+        Ok(all_items)
       },
       move |result| Message::Detail(DetailMessage::SimilarLoaded { token, result }),
     );
