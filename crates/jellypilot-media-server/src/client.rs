@@ -2825,6 +2825,7 @@ impl<'a> JellyfinLibrary<'a> {
         ],
         None,
       ),
+      VideoLibraryKind::BoxSets => (vec![jellyfin_api::models::BaseItemKind::BoxSet], None),
     };
 
     let response = jellyfin_api::apis::library_api::get_items(
@@ -5558,10 +5559,13 @@ fn map_video_item_detail(
   let item_kind = item.r#type?;
   if !matches!(
     item_kind,
-    jellyfin_api::models::BaseItemKind::Movie | jellyfin_api::models::BaseItemKind::Episode
+    jellyfin_api::models::BaseItemKind::Movie
+      | jellyfin_api::models::BaseItemKind::Episode
+      | jellyfin_api::models::BaseItemKind::BoxSet
   ) {
     return None;
   }
+  let is_boxset = matches!(item_kind, jellyfin_api::models::BaseItemKind::BoxSet);
 
   let metadata = jellyfin_detail_metadata(server_url, &item);
   let media_info = map_jellyfin_video_media_info(&item);
@@ -5658,13 +5662,13 @@ fn map_video_item_detail(
       .as_ref()
       .and_then(|data| data.played_percentage.flatten()),
     resume_position_seconds,
-    can_resume: resume_position_seconds.unwrap_or(0.0) > 0.0 && !played,
-    can_play: true,
+    can_resume: !is_boxset && resume_position_seconds.unwrap_or(0.0) > 0.0 && !played,
+    can_play: !is_boxset,
     artwork_image_id,
     backdrop_image_id,
     series_poster_image_id,
     logo_image_id,
-    media_info: Some(media_info),
+    media_info: (!is_boxset).then_some(media_info),
     metadata,
   })
 }
@@ -5728,6 +5732,7 @@ fn map_video_library_shortcut(
   let collection_type = match item.collection_type.flatten() {
     Some(jellyfin_api::models::CollectionType::Movies) => "movies",
     Some(jellyfin_api::models::CollectionType::Tvshows) => "tvshows",
+    Some(jellyfin_api::models::CollectionType::Boxsets) => "boxsets",
     None | Some(jellyfin_api::models::CollectionType::Unknown)
       if matches!(
         item.r#type,
@@ -6155,6 +6160,7 @@ fn emby_browse_items_query(query: EmbyBrowseItemsQuery) -> Vec<(&'static str, St
     VideoLibraryKind::Movies => "Movie",
     VideoLibraryKind::TvShows => "Series",
     VideoLibraryKind::Mixed => "Movie,Series",
+    VideoLibraryKind::BoxSets => "BoxSet",
   };
   let mut params = vec![
     ("StartIndex", query.start_index.to_string()),
@@ -7004,9 +7010,10 @@ fn map_emby_video_item_detail(
   server_url: &str,
   item: emby_api::models::BaseItemDto,
 ) -> Option<VideoItemDetail> {
-  if !matches!(item.r#type.as_deref()?, "Movie" | "Episode") {
+  if !matches!(item.r#type.as_deref()?, "Movie" | "Episode" | "BoxSet") {
     return None;
   }
+  let is_boxset = item.r#type.as_deref() == Some("BoxSet");
 
   let metadata = emby_detail_metadata(server_url, &item);
   let media_info = map_emby_video_media_info(&item);
@@ -7103,13 +7110,13 @@ fn map_emby_video_item_detail(
     favorite: user_data.and_then(|data| data.is_favorite).unwrap_or(false),
     played_percentage: user_data.and_then(|data| data.played_percentage.flatten()),
     resume_position_seconds,
-    can_resume: resume_position_seconds.unwrap_or(0.0) > 0.0 && !played,
-    can_play: true,
+    can_resume: !is_boxset && resume_position_seconds.unwrap_or(0.0) > 0.0 && !played,
+    can_play: !is_boxset,
     artwork_image_id,
     backdrop_image_id,
     logo_image_id,
     series_poster_image_id,
-    media_info: Some(media_info),
+    media_info: (!is_boxset).then_some(media_info),
     metadata,
   })
 }

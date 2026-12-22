@@ -30,6 +30,7 @@ detail-cast = 主演
 detail-cast-heading = 演职阵容
 detail-no-cast = 暂无演职人员信息。
 detail-no-similar = 暂无相似推荐。
+detail-collection-items = 此合集中的内容
 detail-video = 视频
 detail-audio = 音频
 detail-subtitles = 字幕

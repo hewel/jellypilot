@@ -1535,17 +1535,20 @@ fn similar_section(
   skeleton_phase: f32,
   reduced_motion: bool,
 ) -> Element<'_, Message> {
-  let items = match &state
-    .full
-    .as_ref()
-    .expect("FullUi required")
-    .detail
-    .data
-    .similar_items
-  {
+  let detail_data = &state.full.as_ref().expect("FullUi required").detail.data;
+  let is_boxset = matches!(
+    &detail_data.content,
+    LoadState::Ready(DetailContent::Item(item)) if item.item_type.eq_ignore_ascii_case("BoxSet")
+  );
+  let heading = state.t(if is_boxset {
+    "detail-collection-items"
+  } else {
+    "detail-similar"
+  });
+  let items = match &detail_data.similar_items {
     LoadState::Loading => {
       return column![
-        section_title(state.palette(), state.t("detail-similar")),
+        section_title(state.palette(), heading),
         similar_skeletons(skeleton_phase, reduced_motion),
       ]
       .spacing(TOKENS.spacing.s3)
@@ -1554,7 +1557,7 @@ fn similar_section(
     LoadState::Ready(items) if !items.is_empty() => items,
     LoadState::Failed(error) => {
       return column![
-        section_title(state.palette(), state.t("detail-similar")),
+        section_title(state.palette(), heading),
         retryable_surface(
           state.palette(),
           state.kernel.locale,
@@ -1567,7 +1570,7 @@ fn similar_section(
     }
     LoadState::Idle | LoadState::Ready(_) => {
       return column![
-        section_title(state.palette(), state.t("detail-similar")),
+        section_title(state.palette(), heading),
         status_surface(state.palette(), state.t("detail-no-similar")),
       ]
       .spacing(14)
@@ -1584,12 +1587,9 @@ fn similar_section(
     .direction(Direction::Horizontal(Scrollbar::new()))
     .height(SIMILAR_SCROLL_HEIGHT)
     .style(jellypilot_ui::theme::scrollable);
-  column![
-    section_title(state.palette(), state.t("detail-similar")),
-    cards
-  ]
-  .spacing(14)
-  .boxed()
+  column![section_title(state.palette(), heading), cards]
+    .spacing(14)
+    .boxed()
 }
 
 fn similar_card<'a>(

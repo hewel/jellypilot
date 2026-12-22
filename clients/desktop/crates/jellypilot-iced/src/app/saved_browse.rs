@@ -374,6 +374,7 @@ fn open_save(state: &mut State) -> Task<AppMessage> {
   let collection_type = match shortcut.collection_type.as_str() {
     "movies" => VideoLibraryKind::Movies,
     "tvshows" => VideoLibraryKind::TvShows,
+    "boxsets" => VideoLibraryKind::BoxSets,
     "mixed" => VideoLibraryKind::Mixed,
     _ => return Task::none(),
   };

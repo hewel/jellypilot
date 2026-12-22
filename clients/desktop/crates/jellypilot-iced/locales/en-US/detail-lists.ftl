@@ -30,6 +30,7 @@ detail-cast = Cast
 detail-cast-heading = Cast
 detail-no-cast = No cast information available.
 detail-no-similar = No similar titles available.
+detail-collection-items = In this collection
 detail-video = Video
 detail-audio = Audio
 detail-subtitles = Subtitles

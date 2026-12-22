@@ -81,6 +81,8 @@ pub fn library_kind(collection_type: &str) -> VideoLibraryKind {
     if collection_type.eq_ignore_ascii_case("tvshows") || collection_type.eq_ignore_ascii_case("tv")
     {
         VideoLibraryKind::TvShows
+    } else if collection_type.eq_ignore_ascii_case("boxsets") {
+        VideoLibraryKind::BoxSets
     } else if collection_type.eq_ignore_ascii_case("mixed")
         || collection_type.eq_ignore_ascii_case("unknown")
         || collection_type.trim().is_empty()

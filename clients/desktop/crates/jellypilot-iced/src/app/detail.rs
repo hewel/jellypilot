@@ -574,6 +574,28 @@ fn start_similar_load(
     return Task::none();
   };
   surface.data.similar_items = jellypilot_core::LoadState::Loading;
+  let is_boxset = matches!(
+    &surface.data.content,
+    jellypilot_core::LoadState::Ready(DetailContent::Item(item))
+      if item.item_type.eq_ignore_ascii_case("BoxSet")
+  );
+  if is_boxset {
+    let sdk = Arc::clone(&kernel.sdk);
+    let Ok(op_token) = sdk.new_operation_token() else {
+      surface.data.similar_items = jellypilot_core::LoadState::Failed(UiText::new(SIMILAR_FAILURE));
+      return Task::none();
+    };
+    return Task::perform(
+      async move {
+        sdk
+          .collection_items_page(op_token, item_id, 0, 100)
+          .await
+          .map(|page| page.items)
+          .map_err(|error| error.to_string())
+      },
+      move |result| Message::Detail(DetailMessage::SimilarLoaded { token, result }),
+    );
+  }
   let Some(client) = kernel.client.as_ref().map(Arc::clone) else {
     surface.data.similar_items = jellypilot_core::LoadState::Failed(UiText::new(SIMILAR_FAILURE));
     return Task::none();
