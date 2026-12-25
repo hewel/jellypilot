@@ -91,10 +91,18 @@ class MpvMedia3Player(
 
   override fun onSnapshot(snapshot: PlayerSnapshot) {
     applicationHandler.post {
+      val mediaChanged =
+        this.snapshot.generation != snapshot.generation || snapshot.status == PlayerStatus.IDLE
+      if (mediaChanged) {
+        lastSelectionParameters = TrackSelectionParameters.DEFAULT
+        groupKinds = emptyMap()
+        lastTrackSource = emptyList()
+        cachedTracks = Tracks.EMPTY
+      }
       // Accepted intents may still be revoked by the business owner before
       // reaching mpv. Optimism belongs only to this eligible live generation.
-      if (this.snapshot.generation != snapshot.generation || !snapshot.admissionEligible ||
-        snapshot.status == PlayerStatus.IDLE || snapshot.status == PlayerStatus.ENDED || snapshot.error != null) {
+      if (mediaChanged || !snapshot.admissionEligible ||
+        snapshot.status == PlayerStatus.ENDED || snapshot.error != null) {
         pendingPlayWhenReady = null
         pendingSeekPositionMs = null
       }
@@ -277,7 +285,7 @@ class MpvMedia3Player(
     for (intent in resolveTrackSelectionIntents(parameters, lastSelectionParameters, groupKinds)) {
       intentHandler.onPlayerIntent(intent)
     }
-    lastSelectionParameters = parameters
+    lastSelectionParameters = sanitizeSelectionParameters(parameters, groupKinds)
     return Futures.immediateVoidFuture()
   }
 
@@ -324,70 +332,16 @@ class MpvMedia3Player(
     return built
   }
 
-  // Preserve Media3's IntDef across Kotlin's dynamically constructed array boundary.
-  @C.FormatSupport
-  private fun handledTrackSupport(count: Int): IntArray = IntArray(count) { C.FORMAT_HANDLED }
-
-  private fun PlayerTrack.toFormat(): Format {
-    val builder = Format.Builder()
-      .setId(mpvId.toString())
-      .setLabel(title ?: language ?: "${kind.name.lowercase()} $mpvId")
-      .setLanguage(language)
-      .setSelectionFlags(
-        (if (isDefault) C.SELECTION_FLAG_DEFAULT else 0) or
-          (if (isForced) C.SELECTION_FLAG_FORCED else 0),
-      )
-      .setSampleMimeType(sampleMimeType(kind, codec))
-    return builder.build()
-  }
-
-  private fun sampleMimeType(kind: TrackKind, codec: String?): String = when (kind) {
-    TrackKind.VIDEO -> when (codec) {
-      "h264", "avc", "avc1" -> MimeTypes.VIDEO_H264
-      "hevc", "h265", "hvc1", "hev1" -> MimeTypes.VIDEO_H265
-      "av1", "av01" -> MimeTypes.VIDEO_AV1
-      "vp9" -> MimeTypes.VIDEO_VP9
-      "vp8" -> MimeTypes.VIDEO_VP8
-      "mpeg2video", "mpeg2" -> MimeTypes.VIDEO_MPEG2
-      else -> "video/x-unknown"
-    }
-
-    TrackKind.AUDIO -> when (codec) {
-      "aac" -> MimeTypes.AUDIO_AAC
-      "ac3" -> MimeTypes.AUDIO_AC3
-      "eac3", "ec-3" -> MimeTypes.AUDIO_E_AC3
-      "truehd" -> MimeTypes.AUDIO_TRUEHD
-      "dts" -> MimeTypes.AUDIO_DTS
-      "flac" -> MimeTypes.AUDIO_FLAC
-      "opus" -> MimeTypes.AUDIO_OPUS
-      "mp3", "mp3float" -> MimeTypes.AUDIO_MPEG
-      "vorbis" -> MimeTypes.AUDIO_VORBIS
-      else -> "audio/x-unknown"
-    }
-
-    TrackKind.SUBTITLE -> when (codec) {
-      "ass", "ssa" -> MimeTypes.TEXT_SSA
-      "srt", "subrip" -> MimeTypes.APPLICATION_SUBRIP
-      "webvtt", "vtt" -> MimeTypes.TEXT_VTT
-      "pgs", "hdmv_pgs_subtitle" -> MimeTypes.APPLICATION_PGS
-      "dvd_subtitle", "vobsub" -> MimeTypes.APPLICATION_VOBSUB
-      else -> "text/x-unknown"
-    }
-  }
-
-  private fun groupKindFromType(trackType: Int): TrackKind? = trackKindFromTrackType(trackType)
-
-  private fun trackKindFromTrackType(trackType: Int): TrackKind? = when (trackType) {
-    C.TRACK_TYPE_VIDEO -> TrackKind.VIDEO
-    C.TRACK_TYPE_AUDIO -> TrackKind.AUDIO
-    C.TRACK_TYPE_TEXT -> TrackKind.SUBTITLE
-    else -> null
-  }
-
   private companion object {
     const val MEDIA_ITEM_UID = "mpv-media-item"
     const val SEEK_TOLERANCE_MS = 1500L
   }
+}
+
+private sealed interface EffectiveTrackSelection {
+  data object Auto : EffectiveTrackSelection
+  data object Disabled : EffectiveTrackSelection
+  data class Selected(val formatId: String) : EffectiveTrackSelection
 }
 
 @UnstableApi
@@ -418,39 +372,94 @@ internal fun resolveTrackSelectionIntents(
   previousParameters: TrackSelectionParameters,
   groupKinds: Map<TrackGroup, TrackKind>,
 ): List<PlayerIntent.SelectTrack> {
+  val previousSelections = effectiveTrackSelections(
+    parameters = previousParameters,
+    groupKinds = groupKinds,
+    allowUnknownGroups = true,
+  )
+  val nextSelections = effectiveTrackSelections(
+    parameters = parameters,
+    groupKinds = groupKinds,
+    allowUnknownGroups = false,
+  )
   val intents = mutableListOf<PlayerIntent.SelectTrack>()
-  val selectedKinds = mutableSetOf<TrackKind>()
-  for ((group, selectionOverride) in parameters.overrides) {
-    val kind = groupKinds[group] ?: media3TrackKind(group.type) ?: continue
-    val formatId = if (selectionOverride.trackIndices.isEmpty()) {
-      PlayerIntent.FORMAT_ID_DISABLED
-    } else {
-      group.getFormat(selectionOverride.trackIndices[0]).id ?: continue
+  for (kind in TrackKind.entries) {
+    val previous = previousSelections[kind] ?: EffectiveTrackSelection.Auto
+    val next = nextSelections[kind] ?: EffectiveTrackSelection.Auto
+    if (next == previous) continue
+    val formatId = when (next) {
+      EffectiveTrackSelection.Auto -> PlayerIntent.FORMAT_ID_AUTO
+      EffectiveTrackSelection.Disabled -> PlayerIntent.FORMAT_ID_DISABLED
+      is EffectiveTrackSelection.Selected -> next.formatId
     }
-    selectedKinds += kind
     intents += PlayerIntent.SelectTrack(kind, formatId)
-  }
-  for (disabledType in parameters.disabledTrackTypes) {
-    media3TrackKind(disabledType)?.let { kind ->
-      selectedKinds += kind
-      intents += PlayerIntent.SelectTrack(kind, PlayerIntent.FORMAT_ID_DISABLED)
-    }
-  }
-  // Aggregate per TrackKind so switching from TrackGroup A to TrackGroup B
-  // of the same kind does not emit a spurious AUTO intent for removed group A.
-  val previousOverrideKinds = buildSet {
-    for (group in previousParameters.overrides.keys) {
-      (groupKinds[group] ?: media3TrackKind(group.type))?.let(::add)
-    }
-  }
-  for (kind in previousOverrideKinds) {
-    if (kind !in selectedKinds) {
-      intents += PlayerIntent.SelectTrack(kind, PlayerIntent.FORMAT_ID_AUTO)
-    }
   }
   return intents
 }
 
+@UnstableApi
+private fun effectiveTrackSelections(
+  parameters: TrackSelectionParameters,
+  groupKinds: Map<TrackGroup, TrackKind>,
+  allowUnknownGroups: Boolean,
+): Map<TrackKind, EffectiveTrackSelection> {
+  val selections = mutableMapOf<TrackKind, EffectiveTrackSelection>()
+  // Per Media3's TrackSelectionParameters contract, disabledTrackTypes takes
+  // precedence over any TrackSelectionOverride targeting the same track kind.
+  val disabledKinds = buildSet {
+    for (disabledType in parameters.disabledTrackTypes) {
+      media3TrackKind(disabledType)?.let(::add)
+    }
+  }
+  for (kind in disabledKinds) {
+    selections[kind] = EffectiveTrackSelection.Disabled
+  }
+
+  fun recordOverride(group: TrackGroup, kind: TrackKind) {
+    if (kind in disabledKinds) return
+    val selectionOverride = parameters.overrides[group] ?: return
+    if (selectionOverride.trackIndices.isEmpty()) {
+      selections.putIfAbsent(kind, EffectiveTrackSelection.Disabled)
+      return
+    }
+    val trackIndex = selectionOverride.trackIndices[0]
+    if (trackIndex !in 0 until group.length) return
+    val formatId = group.getFormat(trackIndex).id ?: return
+    if (selections[kind] !is EffectiveTrackSelection.Selected) {
+      selections[kind] = EffectiveTrackSelection.Selected(formatId)
+    }
+  }
+
+  // Visit current groups in track order so multiple overrides for the same
+  // TrackKind resolve deterministically instead of depending on HashMap order.
+  for ((group, kind) in groupKinds) {
+    recordOverride(group, kind)
+  }
+  if (allowUnknownGroups) {
+    for (group in parameters.overrides.keys) {
+      if (group in groupKinds) continue
+      val kind = media3TrackKind(group.type) ?: continue
+      recordOverride(group, kind)
+    }
+  }
+  return selections
+}
+
+@UnstableApi
+private fun sanitizeSelectionParameters(
+  parameters: TrackSelectionParameters,
+  groupKinds: Map<TrackGroup, TrackKind>,
+): TrackSelectionParameters {
+  val staleGroups = parameters.overrides.keys.filter { it !in groupKinds }
+  if (staleGroups.isEmpty()) return parameters
+  val builder = parameters.buildUpon()
+  for (group in staleGroups) {
+    builder.clearOverride(group)
+  }
+  return builder.build()
+}
+
+// Preserve Media3's IntDef across Kotlin's dynamically constructed array boundary.
 @C.FormatSupport
 private fun handledMedia3Support(count: Int): IntArray = IntArray(count) { C.FORMAT_HANDLED }
 
@@ -474,30 +483,32 @@ private fun PlayerTrack.toMedia3Format(): Format = Format.Builder()
 
 private fun media3SampleMimeType(kind: TrackKind, codec: String?): String = when (kind) {
   TrackKind.VIDEO -> when (codec) {
-    "h264" -> MimeTypes.VIDEO_H264
-    "hevc", "h265" -> MimeTypes.VIDEO_H265
-    "av1" -> MimeTypes.VIDEO_AV1
+    "h264", "avc", "avc1" -> MimeTypes.VIDEO_H264
+    "hevc", "h265", "hvc1", "hev1" -> MimeTypes.VIDEO_H265
+    "av1", "av01" -> MimeTypes.VIDEO_AV1
     "vp9" -> MimeTypes.VIDEO_VP9
     "vp8" -> MimeTypes.VIDEO_VP8
+    "mpeg2video", "mpeg2" -> MimeTypes.VIDEO_MPEG2
     else -> MimeTypes.VIDEO_UNKNOWN
   }
   TrackKind.AUDIO -> when (codec) {
     "aac" -> MimeTypes.AUDIO_AAC
-    "opus" -> MimeTypes.AUDIO_OPUS
     "ac3" -> MimeTypes.AUDIO_AC3
-    "eac3" -> MimeTypes.AUDIO_E_AC3
-    "flac" -> MimeTypes.AUDIO_FLAC
-    "mp3" -> MimeTypes.AUDIO_MPEG
-    "vorbis" -> MimeTypes.AUDIO_VORBIS
-    "dts" -> MimeTypes.AUDIO_DTS
+    "eac3", "ec-3" -> MimeTypes.AUDIO_E_AC3
     "truehd" -> MimeTypes.AUDIO_TRUEHD
+    "dts" -> MimeTypes.AUDIO_DTS
+    "flac" -> MimeTypes.AUDIO_FLAC
+    "opus" -> MimeTypes.AUDIO_OPUS
+    "mp3", "mp3float" -> MimeTypes.AUDIO_MPEG
+    "vorbis" -> MimeTypes.AUDIO_VORBIS
     else -> MimeTypes.AUDIO_UNKNOWN
   }
   TrackKind.SUBTITLE -> when (codec) {
     "ass", "ssa" -> MimeTypes.TEXT_SSA
-    "subrip", "srt" -> MimeTypes.APPLICATION_SUBRIP
+    "srt", "subrip" -> MimeTypes.APPLICATION_SUBRIP
     "webvtt", "vtt" -> MimeTypes.TEXT_VTT
-    "hdmv_pgs_subtitle", "pgs" -> MimeTypes.APPLICATION_PGS
+    "pgs", "hdmv_pgs_subtitle" -> MimeTypes.APPLICATION_PGS
+    "dvd_subtitle", "vobsub" -> MimeTypes.APPLICATION_VOBSUB
     else -> MimeTypes.TEXT_UNKNOWN
   }
 }

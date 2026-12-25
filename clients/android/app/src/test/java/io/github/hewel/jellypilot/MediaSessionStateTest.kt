@@ -3,7 +3,11 @@ package io.github.hewel.jellypilot
 import android.app.Application
 import android.os.Looper
 import android.view.Surface
+import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import io.github.hewel.jellypilot.player.*
 import org.junit.Assert.*
@@ -63,10 +67,100 @@ class MediaSessionStateTest {
     assertFalse(player.isCurrentMediaItemSeekable)
   }
 
-  private fun withPlayer(accepted: Boolean = true, test: (SnapshotHost, MpvMedia3Player) -> Unit) {
+  @Test fun trackSelectionParametersResetAcrossGenerationSwitchAndIdle() {
+    val recorded = mutableListOf<PlayerIntent>()
+    val episodeOneTracks = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, true),
+      PlayerTrack(2, TrackKind.AUDIO, "Japanese", "jpn", "opus", false, false, false, false),
+      PlayerTrack(1, TrackKind.SUBTITLE, "English", "eng", "subrip", true, false, false, true),
+    )
+    val episodeTwoTracks = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "French", "fra", "ac3", true, false, false, true),
+      PlayerTrack(1, TrackKind.SUBTITLE, "Spanish", "spa", "ass", false, false, false, false),
+    )
+
+    withPlayer(onIntent = { recorded += it }) { host, player ->
+      host.publish(host.snapshot.copy(tracks = episodeOneTracks))
+      val ep1Audio2 = player.currentTracks.groups.first {
+        it.type == C.TRACK_TYPE_AUDIO && it.getTrackFormat(0).id == "2"
+      }.mediaTrackGroup
+
+      val ep1Selection = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(ep1Audio2, 0))
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        .build()
+      player.trackSelectionParameters = ep1Selection
+      ShadowLooper.idleMainLooper()
+      assertEquals(ep1Selection, player.trackSelectionParameters)
+      assertEquals(
+        listOf(
+          PlayerIntent.SelectTrack(TrackKind.AUDIO, "2"),
+          PlayerIntent.SelectTrack(TrackKind.SUBTITLE, PlayerIntent.FORMAT_ID_DISABLED),
+        ),
+        recorded,
+      )
+      recorded.clear()
+
+      // Moving to the next generation clears prior overrides/disables and track cache.
+      host.publish(
+        host.snapshot.copy(
+          generation = 2,
+          mediaId = "episode-two",
+          tracks = episodeTwoTracks,
+        ),
+      )
+      assertEquals(TrackSelectionParameters.DEFAULT, player.trackSelectionParameters)
+
+      // Applying episode 1's stale TrackGroup override on episode 2 emits no intent.
+      player.trackSelectionParameters = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(ep1Audio2, 0))
+        .build()
+      ShadowLooper.idleMainLooper()
+      assertEquals(emptyList<PlayerIntent>(), recorded)
+      assertEquals(TrackSelectionParameters.DEFAULT, player.trackSelectionParameters)
+
+      // Selecting episode 2's subtitle emits only the subtitle selection (no leaked audio intent).
+      val ep2Sub1 = player.currentTracks.groups.first {
+        it.type == C.TRACK_TYPE_TEXT && it.getTrackFormat(0).id == "1"
+      }.mediaTrackGroup
+      val ep2Selection = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(ep2Sub1, 0))
+        .build()
+      player.trackSelectionParameters = ep2Selection
+      ShadowLooper.idleMainLooper()
+      assertEquals(listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, "1")), recorded)
+      recorded.clear()
+
+      // Transitioning to IDLE also resets track selection parameters and cached tracks.
+      host.publish(host.snapshot.copy(status = PlayerStatus.IDLE, tracks = emptyList()))
+      assertEquals(TrackSelectionParameters.DEFAULT, player.trackSelectionParameters)
+      assertEquals(Tracks.EMPTY, player.currentTracks)
+
+      // Reloading after IDLE starts clean without leaking the prior subtitle override.
+      host.publish(host.snapshot.copy(status = PlayerStatus.READY, tracks = episodeTwoTracks))
+      assertEquals(TrackSelectionParameters.DEFAULT, player.trackSelectionParameters)
+      val ep2Audio1 = player.currentTracks.groups.first {
+        it.type == C.TRACK_TYPE_AUDIO && it.getTrackFormat(0).id == "1"
+      }.mediaTrackGroup
+      player.trackSelectionParameters = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(ep2Audio1, 0))
+        .build()
+      ShadowLooper.idleMainLooper()
+      assertEquals(listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, "1")), recorded)
+    }
+  }
+
+  private fun withPlayer(
+    accepted: Boolean = true,
+    onIntent: (PlayerIntent) -> Unit = {},
+    test: (SnapshotHost, MpvMedia3Player) -> Unit,
+  ) {
     val host = SnapshotHost()
     val player = MpvMedia3Player(host, Looper.getMainLooper(), object : PlayerIntentHandler {
-      override fun onPlayerIntent(intent: PlayerIntent) = accepted
+      override fun onPlayerIntent(intent: PlayerIntent): Boolean {
+        onIntent(intent)
+        return accepted
+      }
     })
     ShadowLooper.idleMainLooper()
     try { test(host, player) } finally { player.release(); ShadowLooper.idleMainLooper() }
