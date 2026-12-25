@@ -719,6 +719,7 @@ pub fn embedded(state: &State) -> Element<'_, Message> {
               container(cinema::minimal_track(
                 position.clamp(0.0, duration),
                 duration,
+                embedded_player::buffered_ranges(state),
                 embedded_player::chapter_times(state),
                 embedded_player::intro_ranges(state),
               ))

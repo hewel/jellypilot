@@ -278,15 +278,18 @@ pub(super) fn buffered_ranges(state: &State) -> &[(f64, f64)] {
     })
 }
 
-pub(super) fn active(state: &State) -> bool {
-  crate::embedded::enabled()
-    && !super::pip::active(state)
+fn surface_active(state: &State) -> bool {
+  !super::pip::active(state)
     && state.shell.images_visible
     && state.shell.window_id.is_some()
     && state.playback.view.lifecycle.playback_active
     && (state.shell.destination == Destination::NowPlaying
       || state.shell.player_fullscreen
       || state.app_mode() == AppMode::ControlOnly)
+}
+
+pub(super) fn active(state: &State) -> bool {
+  crate::embedded::enabled() && surface_active(state)
 }
 
 fn presentation_active(state: &State) -> bool {
@@ -318,12 +321,20 @@ pub(super) fn controls_blocked(state: &State) -> bool {
     || menu_open(state)
 }
 
+fn controls_visible_when(state: &State, embedded_active: bool) -> bool {
+  !embedded_active || state.shell.embedded_player.visible || held(state)
+}
+
+fn minimal_visible_when(state: &State, embedded_active: bool) -> bool {
+  !controls_visible_when(state, embedded_active) && state.shell.embedded_player.minimal_visible()
+}
+
 pub(super) fn controls_visible(state: &State) -> bool {
-  !active(state) || state.shell.embedded_player.visible || held(state)
+  controls_visible_when(state, active(state))
 }
 
 pub(super) fn minimal_visible(state: &State) -> bool {
-  !controls_visible(state) && state.shell.embedded_player.minimal_visible()
+  minimal_visible_when(state, active(state))
 }
 
 pub(super) fn back_visible(state: &State) -> bool {
@@ -394,11 +405,16 @@ pub(super) fn reveal_for_focus(state: &mut State) {
 }
 
 pub(super) fn reconcile(state: &mut State) {
+  reconcile_with(state, crate::embedded::enabled(), Instant::now());
+}
+
+fn reconcile_with(state: &mut State, embedded_enabled: bool, now: Instant) {
   observe_replacement(
     &mut state.shell.embedded_player,
     state.playback.view.lifecycle.replacement_generation,
   );
-  let active = presentation_active(state);
+  let embedded_active = embedded_enabled && surface_active(state);
+  let active = embedded_active || (state.tv_mode() && super::tv::player::active(state));
   if !active || controls_blocked(state) || state.playback.view.now_playing.is_none() {
     state.shell.embedded_player.options_open = false;
     close_volume(state);
@@ -417,13 +433,7 @@ pub(super) fn reconcile(state: &mut State) {
     .now_playing
     .as_ref()
     .is_some_and(|playing| playing.paused);
-  reconcile_surface(
-    &mut state.shell.embedded_player,
-    active,
-    held,
-    paused,
-    Instant::now(),
-  );
+  reconcile_surface(&mut state.shell.embedded_player, active, held, paused, now);
   let blocked = state.shell.settings_open
     || state.shell.account_popover_open
     || super::accounts::blocking_modal(&state.accounts)
@@ -433,18 +443,20 @@ pub(super) fn reconcile(state: &mut State) {
     state.shell.embedded_player.information = None;
   }
   // Information keeps its statistics demand while the rest of the chrome is
-  // allowed to auto-hide; buffer-only sampling still follows the controls.
-  let visible = active
-    && ((!state.tv_mode() && controls_visible(state))
-      || state.shell.embedded_player.information_open)
-    && !blocked;
+  // allowed to auto-hide; buffer-only sampling follows either Complete or
+  // Minimal timeline visibility on desktop.
+  let timeline_visible = !state.tv_mode()
+    && (controls_visible_when(state, embedded_active)
+      || minimal_visible_when(state, embedded_active));
+  let visible =
+    active && (timeline_visible || state.shell.embedded_player.information_open) && !blocked;
   let generation = state.playback.view.lifecycle.replacement_generation;
   let replacing = state.playback.view.lifecycle.replacing;
   reconcile_observation(
     &mut state.shell.embedded_player,
     visible && !replacing,
     generation,
-    Instant::now(),
+    now,
   );
   let surface = &mut state.shell.embedded_player;
   let queue_open = active && state.playback.queue_menu_open;
@@ -798,10 +810,21 @@ fn close_volume(state: &mut State) {
 }
 
 pub(super) fn update(state: &mut State, message: Message) -> Task<AppMessage> {
-  if !presentation_active(state) && !matches!(message, Message::InformationDismissed) {
+  update_with(state, message, crate::embedded::enabled(), Instant::now())
+}
+
+fn update_with(
+  state: &mut State,
+  message: Message,
+  embedded_enabled: bool,
+  now: Instant,
+) -> Task<AppMessage> {
+  let embedded_active = embedded_enabled && surface_active(state);
+  let presentation_active =
+    embedded_active || (state.tv_mode() && super::tv::player::active(state));
+  if !presentation_active && !matches!(message, Message::InformationDismissed) {
     return Task::none();
   }
-  let now = Instant::now();
   match message {
     Message::SeekPreviewLoaded(completion) => seek_preview::settle(state, completion),
     Message::DecodedPreviewReady => seek_preview::decoded_ready(state),
@@ -943,8 +966,8 @@ pub(super) fn update(state: &mut State, message: Message) -> Task<AppMessage> {
         state.shell.embedded_player.seek_hover = None;
         return Task::none();
       }
-      if !active(state)
-        || !controls_visible(state)
+      if !embedded_active
+        || !controls_visible_when(state, embedded_active)
         || input_blocked(state)
         || state.playback.view.lifecycle.replacing
       {
@@ -1251,5 +1274,328 @@ mod tests {
       AppMessage::EmbeddedPlayer(Message::InformationDismissed),
     );
     assert!(!information_open(&s));
+  }
+
+  fn desktop_embedded_state() -> State {
+    let mut s = crate::app::update::tests::active_intro_prompt_state();
+    s.shell.window_id = Some(iced::window::Id::unique());
+    s.shell.images_visible = true;
+    s.shell.destination = Destination::NowPlaying;
+    assert!(!s.tv_mode());
+    assert!(surface_active(&s));
+    s
+  }
+
+  #[test]
+  fn complete_to_minimal_and_back_preserves_buffer_observation_without_churn() {
+    let mut s = desktop_embedded_state();
+    let t0 = Instant::now();
+    reconcile_with(&mut s, true, t0);
+    assert!(controls_visible_when(&s, true));
+    assert!(!minimal_visible_when(&s, true));
+    let initial = s
+      .shell
+      .embedded_player
+      .observation
+      .expect("Complete chrome should start buffer observation");
+    assert!(!initial.information);
+    assert_eq!(initial.token, t0);
+    assert_eq!(
+      initial.generation,
+      s.playback.view.lifecycle.replacement_generation
+    );
+
+    drop(update_with(
+      &mut s,
+      Message::BufferSampled {
+        token: initial.token,
+        ranges: vec![(0.0, 45.0), (60.0, 90.0)],
+      },
+      true,
+      t0,
+    ));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 45.0), (60.0, 90.0)]);
+
+    // Expire Complete controls into Minimal; observation and samples must stay intact.
+    let idle_deadline = s
+      .shell
+      .embedded_player
+      .idle_deadline
+      .expect("Complete chrome should arm idle hide timer");
+    let t1 = t0 + IDLE;
+    drop(update_with(&mut s, Message::Wake(idle_deadline), true, t1));
+    reconcile_with(&mut s, true, t1);
+    assert!(!controls_visible_when(&s, true));
+    assert!(minimal_visible_when(&s, true));
+    assert_eq!(s.shell.embedded_player.observation, Some(initial));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 45.0), (60.0, 90.0)]);
+
+    // Ongoing samples continue updating while Minimal is visible.
+    let t1_sample = t1 + Duration::from_secs(1);
+    drop(update_with(
+      &mut s,
+      Message::BufferSampled {
+        token: initial.token,
+        ranges: vec![(0.0, 55.0)],
+      },
+      true,
+      t1_sample,
+    ));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 55.0)]);
+
+    // Returning from Minimal to Complete keeps the same observation token.
+    let t2 = t1 + Duration::from_secs(2);
+    drop(update_with(
+      &mut s,
+      Message::PointerMoved {
+        position: iced::Point::new(100.0, 680.0),
+        bounds: iced::Size::new(1280.0, 720.0),
+        controls_height: 120.0,
+      },
+      true,
+      t2,
+    ));
+    reconcile_with(&mut s, true, t2);
+    assert!(controls_visible_when(&s, true));
+    assert!(!minimal_visible_when(&s, true));
+    assert_eq!(s.shell.embedded_player.observation, Some(initial));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 55.0)]);
+
+    // Leaving the window enters Minimal immediately without token churn or clearing.
+    let t3 = t2 + Duration::from_secs(1);
+    drop(update_with(&mut s, Message::PointerLeft, true, t3));
+    reconcile_with(&mut s, true, t3);
+    assert!(!controls_visible_when(&s, true));
+    assert!(minimal_visible_when(&s, true));
+    assert_eq!(s.shell.embedded_player.observation, Some(initial));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 55.0)]);
+  }
+
+  #[test]
+  fn minimal_to_hidden_stops_observation_and_clears_buffered_ranges() {
+    let mut s = desktop_embedded_state();
+    let t0 = Instant::now();
+    reconcile_with(&mut s, true, t0);
+    let initial = s.shell.embedded_player.observation.unwrap();
+    drop(update_with(
+      &mut s,
+      Message::BufferSampled {
+        token: initial.token,
+        ranges: vec![(0.0, 40.0)],
+      },
+      true,
+      t0,
+    ));
+
+    let idle_deadline = s.shell.embedded_player.idle_deadline.unwrap();
+    let t1 = t0 + IDLE;
+    drop(update_with(&mut s, Message::Wake(idle_deadline), true, t1));
+    reconcile_with(&mut s, true, t1);
+    assert!(minimal_visible_when(&s, true));
+    assert_eq!(s.shell.embedded_player.observation, Some(initial));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 40.0)]);
+
+    let minimal_deadline = s
+      .shell
+      .embedded_player
+      .minimal_deadline
+      .expect("playing Minimal chrome should arm its hide timer");
+    let t2 = t1 + IDLE;
+    drop(update_with(
+      &mut s,
+      Message::Wake(minimal_deadline),
+      true,
+      t2,
+    ));
+    reconcile_with(&mut s, true, t2);
+    assert!(!controls_visible_when(&s, true));
+    assert!(!minimal_visible_when(&s, true));
+    assert!(s.shell.embedded_player.observation.is_none());
+    assert!(buffered_ranges(&s).is_empty());
+
+    // Late samples arriving after Minimal hides are ignored.
+    drop(update_with(
+      &mut s,
+      Message::BufferSampled {
+        token: initial.token,
+        ranges: vec![(0.0, 50.0)],
+      },
+      true,
+      t2,
+    ));
+    assert!(buffered_ranges(&s).is_empty());
+  }
+
+  #[test]
+  fn paused_keeps_minimal_visible_and_preserves_buffer_observation() {
+    let mut s = desktop_embedded_state();
+    let t0 = Instant::now();
+    reconcile_with(&mut s, true, t0);
+    let initial = s.shell.embedded_player.observation.unwrap();
+    drop(update_with(
+      &mut s,
+      Message::BufferSampled {
+        token: initial.token,
+        ranges: vec![(0.0, 35.0)],
+      },
+      true,
+      t0,
+    ));
+
+    s.playback.view.now_playing.as_mut().unwrap().paused = true;
+    reconcile_with(&mut s, true, t0);
+
+    let idle_deadline = s.shell.embedded_player.idle_deadline.unwrap();
+    let t1 = t0 + IDLE;
+    drop(update_with(&mut s, Message::Wake(idle_deadline), true, t1));
+    reconcile_with(&mut s, true, t1);
+    assert!(!controls_visible_when(&s, true));
+    assert!(minimal_visible_when(&s, true));
+    assert!(s.shell.embedded_player.minimal_deadline.is_none());
+    assert_eq!(s.shell.embedded_player.observation, Some(initial));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 35.0)]);
+
+    // Staying paused well past IDLE keeps Minimal and buffer observation alive.
+    let t2 = t1 + Duration::from_secs(30);
+    reconcile_with(&mut s, true, t2);
+    assert!(minimal_visible_when(&s, true));
+    assert_eq!(s.shell.embedded_player.observation, Some(initial));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 35.0)]);
+
+    // Resuming arms a fresh Minimal timer without churning the observation.
+    s.playback.view.now_playing.as_mut().unwrap().paused = false;
+    let t3 = t2 + Duration::from_secs(1);
+    reconcile_with(&mut s, true, t3);
+    assert!(minimal_visible_when(&s, true));
+    let minimal_deadline = s.shell.embedded_player.minimal_deadline.unwrap();
+    assert_eq!(s.shell.embedded_player.observation, Some(initial));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 35.0)]);
+
+    let t4 = t3 + IDLE;
+    drop(update_with(
+      &mut s,
+      Message::Wake(minimal_deadline),
+      true,
+      t4,
+    ));
+    reconcile_with(&mut s, true, t4);
+    assert!(!minimal_visible_when(&s, true));
+    assert!(s.shell.embedded_player.observation.is_none());
+    assert!(buffered_ranges(&s).is_empty());
+  }
+
+  #[test]
+  fn replacement_and_blocking_modal_clear_buffered_ranges_and_reject_stale_samples() {
+    let mut s = desktop_embedded_state();
+    let t0 = Instant::now();
+    reconcile_with(&mut s, true, t0);
+    let obs_initial = s.shell.embedded_player.observation.unwrap();
+    drop(update_with(
+      &mut s,
+      Message::BufferSampled {
+        token: obs_initial.token,
+        ranges: vec![(0.0, 42.0)],
+      },
+      true,
+      t0,
+    ));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 42.0)]);
+
+    // Enter Minimal, then open a blocking account modal: observation stops and ranges clear.
+    let idle_deadline = s.shell.embedded_player.idle_deadline.unwrap();
+    let t1 = t0 + IDLE;
+    drop(update_with(&mut s, Message::Wake(idle_deadline), true, t1));
+    reconcile_with(&mut s, true, t1);
+    assert!(minimal_visible_when(&s, true));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 42.0)]);
+
+    s.accounts.add_account = Some(super::super::login::CandidateSurface::new(
+      s.kernel.settings.snapshot(),
+      1,
+    ));
+    assert!(super::super::accounts::blocking_modal(&s.accounts));
+    reconcile_with(&mut s, true, t1);
+    assert!(s.shell.embedded_player.observation.is_none());
+    assert!(buffered_ranges(&s).is_empty());
+    drop(update_with(
+      &mut s,
+      Message::BufferSampled {
+        token: obs_initial.token,
+        ranges: vec![(0.0, 88.0)],
+      },
+      true,
+      t1,
+    ));
+    assert!(buffered_ranges(&s).is_empty());
+
+    // Closing the modal resumes observation with a fresh token and accepts samples.
+    s.accounts.add_account = None;
+    let t2 = t1 + Duration::from_secs(1);
+    reconcile_with(&mut s, true, t2);
+    let obs_before_replace = s.shell.embedded_player.observation.unwrap();
+    assert_ne!(obs_before_replace.token, obs_initial.token);
+    drop(update_with(
+      &mut s,
+      Message::BufferSampled {
+        token: obs_before_replace.token,
+        ranges: vec![(0.0, 60.0)],
+      },
+      true,
+      t2,
+    ));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 60.0)]);
+
+    // Starting media replacement clears buffered ranges and stops observation while replacing.
+    let t3 = t2 + Duration::from_secs(1);
+    s.playback.view.lifecycle.replacement_generation += 1;
+    s.playback.view.lifecycle.replacing = true;
+    reconcile_with(&mut s, true, t3);
+    assert!(s.shell.embedded_player.observation.is_none());
+    assert!(buffered_ranges(&s).is_empty());
+    drop(update_with(
+      &mut s,
+      Message::BufferSampled {
+        token: obs_before_replace.token,
+        ranges: vec![(0.0, 99.0)],
+      },
+      true,
+      t3,
+    ));
+    assert!(buffered_ranges(&s).is_empty());
+
+    // Once replacement settles on the new generation, stale samples from the old
+    // generation are still rejected while samples for the new generation apply.
+    let t4 = t3 + Duration::from_secs(1);
+    s.playback.view.lifecycle.replacing = false;
+    reconcile_with(&mut s, true, t4);
+    let obs_after_replace = s.shell.embedded_player.observation.unwrap();
+    assert_eq!(
+      obs_after_replace.generation,
+      obs_before_replace.generation + 1
+    );
+    assert_ne!(obs_after_replace.token, obs_before_replace.token);
+    assert!(buffered_ranges(&s).is_empty());
+
+    drop(update_with(
+      &mut s,
+      Message::BufferSampled {
+        token: obs_before_replace.token,
+        ranges: vec![(0.0, 99.0)],
+      },
+      true,
+      t4,
+    ));
+    assert!(buffered_ranges(&s).is_empty());
+
+    drop(update_with(
+      &mut s,
+      Message::BufferSampled {
+        token: obs_after_replace.token,
+        ranges: vec![(0.0, 18.0)],
+      },
+      true,
+      t4,
+    ));
+    assert_eq!(buffered_ranges(&s), &[(0.0, 18.0)]);
   }
 }

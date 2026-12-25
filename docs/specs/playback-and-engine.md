@@ -199,7 +199,7 @@ Control visibility and auto-hide rules operate independently per zone:
 - Leaving a control zone hides that zone immediately. Leaving the player window enters **Minimal** immediately.
 - Stationary **Complete** controls, the top **Back** button, and the cursor each run an independent 3-second idle hide timer.
 - Slider drags, keyboard focus inside controls, and open menus or popovers hold controls and the cursor visible. Focus inside **Information** alone does not hold transport open. Releasing a hold outside a control zone enters **Minimal** immediately.
-- **Minimal** shows an 80 px bottom scrim and a read-only 4 px bottom progress line with real chapter and intro markers. During playback, **Minimal** hides after 3 seconds without central pointer motion extending it. While paused, **Minimal** and a circular 72 px central pause indicator stay visible without forcing **Complete** controls open. Resuming while **Complete** controls are hidden starts a fresh 3-second **Minimal** timer.
+- **Minimal** shows an 80 px bottom scrim and a read-only 4 px bottom progress line with buffered ranges alongside real chapter and intro or credit markers. Buffer-range sampling stays active while **Complete** or **Minimal** chrome is visible and stops when the chrome hides. During playback, **Minimal** hides after 3 seconds without central pointer motion extending it. While paused, **Minimal** and a circular 72 px central pause indicator stay visible without forcing **Complete** controls open. Resuming while **Complete** controls are hidden starts a fresh 3-second **Minimal** timer.
 - **Complete** controls use a 340 px bottom scrim and 160 px top scrim without video sampling or progressive blur.
 
 ### Controls, keyboard shortcuts, and click-to-activate guard
