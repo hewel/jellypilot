@@ -124,7 +124,11 @@ sealed interface PlayerEvent {
   ) : PlayerEvent
 
   /** A command was refused at execution time. */
-  data class CommandRejected(val command: String, val reason: RejectionReason) : PlayerEvent
+  data class CommandRejected(
+    val command: String,
+    val reason: RejectionReason,
+    val trackKind: TrackKind? = null,
+  ) : PlayerEvent
 
   /** A native surface was attached and the render path is live. */
   data object SurfaceAttached : PlayerEvent

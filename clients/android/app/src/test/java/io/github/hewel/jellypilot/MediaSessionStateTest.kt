@@ -422,7 +422,8 @@ class MediaSessionStateTest {
       host.publish(host.snapshot.copy(generation = 1, positionSeconds = 11.0, tracks = subOff))
       assertTrue(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
 
-      // Re-enable subtitles (AUTO), then receive async CommandRejected("selectTrack").
+      // Re-enable subtitles (AUTO), receive a position-only snapshot with subtitles
+      // still off, then receive async CommandRejected("selectTrack").
       player.trackSelectionParameters = TrackSelectionParameters.DEFAULT
       ShadowLooper.idleMainLooper()
       assertEquals(
@@ -432,14 +433,139 @@ class MediaSessionStateTest {
       assertFalse(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
       recorded.clear()
 
-      host.emitEvent(PlayerEvent.CommandRejected("selectTrack", RejectionReason.NOT_READY))
+      host.publish(host.snapshot.copy(generation = 1, positionSeconds = 12.0, tracks = subOff))
+      host.emitEvent(
+        PlayerEvent.CommandRejected("selectTrack", RejectionReason.NOT_READY, TrackKind.SUBTITLE),
+      )
       assertTrue(
-        "rejected AUTO restore must revert trackSelectionParameters back to disabled",
+        "position-only snapshot must not clear pending AUTO before CommandRejected rolls it back",
         C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes,
       )
 
       // Retrying re-enable (DEFAULT) must emit SelectTrack(SUBTITLE, FORMAT_ID_AUTO) again.
       player.trackSelectionParameters = TrackSelectionParameters.DEFAULT
+      ShadowLooper.idleMainLooper()
+      assertEquals(
+        listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, PlayerIntent.FORMAT_ID_AUTO)),
+        recorded,
+      )
+    }
+  }
+
+  @Test fun rapidSequentialTrackSelectionsPreserveLatestOverrideAcrossIntermediateObservation() {
+    val recorded = mutableListOf<PlayerIntent>()
+    val sub1Active = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, true),
+      PlayerTrack(1, TrackKind.SUBTITLE, "English", "eng", "subrip", true, false, false, true),
+      PlayerTrack(2, TrackKind.SUBTITLE, "French", "fra", "ass", false, false, false, false),
+    )
+    val sub2Active = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, true),
+      PlayerTrack(1, TrackKind.SUBTITLE, "English", "eng", "subrip", true, false, false, false),
+      PlayerTrack(2, TrackKind.SUBTITLE, "French", "fra", "ass", false, false, false, true),
+    )
+    val subOff = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, true),
+      PlayerTrack(1, TrackKind.SUBTITLE, "English", "eng", "subrip", true, false, false, false),
+      PlayerTrack(2, TrackKind.SUBTITLE, "French", "fra", "ass", false, false, false, false),
+    )
+
+    withPlayer(onIntent = { recorded += it; true }) { host, player ->
+      host.publish(host.snapshot.copy(generation = 1, tracks = sub1Active))
+      val sub2 = player.currentTracks.groups.first {
+        it.type == C.TRACK_TYPE_TEXT && it.getTrackFormat(0).id == "2"
+      }.mediaTrackGroup
+
+      // Observe sub 1 -> request sub 2 -> request disable before confirmation.
+      player.trackSelectionParameters = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(sub2, 0))
+        .build()
+      ShadowLooper.idleMainLooper()
+      assertEquals(listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, "2")), recorded)
+      recorded.clear()
+
+      player.trackSelectionParameters = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        .build()
+      ShadowLooper.idleMainLooper()
+      assertEquals(
+        listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, PlayerIntent.FORMAT_ID_DISABLED)),
+        recorded,
+      )
+      recorded.clear()
+
+      // Intermediate snapshot observes sub 2 (from our own earlier request): must NOT clear Disabled.
+      host.publish(host.snapshot.copy(generation = 1, positionSeconds = 11.0, tracks = sub2Active))
+      assertTrue(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+
+      // Final snapshot confirms disabled.
+      host.publish(host.snapshot.copy(generation = 1, positionSeconds = 12.0, tracks = subOff))
+      assertTrue(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+
+      // Re-enabling via DEFAULT must emit AUTO.
+      player.trackSelectionParameters = TrackSelectionParameters.DEFAULT
+      ShadowLooper.idleMainLooper()
+      assertEquals(
+        listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, PlayerIntent.FORMAT_ID_AUTO)),
+        recorded,
+      )
+    }
+  }
+
+  @Test fun scopedCommandRejectedSelectTrackRollsBackOnlyRejectedTrackKind() {
+    val recorded = mutableListOf<PlayerIntent>()
+    val audio1SubOff = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, true),
+      PlayerTrack(2, TrackKind.AUDIO, "Japanese", "jpn", "opus", false, false, false, false),
+      PlayerTrack(1, TrackKind.SUBTITLE, "English", "eng", "subrip", true, false, false, false),
+    )
+    val audio2SubOff = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, false),
+      PlayerTrack(2, TrackKind.AUDIO, "Japanese", "jpn", "opus", false, false, false, true),
+      PlayerTrack(1, TrackKind.SUBTITLE, "English", "eng", "subrip", true, false, false, false),
+    )
+
+    withPlayer(onIntent = { recorded += it; true }) { host, player ->
+      host.publish(host.snapshot.copy(generation = 1, tracks = audio1SubOff))
+      val audio2 = player.currentTracks.groups.first {
+        it.type == C.TRACK_TYPE_AUDIO && it.getTrackFormat(0).id == "2"
+      }.mediaTrackGroup
+
+      // Confirm subtitle disable first.
+      player.trackSelectionParameters = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        .build()
+      ShadowLooper.idleMainLooper()
+      recorded.clear()
+
+      // Issue BOTH audio 2 override AND subtitle AUTO restore concurrently.
+      val audio2AndSubAuto = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(audio2, 0))
+        .build()
+      player.trackSelectionParameters = audio2AndSubAuto
+      ShadowLooper.idleMainLooper()
+      assertEquals(
+        listOf(
+          PlayerIntent.SelectTrack(TrackKind.AUDIO, "2"),
+          PlayerIntent.SelectTrack(TrackKind.SUBTITLE, PlayerIntent.FORMAT_ID_AUTO),
+        ),
+        recorded,
+      )
+      recorded.clear()
+
+      // Reject ONLY SUBTITLE: AUDIO pending override must stay intact.
+      host.emitEvent(
+        PlayerEvent.CommandRejected("selectTrack", RejectionReason.NOT_READY, TrackKind.SUBTITLE),
+      )
+      assertTrue(audio2 in player.trackSelectionParameters.overrides)
+      assertTrue(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+
+      // Confirm audio 2 in mpv, then retry re-enabling subtitles: only SUBTITLE -> AUTO emits.
+      host.publish(host.snapshot.copy(generation = 1, positionSeconds = 11.0, tracks = audio2SubOff))
+      assertTrue(audio2 in player.trackSelectionParameters.overrides)
+      assertTrue(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+
+      player.trackSelectionParameters = audio2AndSubAuto
       ShadowLooper.idleMainLooper()
       assertEquals(
         listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, PlayerIntent.FORMAT_ID_AUTO)),

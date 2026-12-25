@@ -232,9 +232,9 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
   }
 
-  private fun ifReleased(command: String): Boolean {
+  private fun ifReleased(command: String, trackKind: TrackKind? = null): Boolean {
     if (!released && !shuttingDown) return false
-    reject(command, RejectionReason.RELEASED)
+    reject(command, RejectionReason.RELEASED, trackKind)
     return true
   }
 
@@ -479,19 +479,19 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
   }
 
   override fun selectTrack(kind: TrackKind, mpvId: Int) {
-    if (ifReleased("selectTrack")) return
+    if (ifReleased("selectTrack", trackKind = kind)) return
     if (kind == TrackKind.SUBTITLE) timingEpoch.incrementAndGet()
     enqueue {
       when {
-        released -> reject("selectTrack", RejectionReason.RELEASED)
-        active?.fileLoaded != true -> reject("selectTrack", RejectionReason.NOT_READY)
+        released -> reject("selectTrack", RejectionReason.RELEASED, trackKind = kind)
+        active?.fileLoaded != true -> reject("selectTrack", RejectionReason.NOT_READY, trackKind = kind)
         else -> {
           val property = when (kind) {
             TrackKind.VIDEO -> "vid"
             TrackKind.AUDIO -> "aid"
             TrackKind.SUBTITLE -> "sid"
           }
-          runCommand("selectTrack", "set", property, mpvTrackIdValue(mpvId))
+          runCommand("selectTrack", "set", property, mpvTrackIdValue(mpvId), trackKind = kind)
           // Read immediately so rapid A → B → A selections each retire their
           // timing context even if mpv coalesces the property notifications.
           if (kind == TrackKind.SUBTITLE) refreshTracks()
@@ -760,8 +760,8 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
   }
 
-  private fun reject(command: String, reason: RejectionReason) {
-    emit(PlayerEvent.CommandRejected(command, reason))
+  private fun reject(command: String, reason: RejectionReason, trackKind: TrackKind? = null) {
+    emit(PlayerEvent.CommandRejected(command, reason, trackKind))
   }
 
   /**
@@ -777,9 +777,12 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     emit(PlayerEvent.LoadRejected(request.mediaId, request.generation, reason))
   }
 
-  private fun runCommand(label: String, vararg args: String) {
+  private fun runCommand(label: String, vararg args: String, trackKind: TrackKind? = null) {
     val result = MpvJni.nativeCommand(handle, arrayOf(*args))
     if (result < 0) {
+      if (trackKind != null) {
+        reject(label, RejectionReason.NOT_READY, trackKind = trackKind)
+      }
       mutate {
         copy(error = PlayerError.CommandFailed(label, "mpv error $result"))
       }
