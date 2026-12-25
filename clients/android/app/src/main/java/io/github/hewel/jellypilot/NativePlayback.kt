@@ -184,7 +184,10 @@ internal class NativePlayback(
     override fun onEvent(event: PlayerEvent) {
       if (event !is PlayerEvent.LogMessage && !closed.get()) businessEvents.trySend(event)
       when (event) {
-        is PlayerEvent.TrackSelectionApplied -> recordStartupTrackOutcome(event.requestId, applied = true)
+        is PlayerEvent.TrackSelectionApplied -> {
+          val confirmed = isStartupTrackConfirmed(mutableSnapshot.value.tracks, event.kind, event.mpvId)
+          recordStartupTrackOutcome(event.requestId, applied = confirmed)
+        }
         is PlayerEvent.CommandRejected -> if (event.command == "selectTrack") {
           recordStartupTrackOutcome(event.requestId, applied = false)
         }
@@ -756,6 +759,16 @@ internal class NativePlayback(
 
 internal fun shouldSurfaceCommandRejectionError(event: PlayerEvent.CommandRejected): Boolean =
   event.command != "selectTrack" || event.reason == RejectionReason.RELEASED
+
+internal fun isStartupTrackConfirmed(
+  tracks: List<PlayerTrack>,
+  kind: TrackKind,
+  mpvId: Int,
+): Boolean = when (mpvId) {
+  PlayerHost.TRACK_ID_AUTO -> true
+  PlayerHost.TRACK_ID_NONE -> tracks.none { it.kind == kind && it.isSelected }
+  else -> tracks.any { it.kind == kind && it.mpvId == mpvId && it.isSelected }
+}
 
 private fun exportTrustRoots(directory: File): File {
   val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())

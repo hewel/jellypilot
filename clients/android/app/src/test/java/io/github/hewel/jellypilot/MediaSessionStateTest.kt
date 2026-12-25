@@ -1082,6 +1082,97 @@ class MediaSessionStateTest {
     playback.closeAndAwait()
   }
 
+  @Test fun nativePlaybackStartupVerifiesObservedSelectionOnAppliedForExplicitIdsAndNone() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Application>()
+    val playback = NativePlayback(context, initializeHost = false)
+    val audio1Sub1 = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, true),
+      PlayerTrack(2, TrackKind.AUDIO, "Japanese", "jpn", "opus", false, false, false, false),
+      PlayerTrack(1, TrackKind.SUBTITLE, "English", "eng", "subrip", true, false, false, true),
+    )
+    val audio2SubOff = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, false),
+      PlayerTrack(2, TrackKind.AUDIO, "Japanese", "jpn", "opus", false, false, false, true),
+      PlayerTrack(1, TrackKind.SUBTITLE, "English", "eng", "subrip", true, false, false, false),
+    )
+    val baseSnapshot = PlayerSnapshot(
+      status = PlayerStatus.READY,
+      mediaId = "episode-one",
+      generation = 1,
+      tracks = audio1Sub1,
+      admissionEligible = true,
+    )
+    playback.setEligible(true)
+    playback.hostListener.onSnapshot(baseSnapshot)
+
+    // 1. Unavailable explicit audio ID: mpv resolves missing id to null and emits
+    // TrackSelectionApplied, but readback does not select track 99 -> must fail immediately.
+    val missingIdHost = SnapshotHost(onSelectTrack = { kind, mpvId, requestId ->
+      playback.hostListener.onSnapshot(
+        baseSnapshot.copy(
+          tracks = audio1Sub1.map { if (it.kind == TrackKind.AUDIO) it.copy(isSelected = false) else it },
+        ),
+      )
+      playback.hostListener.onEvent(PlayerEvent.TrackSelectionApplied(kind, mpvId, requestId))
+    })
+    val missingStartNs = System.nanoTime()
+    assertFalse(
+      "unavailable explicit audio ID must not confirm startup",
+      playback.configureMediaWith(missingIdHost, null, audio = 99, subtitle = null, stillCurrent = { true }),
+    )
+    assertTrue((System.nanoTime() - missingStartNs) / 1_000_000L < 2_000L)
+
+    // 2. TRACK_ID_NONE with contradictory readback (subtitle still selected) -> must fail immediately.
+    playback.hostListener.onSnapshot(baseSnapshot)
+    val contradictoryNoneHost = SnapshotHost(onSelectTrack = { kind, mpvId, requestId ->
+      playback.hostListener.onSnapshot(baseSnapshot)
+      playback.hostListener.onEvent(PlayerEvent.TrackSelectionApplied(kind, mpvId, requestId))
+    })
+    val noneStartNs = System.nanoTime()
+    assertFalse(
+      "TRACK_ID_NONE with subtitle still selected must not confirm startup",
+      playback.configureMediaWith(
+        contradictoryNoneHost,
+        null,
+        audio = null,
+        subtitle = PlayerHost.TRACK_ID_NONE,
+        stillCurrent = { true },
+      ),
+    )
+    assertTrue((System.nanoTime() - noneStartNs) / 1_000_000L < 2_000L)
+
+    // 3. Matching observed readback for explicit ID + TRACK_ID_NONE succeeds.
+    val matchingHost = SnapshotHost(onSelectTrack = { kind, mpvId, requestId ->
+      playback.hostListener.onSnapshot(baseSnapshot.copy(tracks = audio2SubOff))
+      playback.hostListener.onEvent(PlayerEvent.TrackSelectionApplied(kind, mpvId, requestId))
+    })
+    assertTrue(
+      playback.configureMediaWith(
+        matchingHost,
+        null,
+        audio = 2,
+        subtitle = PlayerHost.TRACK_ID_NONE,
+        stillCurrent = { true },
+      ),
+    )
+
+    // 4. TRACK_ID_AUTO remains ack-only even when no subtitle is selected.
+    val autoHost = SnapshotHost(onSelectTrack = { kind, mpvId, requestId ->
+      playback.hostListener.onSnapshot(baseSnapshot.copy(tracks = audio2SubOff))
+      playback.hostListener.onEvent(PlayerEvent.TrackSelectionApplied(kind, mpvId, requestId))
+    })
+    assertTrue(
+      playback.configureMediaWith(
+        autoHost,
+        null,
+        audio = null,
+        subtitle = PlayerHost.TRACK_ID_AUTO,
+        stillCurrent = { true },
+      ),
+    )
+    playback.closeAndAwait()
+  }
+
   private fun List<PlayerIntent>.trackSelections(): List<Pair<TrackKind, String>> =
     map { intent ->
       val select = intent as PlayerIntent.SelectTrack
