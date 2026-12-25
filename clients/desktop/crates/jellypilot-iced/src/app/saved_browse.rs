@@ -308,29 +308,27 @@ fn editor_is_tv_incompatible(editor: &Editor) -> bool {
   }
 }
 
-/// Cancels pending Saved Filter work or editors targeting Collections when
-/// entering TV mode, where BoxSets browsing is unsupported.
+/// Cancels pending Saved Filter Apply work and closes idle editors targeting
+/// Collections when entering TV mode, where BoxSets browsing is unsupported.
+/// In-flight Rename/Delete mutations are left running so committed writes
+/// still settle into `records`.
 pub fn retire_tv_incompatible(state: &mut State) {
-  let incompatible_pending = match state.saved_browse.pending {
-    Some(PendingAction::Apply(id) | PendingAction::Delete(id)) => {
-      record_is_tv_incompatible(state, id)
-    }
-    Some(PendingAction::Save | PendingAction::Rename(_)) => state
+  let incompatible_apply = matches!(
+    state.saved_browse.pending,
+    Some(PendingAction::Apply(id)) if record_is_tv_incompatible(state, id)
+  );
+  if incompatible_apply {
+    state.saved_browse.retire();
+    return;
+  }
+  let idle_incompatible_editor = state.saved_browse.pending.is_none()
+    && state
       .saved_browse
       .editor
       .as_ref()
-      .is_some_and(editor_is_tv_incompatible),
-    Some(PendingAction::Load) | None => false,
-  };
-  let incompatible_editor = state
-    .saved_browse
-    .editor
-    .as_ref()
-    .is_some_and(editor_is_tv_incompatible);
-  if incompatible_editor {
+      .is_some_and(editor_is_tv_incompatible);
+  if idle_incompatible_editor {
     state.saved_browse.editor = None;
-  }
-  if incompatible_pending || incompatible_editor {
     state.saved_browse.retire();
   }
 }

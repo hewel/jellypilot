@@ -461,15 +461,6 @@ pub(crate) fn apply_ui_mode(state: &mut State, mode: UiMode) -> Task<Message> {
       {
         tasks.push(navigate(state, Destination::Home));
       }
-      let full_ref = state.full.as_ref();
-      state.shell.navigation_stack.retain(|entry| {
-        !is_tv_unsupported_destination(
-          &entry.destination,
-          entry.page_state.as_ref(),
-          full_ref,
-          false,
-        )
-      });
       if let Some(id) = state.shell.window_id {
         tasks.push(
           Task::batch([
@@ -1378,6 +1369,9 @@ pub(crate) fn navigate_back(state: &mut State) -> Task<Message> {
     }
   } else if !state.shell.navigate_back() {
     return Task::none();
+  }
+  if previous == state.shell.destination {
+    leave_destination(state, &previous);
   }
   super::saved_browse::leave(state);
   activate_destination(state, previous)

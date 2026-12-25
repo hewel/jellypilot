@@ -315,3 +315,150 @@ async fn pending_boxsets_saved_filter_apply_retired_and_rejected_on_desktop_to_t
   .await
   .expect("pending boxsets apply retired and rejected on TV switch");
 }
+
+#[tokio::test]
+async fn pending_boxsets_rename_and_delete_settle_across_desktop_tv_desktop_switch() {
+  use jellypilot_core::config::{SettingsStore, UiMode};
+  use std::time::{SystemTime, UNIX_EPOCH};
+
+  tokio::time::timeout(Duration::from_secs(5), async {
+    let (mut fx, mut s) = (
+      BrowseFixture::new(),
+      crate::app::update::tests::test_state(),
+    );
+    let ns = SystemTime::now()
+      .duration_since(UNIX_EPOCH)
+      .unwrap()
+      .as_nanos();
+    s.kernel.settings = SettingsStore::for_test(std::env::temp_dir().join(format!(
+      "jp-saved-browse-boxsets-write-tv-{}-{ns}.json",
+      std::process::id()
+    )));
+    activate_sdk_fixture(&mut s.kernel, &fx);
+    s.shell.ui_mode = UiMode::Desktop;
+    s.shell.destination = Destination::SavedBrowse;
+
+    let session_rename = open_saved_fixture(
+      &mut s.kernel,
+      &mut fx,
+      SavedBrowseDraft {
+        name: "Original Collections".into(),
+        library_id: LIBRARY.into(),
+        library_name: "Collections".into(),
+        collection_type: VideoLibraryKind::BoxSets,
+        preferences: BrowsePreferences::default(),
+      },
+    )
+    .await;
+    let rec_rename = session_rename.snapshot().unwrap().saved.unwrap().filter;
+    session_rename.close();
+
+    let session_delete = open_saved_fixture(
+      &mut s.kernel,
+      &mut fx,
+      SavedBrowseDraft {
+        name: "Temporary Collections".into(),
+        library_id: LIBRARY.into(),
+        library_name: "Collections".into(),
+        collection_type: VideoLibraryKind::BoxSets,
+        preferences: BrowsePreferences::default(),
+      },
+    )
+    .await;
+    let rec_delete = session_delete.snapshot().unwrap().saved.unwrap().filter;
+    session_delete.close();
+
+    s.saved_browse.loaded = true;
+    s.saved_browse.records = vec![rec_rename.clone(), rec_delete.clone()];
+
+    // Idle BoxSets Rename editor (not submitted) closes cleanly when entering TV mode.
+    drop(send(
+      &mut s,
+      Action::Record {
+        id: rec_rename.id,
+        action: RecordAction::Rename,
+      },
+    ));
+    assert!(s.saved_browse.editor.is_some());
+    drop(run_update(&mut s, AppMessage::UiModeSelected(UiMode::Tv)));
+    assert!(s.saved_browse.editor.is_none());
+    drop(run_update(
+      &mut s,
+      AppMessage::UiModeSelected(UiMode::Desktop),
+    ));
+
+    // Pending BoxSets Rename is NOT cancelled on Desktop -> TV switch and settles accurately.
+    drop(send(
+      &mut s,
+      Action::Record {
+        id: rec_rename.id,
+        action: RecordAction::Rename,
+      },
+    ));
+    drop(send(
+      &mut s,
+      Action::NameChanged("Renamed Collections".into()),
+    ));
+    let rename_task = send(&mut s, Action::Submit);
+    assert_eq!(
+      s.saved_browse.pending,
+      Some(PendingAction::Rename(rec_rename.id))
+    );
+    let rename_token = s.saved_browse.token.as_ref().unwrap().clone();
+
+    drop(run_update(&mut s, AppMessage::UiModeSelected(UiMode::Tv)));
+    assert!(s.tv_mode());
+    assert_eq!(
+      s.saved_browse.pending,
+      Some(PendingAction::Rename(rec_rename.id))
+    );
+    assert!(!rename_token.is_cancelled());
+
+    let rename_done = output(rename_task).await;
+    drop(run_update(&mut s, rename_done));
+    assert!(s.saved_browse.pending.is_none());
+    assert!(s.saved_browse.editor.is_none());
+    assert_eq!(
+      s.saved_browse
+        .records
+        .iter()
+        .find(|record| record.id == rec_rename.id)
+        .map(|record| record.name.as_str()),
+      Some("Renamed Collections")
+    );
+
+    // Returning to Desktop reflects the committed rename, and pending Delete also settles across TV.
+    drop(run_update(
+      &mut s,
+      AppMessage::UiModeSelected(UiMode::Desktop),
+    ));
+    let delete_task = send(
+      &mut s,
+      Action::Record {
+        id: rec_delete.id,
+        action: RecordAction::Delete,
+      },
+    );
+    assert_eq!(
+      s.saved_browse.pending,
+      Some(PendingAction::Delete(rec_delete.id))
+    );
+    let delete_token = s.saved_browse.token.as_ref().unwrap().clone();
+
+    drop(run_update(&mut s, AppMessage::UiModeSelected(UiMode::Tv)));
+    assert!(!delete_token.is_cancelled());
+    drop(run_update(
+      &mut s,
+      AppMessage::UiModeSelected(UiMode::Desktop),
+    ));
+
+    let delete_done = output(delete_task).await;
+    drop(run_update(&mut s, delete_done));
+    assert!(s.saved_browse.pending.is_none());
+    assert_eq!(s.saved_browse.records.len(), 1);
+    assert_eq!(s.saved_browse.records[0].id, rec_rename.id);
+    assert_eq!(s.saved_browse.records[0].name, "Renamed Collections");
+  })
+  .await
+  .expect("boxsets rename and delete settle across desktop-tv-desktop switch");
+}

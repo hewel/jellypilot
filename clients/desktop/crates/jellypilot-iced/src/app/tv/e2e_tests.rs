@@ -1195,7 +1195,8 @@ async fn desktop_boxset_member_detail_switch_to_tv_back_skips_boxset_destination
   };
 
   // Case 1: Desktop Home -> BoxSets library -> BoxSet detail -> member Movie detail
-  // -> switch Desktop -> TV -> press Back -> skips BoxSet detail & BoxSets library and restores Home.
+  // -> switch Desktop -> TV -> Desktop preserves Collection history on stack;
+  // switching back to TV and pressing Back skips BoxSet detail & BoxSets library and restores Home.
   let mut s = tv_state("tv-boxset-back-home");
   s.shell.ui_mode = UiMode::Desktop;
   s.shell.destination = Destination::Home;
@@ -1225,8 +1226,30 @@ async fn desktop_boxset_member_detail_switch_to_tv_back_skips_boxset_destination
     s.shell.destination,
     Destination::Detail(movie_item.id.clone())
   );
-  assert_eq!(s.shell.navigation_stack.len(), 1);
+  assert_eq!(s.shell.navigation_stack.len(), 3);
 
+  // Returning to Desktop without navigating preserves Desktop Back history.
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Desktop)));
+  assert_eq!(
+    s.shell.destination,
+    Destination::Detail(movie_item.id.clone())
+  );
+  assert_eq!(s.shell.navigation_stack.len(), 3);
+  drop(send(&mut s, AppMsg::Detail(DetailMessage::Back)));
+  assert_eq!(
+    s.shell.destination,
+    Destination::Detail(boxset_item.id.clone())
+  );
+  drop(send(
+    &mut s,
+    AppMsg::OpenDetail(Box::new(movie_item.clone())),
+  ));
+  s.full.as_mut().unwrap().detail.data.content =
+    LoadState::Ready(DetailContent::Item(Box::new(movie_detail.clone())));
+  assert_eq!(s.shell.navigation_stack.len(), 3);
+
+  // Pressing Back in TV mode skips BoxSet detail & BoxSets library and restores Home.
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Tv)));
   for msg in outputs(remote(&mut s, Input::Back)).await {
     drop(send(&mut s, msg));
   }
@@ -1259,15 +1282,16 @@ async fn desktop_boxset_member_detail_switch_to_tv_back_skips_boxset_destination
     s.shell.destination,
     Destination::Detail(movie_item.id.clone())
   );
-  assert!(s.shell.navigation_stack.is_empty());
+  assert_eq!(s.shell.navigation_stack.len(), 2);
 
   for msg in outputs(remote(&mut s, Input::Back)).await {
     drop(send(&mut s, msg));
   }
   assert_eq!(s.shell.destination, Destination::Home);
+  assert!(s.shell.navigation_stack.is_empty());
 
-  // Case 3: Even if BoxSets / BoxSet entries sit on navigation_stack directly in TV mode,
-  // TV Back skips them to the previous supported destination (or Home if none remain).
+  // Case 3: Skipping BoxSets / BoxSet entries restores the previous supported destination
+  // even when boxset_item is no longer in detail.items (detected via PageState::Detail).
   let mut s = tv_state("tv-boxset-back-direct");
   let movies_dest = Destination::Library {
     library_id: "lib-movies".into(),
@@ -1287,7 +1311,7 @@ async fn desktop_boxset_member_detail_switch_to_tv_back_skips_boxset_destination
     AppMsg::OpenDetail(Box::new(boxset_item.clone())),
   ));
   s.full.as_mut().unwrap().detail.data.content =
-    LoadState::Ready(DetailContent::Item(Box::new(boxset_detail)));
+    LoadState::Ready(DetailContent::Item(Box::new(boxset_detail.clone())));
   drop(send(
     &mut s,
     AppMsg::OpenDetail(Box::new(movie_item.clone())),
@@ -1307,4 +1331,153 @@ async fn desktop_boxset_member_detail_switch_to_tv_back_skips_boxset_destination
     drop(send(&mut s, msg));
   }
   assert_eq!(s.shell.destination, movies_dest);
+
+  // Case 4: Same-series Detail A (Season 1) -> BoxSet -> Detail A (Season 2 loading)
+  // -> TV Back skips BoxSet and restores Detail A (Season 1) while retiring Season 2's
+  // in-flight request so the late Season 2 response cannot overwrite Season 1.
+  let mut fx = BrowseFixture::new();
+  let mut s = tv_state("tv-boxset-back-same-detail");
+  activate_sdk_fixture(&mut s.kernel, &fx);
+  s.shell.ui_mode = UiMode::Desktop;
+
+  let series_id = "000000000000000000000000000000a1";
+  let season1_id = "000000000000000000000000000000b1";
+  let season2_id = "000000000000000000000000000000b2";
+  let series_item = video_item(series_id, "Series");
+  let show_detail = VideoShowDetail {
+    id: series_id.into(),
+    name: "Star Voyage".into(),
+    overview: Some("A multi-season show.".into()),
+    original_language: None,
+    production_year: Some(2024),
+    genres: Vec::new(),
+    played: false,
+    favorite: false,
+    can_play: true,
+    artwork_image_id: None,
+    backdrop_image_id: None,
+    logo_image_id: None,
+    seasons: vec![
+      VideoSeason {
+        id: season1_id.into(),
+        name: "Season 1".into(),
+        season_number: Some(1),
+        played: false,
+        favorite: false,
+        artwork_image_id: None,
+      },
+      VideoSeason {
+        id: season2_id.into(),
+        name: "Season 2".into(),
+        season_number: Some(2),
+        played: false,
+        favorite: false,
+        artwork_image_id: None,
+      },
+    ],
+    next_episode: None,
+    metadata: Default::default(),
+  };
+  let season1_page = VideoSeasonEpisodesPage {
+    series_id: series_id.into(),
+    season_id: Some(season1_id.into()),
+    season_number: Some(1),
+    start_index: 0,
+    limit: 50,
+    total_record_count: 1,
+    next_start_index: 1,
+    has_more: false,
+    episodes: vec![video_item("ep-101", "Episode")],
+  };
+
+  drop(send(
+    &mut s,
+    AppMsg::OpenDetail(Box::new(series_item.clone())),
+  ));
+  {
+    let detail = &mut s.full.as_mut().unwrap().detail.data;
+    detail.content = LoadState::Ready(DetailContent::Show(Box::new(show_detail.clone())));
+    detail.selected_season_id = Some(season1_id.into());
+    detail.season_episodes = LoadState::Ready(season1_page.clone());
+    detail.similar_items = LoadState::Ready(Vec::new());
+  }
+
+  // Navigate to BoxSet, then reopen the same Series A and start loading Season 2.
+  drop(send(
+    &mut s,
+    AppMsg::OpenDetail(Box::new(boxset_item.clone())),
+  ));
+  s.full.as_mut().unwrap().detail.data.content =
+    LoadState::Ready(DetailContent::Item(Box::new(boxset_detail)));
+
+  drop(send(&mut s, AppMsg::OpenDetail(Box::new(series_item))));
+  {
+    let detail = &mut s.full.as_mut().unwrap().detail.data;
+    detail.content = LoadState::Ready(DetailContent::Show(Box::new(show_detail)));
+    detail.selected_season_id = Some(season1_id.into());
+    detail.season_episodes = LoadState::Ready(season1_page);
+    detail.similar_items = LoadState::Ready(Vec::new());
+  }
+
+  let season2_task = send(
+    &mut s,
+    AppMsg::Detail(DetailMessage::SeasonSelected(season2_id.into())),
+  );
+  assert_eq!(
+    s.full
+      .as_ref()
+      .unwrap()
+      .detail
+      .data
+      .selected_season_id
+      .as_deref(),
+    Some(season2_id)
+  );
+  let season2_body = serde_json::json!({
+    "Items": [{
+      "Id": "ep-201",
+      "Name": "Season 2 Episode 1",
+      "Type": "Episode",
+      "SeriesId": series_id,
+      "ParentIndexNumber": 2,
+      "IndexNumber": 1
+    }],
+    "TotalRecordCount": 1
+  })
+  .to_string();
+  let season2_msgs = fx
+    .run_task(season2_task, |_| FixtureReply::Json(season2_body.clone()))
+    .await;
+  let season2_loaded = season2_msgs
+    .into_iter()
+    .find(|msg| matches!(msg, AppMsg::Detail(DetailMessage::SeasonLoaded { .. })))
+    .expect("season 2 loaded message");
+
+  // Switch to TV and press Back: skips BoxSet and restores the earlier Season 1 entry
+  // while retiring Season 2's in-flight request token.
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Tv)));
+  for msg in outputs(remote(&mut s, Input::Back)).await {
+    drop(send(&mut s, msg));
+  }
+  assert_eq!(s.shell.destination, Destination::Detail(series_id.into()));
+  assert_eq!(
+    s.full
+      .as_ref()
+      .unwrap()
+      .detail
+      .data
+      .selected_season_id
+      .as_deref(),
+    Some(season1_id)
+  );
+
+  // Delivering the late Season 2 completion must be ignored; Season 1 stays intact.
+  drop(send(&mut s, season2_loaded));
+  let detail = &s.full.as_ref().unwrap().detail.data;
+  assert_eq!(detail.selected_season_id.as_deref(), Some(season1_id));
+  let LoadState::Ready(page) = &detail.season_episodes else {
+    panic!("expected restored season 1 episodes");
+  };
+  assert_eq!(page.season_id.as_deref(), Some(season1_id));
+  assert_eq!(page.episodes[0].id, "ep-101");
 }
