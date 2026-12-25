@@ -1083,6 +1083,9 @@ fn video_card<'a>(
       .boxed(),
     );
   }
+  if item.item_type.eq_ignore_ascii_case("BoxSet") {
+    return card.boxed();
+  }
   let actions = stack![
     container(play_button(
       state,
@@ -1382,16 +1385,27 @@ fn video_row<'a>(
   .style(|theme, _, status| library::row(theme, status))
   .on_press(Message::OpenDetail(Box::new(item.clone())));
   let open = focus_tooltip(open, item.name.clone(), TooltipOptions::default());
+  let is_boxset = item.item_type.eq_ignore_ascii_case("BoxSet");
   let narrow = width < LIST_COLUMNS_MIN_WIDTH;
   let mut main = row![open]
     .spacing(TOKENS.spacing.s4)
     .align_y(Alignment::Center);
   if !narrow {
-    main = main.push((row_progress(state, item, false)).boxed());
+    if is_boxset {
+      main = main.push((space::horizontal().width(Length::Fixed(220.0))).boxed());
+    } else {
+      main = main.push((row_progress(state, item, false)).boxed());
+    }
   }
-  main = main.push((favorite_button(state, item)).boxed());
+  if is_boxset {
+    if !narrow {
+      main = main.push((space::horizontal().width(Length::Fixed(40.0))).boxed());
+    }
+  } else {
+    main = main.push((favorite_button(state, item)).boxed());
+  }
   let mut content = Column::<Element<'_, Message>>::new().push((main).boxed());
-  if narrow {
+  if narrow && !is_boxset {
     content = content.push((row_progress(state, item, true)).boxed());
   }
   column![
@@ -1777,5 +1791,63 @@ mod tests {
       );
     }
     assert!(rounds[0].1 && rounds[1].0 > 0 && viewport.offset_y == 504.0);
+  }
+
+  #[tokio::test]
+  async fn boxset_grid_card_and_list_rows_omit_favorite_and_play_controls() {
+    #[derive(Default)]
+    struct CollectIds(Vec<widget::Id>);
+    impl widget::Operation for CollectIds {
+      fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+        visit(self);
+      }
+      fn focusable(
+        &mut self,
+        id: Option<&widget::Id>,
+        _bounds: Rectangle,
+        _state: &mut dyn widget::operation::Focusable,
+      ) {
+        if let Some(id) = id {
+          self.0.push(id.clone());
+        }
+      }
+    }
+
+    let renderer = iced::Renderer::new(renderer::Settings::default(), Some("software"))
+      .await
+      .expect("renderer");
+    let state = crate::app::update::tests::test_state();
+    let collect = |mut el: Element<'_, Message>, width: f32| -> Vec<widget::Id> {
+      let size = Size::new(width, 400.0);
+      let viewport = Rectangle::with_size(size);
+      let limits = layout::Limits::new(Size::ZERO, size);
+      let mut tree = widget::Tree::new(&el);
+      el.diff(&mut tree);
+      let node = crate::app::test_support::layout_widget(&mut el, &mut tree, &renderer, &limits);
+      let mut ids = CollectIds::default();
+      el.operate(&mut tree, node.layout(), &viewport, &renderer, &mut ids);
+      ids.0
+    };
+
+    let movie = crate::app::test_support::test_video_item("movie-1", "Movie", "Movie");
+    let boxset = crate::app::test_support::test_video_item("boxset-1", "Saga", "BoxSet");
+
+    // Movie exposes Favorite and Play controls in Grid and List.
+    let movie_grid_ids = collect(video_card(&state, &movie, 180.0, 0.0, false), 180.0);
+    assert!(movie_grid_ids.contains(&widget::Id::from("browse-favorite-movie-1")));
+    assert!(movie_grid_ids.contains(&widget::Id::from("browse-card-play-movie-1")));
+    let movie_list_ids = collect(video_row(&state, &movie, 0, 1000.0), 1000.0);
+    assert!(movie_list_ids.contains(&widget::Id::from("browse-favorite-movie-1")));
+    assert!(movie_list_ids.contains(&widget::Id::from("browse-row-play-movie-1")));
+
+    // BoxSet omits Favorite and Play controls in Grid, wide List, and narrow List.
+    let boxset_grid_ids = collect(video_card(&state, &boxset, 180.0, 0.0, false), 180.0);
+    assert!(!boxset_grid_ids.contains(&widget::Id::from("browse-favorite-boxset-1")));
+    assert!(!boxset_grid_ids.contains(&widget::Id::from("browse-card-play-boxset-1")));
+    for width in [1000.0, 640.0] {
+      let boxset_list_ids = collect(video_row(&state, &boxset, 0, width), width);
+      assert!(!boxset_list_ids.contains(&widget::Id::from("browse-favorite-boxset-1")));
+      assert!(!boxset_list_ids.contains(&widget::Id::from("browse-row-play-boxset-1")));
+    }
   }
 }

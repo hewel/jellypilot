@@ -1023,3 +1023,133 @@ fn tv_shortcuts_filter_out_boxsets_without_removing_them_from_desktop_home_data(
   assert_eq!(desktop_shortcuts.len(), 3);
   assert_eq!(desktop_shortcuts[1].collection_type, "boxsets");
 }
+
+#[test]
+fn tv_blocks_boxsets_in_saved_filters_card_menu_presentation_switch_and_allows_overview_focus() {
+  use jellypilot_core::saved_browse::{SavedBrowseFilter, SavedBrowseId};
+  use jellypilot_core::watchlist::ProfileScope;
+  use jellypilot_media_server::VideoItemDetail;
+
+  let mut s = tv_state("tv-boxsets-guards");
+  let scope = ProfileScope::new(
+    jellypilot_media_server::MediaServerProvider::Jellyfin,
+    "https://example.test",
+    "u-1",
+  )
+  .unwrap();
+  let movies_filter = SavedBrowseFilter {
+    id: SavedBrowseId(1),
+    name: "Movies Filter".into(),
+    scope: scope.clone(),
+    library_id: "lib-movies".into(),
+    collection_type: VideoLibraryKind::Movies,
+    library_name: "Movies".into(),
+    preferences: Default::default(),
+  };
+  let boxsets_filter = SavedBrowseFilter {
+    id: SavedBrowseId(2),
+    name: "Collections Filter".into(),
+    scope,
+    library_id: "lib-boxsets".into(),
+    collection_type: VideoLibraryKind::BoxSets,
+    library_name: "Collections".into(),
+    preferences: Default::default(),
+  };
+  s.saved_browse.loaded = true;
+  s.saved_browse.records = vec![movies_filter.clone(), boxsets_filter.clone()];
+  s.shell.destination = Destination::SavedBrowse;
+  drop(super::reconcile(&mut s));
+
+  // TV Saved Filters omits VideoLibraryKind::BoxSets while desktop store keeps both.
+  assert_eq!(s.saved_browse.records.len(), 2);
+  assert_eq!(saved_browse::tv_records(&s), vec![&movies_filter]);
+  drop(saved_browse::activate(
+    &mut s,
+    saved_browse::Focus::Record(boxsets_filter.id, saved_browse::RecordAction::Apply),
+  ));
+  assert_eq!(s.shell.destination, Destination::SavedBrowse);
+  assert!(s.saved_browse.pending.is_none());
+
+  // TV card-action sheet refuses BoxSet items (both direct open_menu and OpenMenu input).
+  let boxset_item = crate::app::test_support::test_video_item("boxset-1", "Space Saga", "BoxSet");
+  drop(lists::open_menu(&mut s, boxset_item.clone()));
+  assert!(!lists::menu_open(&s));
+  s.shell.destination = Destination::Home;
+  s.full.as_mut().unwrap().home.data.rows[0].items = LoadState::Ready(vec![boxset_item.clone()]);
+  s.tv.focus = Focus::Shelf { row: 0, item: 0 };
+  drop(send(&mut s, AppMsg::Tv(TvMsg::OpenMenu)));
+  assert!(!lists::menu_open(&s));
+
+  // Switching Desktop -> TV falls back to Home when on a BoxSets library or BoxSet detail.
+  s.shell.ui_mode = UiMode::Desktop;
+  s.shell.destination = Destination::Library {
+    library_id: "lib-boxsets".into(),
+    collection_type: "boxsets".into(),
+  };
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Tv)));
+  assert_eq!(s.shell.destination, Destination::Home);
+
+  s.shell.ui_mode = UiMode::Desktop;
+  s.shell.destination = Destination::Detail(boxset_item.id.clone());
+  s.full
+    .as_mut()
+    .unwrap()
+    .detail
+    .items
+    .insert(boxset_item.id.clone(), boxset_item.clone());
+  let boxset_detail = VideoItemDetail {
+    id: boxset_item.id.clone(),
+    name: boxset_item.name.clone(),
+    item_type: "BoxSet".into(),
+    overview: Some("A long collection overview.".into()),
+    original_language: None,
+    production_year: Some(2024),
+    runtime_seconds: None,
+    series_id: None,
+    series_name: None,
+    season_number: None,
+    episode_number: None,
+    genres: Vec::new(),
+    played: false,
+    favorite: false,
+    played_percentage: None,
+    resume_position_seconds: None,
+    can_resume: false,
+    can_play: false,
+    artwork_image_id: None,
+    backdrop_image_id: None,
+    logo_image_id: None,
+    series_poster_image_id: None,
+    media_info: None,
+    metadata: Default::default(),
+  };
+  s.full.as_mut().unwrap().detail.data.content =
+    LoadState::Ready(DetailContent::Item(Box::new(boxset_detail.clone())));
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Tv)));
+  assert_eq!(s.shell.destination, Destination::Home);
+
+  // Even if a BoxSet detail is present in TV mode, DetailBack -> Down/Right reaches
+  // DetailOverview (no focus trap), Confirm toggles overview, and Up/Left returns to DetailBack.
+  s.shell.destination = Destination::Detail(boxset_item.id.clone());
+  s.full.as_mut().unwrap().detail.data.content =
+    LoadState::Ready(DetailContent::Item(Box::new(boxset_detail)));
+  s.tv.focus = Focus::DetailPlay;
+  drop(super::reconcile(&mut s));
+  assert_eq!(s.tv.focus, Focus::DetailBack);
+
+  drop(remote(&mut s, Input::Down));
+  assert_eq!(s.tv.focus, Focus::DetailOverview);
+  drop(remote(&mut s, Input::Down));
+  assert_eq!(s.tv.focus, Focus::DetailOverview);
+  let toggle = remote(&mut s, Input::Confirm);
+  assert!(
+    iced_runtime::task::into_stream(toggle).is_some(),
+    "Confirm on DetailOverview dispatches OverviewToggled"
+  );
+  drop(remote(&mut s, Input::Up));
+  assert_eq!(s.tv.focus, Focus::DetailBack);
+  drop(remote(&mut s, Input::Right));
+  assert_eq!(s.tv.focus, Focus::DetailOverview);
+  drop(remote(&mut s, Input::Left));
+  assert_eq!(s.tv.focus, Focus::DetailBack);
+}

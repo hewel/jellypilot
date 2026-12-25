@@ -113,6 +113,14 @@ pub(super) fn first_action(state: &State) -> Focus {
   })
 }
 
+pub(super) fn after_overview(state: &State) -> Focus {
+  actions(state)
+    .first()
+    .copied()
+    .or_else(|| below_actions(state))
+    .unwrap_or(Focus::DetailOverview)
+}
+
 fn selected_season(state: &State) -> Option<Focus> {
   let selected = state
     .full
@@ -216,8 +224,14 @@ pub(super) fn navigate(state: &State, input: Input) -> Focus {
     };
   }
   match (focus, input) {
-    (Focus::DetailBack, Input::Down | Input::Right) => first_action(state),
-    (Focus::DetailOverview, Input::Down | Input::Right) => first_action(state),
+    (Focus::DetailBack, Input::Down | Input::Right) => {
+      if actions.is_empty() && overview(state).is_some() {
+        Focus::DetailOverview
+      } else {
+        first_action(state)
+      }
+    }
+    (Focus::DetailOverview, Input::Down | Input::Right) => after_overview(state),
     (Focus::DetailOverview, Input::Up | Input::Left) => Focus::DetailBack,
     (Focus::Season(index), Input::Left) => Focus::Season(index.saturating_sub(1)),
     (Focus::Season(index), Input::Right) => {

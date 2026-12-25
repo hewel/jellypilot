@@ -199,6 +199,9 @@ fn open(
   if !state.tv_mode()
     || state.shell.quit_requested
     || crate::app::accounts::content_mutations_blocked(&state.kernel)
+    || item
+      .as_ref()
+      .is_some_and(|item| item.item_type.eq_ignore_ascii_case("BoxSet"))
   {
     return Task::none();
   }

@@ -103,6 +103,14 @@ pub fn update(
     DetailMessage::RetryNeighbors => start_followup(surface, kernel, false),
     DetailMessage::RetrySeason => start_selected_season_load(surface, kernel),
     DetailMessage::RetryCollectionItems => {
+      if surface.refresh_token.is_some()
+        || matches!(
+          surface.data.collection_items,
+          jellypilot_core::LoadState::Loading
+        )
+      {
+        return Task::none();
+      }
       let collection_id = match &surface.data.content {
         jellypilot_core::LoadState::Ready(DetailContent::Item(item))
           if item.item_type.eq_ignore_ascii_case("boxset") =>
@@ -365,6 +373,10 @@ pub(crate) fn refresh(surface: &mut Surface, kernel: &mut Kernel, item_id: &str)
     )
     || matches!(
       surface.data.neighbors_append,
+      jellypilot_core::LoadState::Loading
+    )
+    || matches!(
+      surface.data.collection_items,
       jellypilot_core::LoadState::Loading
     )
     || matches!(
@@ -1494,5 +1506,181 @@ mod tests {
     assert!(!fourth.is_cancelled());
     drop(surface);
     assert!(fourth.is_cancelled());
+  }
+
+  #[tokio::test]
+  async fn boxset_retry_and_metadata_refresh_serialize_in_both_orders() {
+    let mut fx = BrowseFixture::new();
+    let mut state = crate::app::update::tests::test_state();
+    activate_sdk_fixture(&mut state.kernel, &fx);
+    state.kernel.client = Some(fx.client());
+
+    let full = state.full.as_mut().unwrap();
+    full.detail.items.insert(
+      BOXSET_ID.to_owned(),
+      test_video_item(BOXSET_ID, "Sci-Fi Anthology", "BoxSet"),
+    );
+    full.detail.data.content = LoadState::Ready(DetailContent::Item(Box::new(boxset_detail())));
+    full.detail.data.collection_items = LoadState::Failed(UiText::new(COLLECTION_FAILURE));
+    state
+      .kernel
+      .request_gate
+      .set_detail_item(Some(BOXSET_ID.to_owned()));
+
+    // Order 1 (refresh-before-retry): while metadata refresh is in flight,
+    // RetryCollectionItems is ignored so it cannot race and be discarded.
+    let refresh_task = refresh(&mut full.detail, &mut state.kernel, BOXSET_ID);
+    assert!(full.detail.refresh_token.is_some());
+    drop(update(
+      &mut full.detail,
+      &mut state.kernel,
+      Some(BOXSET_ID),
+      DetailMessage::RetryCollectionItems,
+    ));
+    assert!(
+      full.detail.collection_op.is_none()
+        && matches!(full.detail.data.collection_items, LoadState::Failed(_))
+    );
+
+    // Refresh settles -> starts one clean first-page collection load.
+    let msgs = fx
+      .run_task(refresh_task, |_| FixtureReply::Json(boxset_detail_json()))
+      .await;
+    assert_eq!(msgs.len(), 1);
+    let Message::Detail(loaded) = msgs.into_iter().next().unwrap() else {
+      panic!("expected detail loaded");
+    };
+    let followup = update(&mut full.detail, &mut state.kernel, Some(BOXSET_ID), loaded);
+    assert!(full.detail.refresh_token.is_none());
+    assert!(matches!(
+      full.detail.data.collection_items,
+      LoadState::Loading
+    ));
+    let mut page_calls = 0;
+    let msgs = fx
+      .run_task(followup, |_| {
+        page_calls += 1;
+        FixtureReply::Json(
+          serde_json::json!({
+            "Items": [{"Id": "00000000000000000000000000000001", "Name": "Film 1", "Type": "Movie"}],
+            "TotalRecordCount": 1,
+            "StartIndex": 0
+          })
+          .to_string(),
+        )
+      })
+      .await;
+    assert_eq!(page_calls, 1);
+    for msg in msgs {
+      if let Message::Detail(detail_msg) = msg {
+        drop(update(
+          &mut full.detail,
+          &mut state.kernel,
+          Some(BOXSET_ID),
+          detail_msg,
+        ));
+      }
+    }
+    assert!(matches!(
+      &full.detail.data.collection_items,
+      LoadState::Ready(page) if page.items.len() == 1
+    ));
+
+    // Order 2 (retry-before-refresh): while RetryCollectionItems is in flight,
+    // refresh() is ignored so it cannot cancel or overwrite the retry result.
+    full.detail.data.collection_items = LoadState::Failed(UiText::new(COLLECTION_FAILURE));
+    let retry_task = update(
+      &mut full.detail,
+      &mut state.kernel,
+      Some(BOXSET_ID),
+      DetailMessage::RetryCollectionItems,
+    );
+    assert!(matches!(
+      full.detail.data.collection_items,
+      LoadState::Loading
+    ));
+    let retry_token = Arc::clone(full.detail.collection_op.as_ref().expect("retry op"));
+    drop(refresh(&mut full.detail, &mut state.kernel, BOXSET_ID));
+    assert!(full.detail.refresh_token.is_none());
+    assert!(!retry_token.is_cancelled());
+
+    let msgs = fx
+      .run_task(retry_task, |_| {
+        FixtureReply::Json(
+          serde_json::json!({
+            "Items": [{"Id": "00000000000000000000000000000002", "Name": "Film 2", "Type": "Movie"}],
+            "TotalRecordCount": 1,
+            "StartIndex": 0
+          })
+          .to_string(),
+        )
+      })
+      .await;
+    for msg in msgs {
+      if let Message::Detail(detail_msg) = msg {
+        drop(update(
+          &mut full.detail,
+          &mut state.kernel,
+          Some(BOXSET_ID),
+          detail_msg,
+        ));
+      }
+    }
+    assert!(matches!(
+      &full.detail.data.collection_items,
+      LoadState::Ready(page) if page.items.len() == 1 && page.items[0].name == "Film 2"
+    ));
+
+    // Failed refresh clears refresh_token so a subsequent RetryCollectionItems succeeds.
+    full.detail.data.collection_items = LoadState::Failed(UiText::new(COLLECTION_FAILURE));
+    let failed_refresh = refresh(&mut full.detail, &mut state.kernel, BOXSET_ID);
+    let msgs = fx.run_task(failed_refresh, |_| FixtureReply::Failure).await;
+    for msg in msgs {
+      if let Message::Detail(detail_msg) = msg {
+        drop(update(
+          &mut full.detail,
+          &mut state.kernel,
+          Some(BOXSET_ID),
+          detail_msg,
+        ));
+      }
+    }
+    assert!(full.detail.refresh_token.is_none());
+    let retry_after_fail = update(
+      &mut full.detail,
+      &mut state.kernel,
+      Some(BOXSET_ID),
+      DetailMessage::RetryCollectionItems,
+    );
+    assert!(matches!(
+      full.detail.data.collection_items,
+      LoadState::Loading
+    ));
+    let msgs = fx
+      .run_task(retry_after_fail, |_| {
+        FixtureReply::Json(
+          serde_json::json!({
+            "Items": [{"Id": "00000000000000000000000000000003", "Name": "Film 3", "Type": "Movie"}],
+            "TotalRecordCount": 1,
+            "StartIndex": 0
+          })
+          .to_string(),
+        )
+      })
+      .await;
+    for msg in msgs {
+      if let Message::Detail(detail_msg) = msg {
+        drop(update(
+          &mut full.detail,
+          &mut state.kernel,
+          Some(BOXSET_ID),
+          detail_msg,
+        ));
+      }
+    }
+    assert!(matches!(
+      &full.detail.data.collection_items,
+      LoadState::Ready(page) if page.items.len() == 1 && page.items[0].name == "Film 3"
+    ));
   }
 }

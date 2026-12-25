@@ -423,27 +423,47 @@ pub(crate) fn apply_ui_mode(state: &mut State, mode: UiMode) -> Task<Message> {
     UiMode::Tv => {
       state.shell.desktop_window_size = Some(previous_size);
       state.shell.desktop_full_window_size = previous_full_size;
-      if let Some(full) = state.full.as_mut() {
-        tasks.push(browse::set_presentation(
-          &mut full.browse,
-          &mut state.kernel,
-          jellypilot_sdk::browse::BrowsePresentation::Tv,
-        ));
+      let on_boxset_destination = match &state.shell.destination {
+        Destination::Library {
+          collection_type, ..
+        } => collection_type.eq_ignore_ascii_case("boxsets"),
+        Destination::Detail(item_id) => state.full.as_ref().is_some_and(|full| {
+          matches!(
+            &full.detail.data.content,
+            jellypilot_core::LoadState::Ready(jellypilot_core::detail::DetailContent::Item(item))
+              if item.item_type.eq_ignore_ascii_case("BoxSet")
+          ) || full
+            .detail
+            .items
+            .get(item_id)
+            .is_some_and(|item| item.item_type.eq_ignore_ascii_case("BoxSet"))
+        }),
+        _ => false,
+      };
+      if !on_boxset_destination {
+        if let Some(full) = state.full.as_mut() {
+          tasks.push(browse::set_presentation(
+            &mut full.browse,
+            &mut state.kernel,
+            jellypilot_sdk::browse::BrowsePresentation::Tv,
+          ));
+        }
       }
       if player_was_visible {
         tasks.push(navigate(state, Destination::NowPlaying));
-      } else if !matches!(
-        state.shell.destination,
-        Destination::Home
-          | Destination::SavedBrowse
-          | Destination::Library { .. }
-          | Destination::Search(_)
-          | Destination::Detail(_)
-          | Destination::PersonalLists(
-            super::personal_lists::Route::Watchlist | super::personal_lists::Route::Favorites
-          )
-      ) && !(state.shell.destination == Destination::NowPlaying
-        && state.playback.view.lifecycle.playback_active)
+      } else if on_boxset_destination
+        || (!matches!(
+          state.shell.destination,
+          Destination::Home
+            | Destination::SavedBrowse
+            | Destination::Library { .. }
+            | Destination::Search(_)
+            | Destination::Detail(_)
+            | Destination::PersonalLists(
+              super::personal_lists::Route::Watchlist | super::personal_lists::Route::Favorites
+            )
+        ) && !(state.shell.destination == Destination::NowPlaying
+          && state.playback.view.lifecycle.playback_active))
       {
         tasks.push(navigate(state, Destination::Home));
       }

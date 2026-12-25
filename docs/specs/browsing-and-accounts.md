@@ -155,7 +155,7 @@ Each retained Library or Search query is owned by one SDK `BrowseSession` (`crat
 Library Browser provides watch-status filters (**All**, **Unplayed**, **Played**), an independent **Favorites** toggle, and a **Grid** or **List** toggle. It supports Movies, TV Shows, Mixed Movies and Shows, and (on desktop) Collections (`BoxSet`) libraries (browsing `Movie` and `Series` entries in Mixed libraries and `BoxSet` entries in Collections libraries without a `MediaTypes=Video` filter; quality facets remain Movie-only), sorting (Title ascending, Title descending, Recently added descending, Release date descending), plus quality, country, and genre filters:
 
 - Toggling between **Grid** and **List** keeps the active query, filters, sorting, and loaded pages intact while maintaining independent in-memory scroll positions across navigation.
-- Cards and rows expose explicit Play or Resume actions and collection toggles independently of Detail navigation.
+- Cards and rows expose explicit Play or Resume actions and collection toggles independently of Detail navigation (omitted for non-playable Collection (`BoxSet`) items).
 - For series items, displayed progress, episode identity, remaining time, and Play or Resume target only the resolved native Next Up episode. JellyPilot never synthesizes a first-unwatched or all-watched first-episode fallback. Loading, no Next Up target, failed lookup (with retry), unavailable media, and no progress stay distinct states.
 
 ### Demand-owned Library Images and shared disk cache
@@ -257,7 +257,7 @@ Saved filters enforce strict identity and validation rules:
 Saved filters follow these management and application behaviors:
 
 - Library Browse exposes **Save current filters**, which previews the target library and complete active conditions without modifying the current query.
-- **Saved filters** in Desktop personal navigation and the TV rail lists the active scope's records in creation order with **Apply**, **Rename**, and **Delete** (affecting only the local definition).
+- **Saved filters** in Desktop personal navigation lists all active-scope records in creation order (TV Mode omits `boxsets` records while leaving them intact in the shared store) with **Apply**, **Rename**, and **Delete** (affecting only the local definition).
 - **Apply** takes a `SavedBrowseId` and operation token, refreshes active-account library shortcuts (preserving Jellyfin's `movies` and `tvshows` preset views so existing shadow library IDs remain valid alongside Mixed and Collections (`boxsets`) collection folders), and re-checks record and scope ownership after directory resolution. It then installs the route and full `BrowsePreferences` atomically, resets the viewport, and starts one new `BrowseSession` while cancelling the old query. It never briefly loads default preferences first.
 - If a successful directory refresh cannot find that exact library ID and collection type, JellyPilot displays **This library is no longer available**. The record stays available for Rename or Delete without falling back to another library. A directory network failure offers **Retry**. Saved genre or country values remain active filters even when current facet options omit them, and zero results remain valid.
 - Applied saved queries retain all conditions across Detail navigation and Desktop or TV switches. They bypass ordinary Desktop advanced-filter clearing and TV normalization without rewriting global browse defaults.
