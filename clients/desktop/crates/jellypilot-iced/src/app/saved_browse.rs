@@ -278,7 +278,12 @@ pub fn open(state: &mut State) -> Task<AppMessage> {
 
 pub fn leave(state: &mut State) {
   state.saved_browse.editor = None;
-  state.saved_browse.retire();
+  if !matches!(
+    state.saved_browse.pending,
+    Some(PendingAction::Save | PendingAction::Rename(_) | PendingAction::Delete(_))
+  ) {
+    state.saved_browse.retire();
+  }
 }
 
 fn is_boxsets_snapshot(snapshot: &jellypilot_sdk::browse::BrowseSnapshot) -> bool {
@@ -308,27 +313,24 @@ fn editor_is_tv_incompatible(editor: &Editor) -> bool {
   }
 }
 
-/// Cancels pending Saved Filter Apply work and closes idle editors targeting
+/// Cancels pending Saved Filter Apply work and detaches any editor targeting
 /// Collections when entering TV mode, where BoxSets browsing is unsupported.
-/// In-flight Rename/Delete mutations are left running so committed writes
-/// still settle into `records`.
+/// In-flight Rename/Delete/Save mutations stay alive so committed writes still
+/// settle into `records` without exposing a Collection editor in TV mode.
 pub fn retire_tv_incompatible(state: &mut State) {
   let incompatible_apply = matches!(
     state.saved_browse.pending,
     Some(PendingAction::Apply(id)) if record_is_tv_incompatible(state, id)
   );
-  if incompatible_apply {
-    state.saved_browse.retire();
-    return;
-  }
-  let idle_incompatible_editor = state.saved_browse.pending.is_none()
-    && state
-      .saved_browse
-      .editor
-      .as_ref()
-      .is_some_and(editor_is_tv_incompatible);
-  if idle_incompatible_editor {
+  let incompatible_editor = state
+    .saved_browse
+    .editor
+    .as_ref()
+    .is_some_and(editor_is_tv_incompatible);
+  if incompatible_editor {
     state.saved_browse.editor = None;
+  }
+  if incompatible_apply || (incompatible_editor && state.saved_browse.pending.is_none()) {
     state.saved_browse.retire();
   }
 }
@@ -603,7 +605,18 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
       sequence,
       result,
     } => {
-      if !current(state, &receipt)
+      let write_pending = matches!(
+        state.saved_browse.pending,
+        Some(PendingAction::Save | PendingAction::Rename(_) | PendingAction::Delete(_))
+      );
+      let receipt_matches = if write_pending {
+        receipt.session == state.kernel.request_gate.current_session()
+          && receipt.presentation == state.saved_browse.presentation
+          && !state.kernel.sdk.content_mutations_blocked()
+      } else {
+        current(state, &receipt)
+      };
+      if !receipt_matches
         || sequence != state.saved_browse.sequence
         || state
           .saved_browse

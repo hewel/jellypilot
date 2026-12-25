@@ -53,6 +53,12 @@ pub(crate) fn apply_user_data_update(
     .iter_mut()
     .filter_map(|entry| entry.page_state.as_mut())
     .chain(surface.page_state.iter_mut())
+    .chain(
+      surface
+        .tv_displaced_desktop
+        .iter_mut()
+        .filter_map(|entry| entry.page_state.as_mut()),
+    )
   {
     if let PageState::Detail(snapshot) = page {
       detail::apply_snapshot_update(snapshot, update);
@@ -219,6 +225,10 @@ pub struct Surface {
   pub scroll_memory: ScrollMemory,
   /// Staged when leaving; consumed by the destination's activation on return.
   page_state: Option<PageState>,
+  /// Unsupported Desktop route (e.g. Collections library or BoxSet detail)
+  /// displaced when entering TV mode; restored on return to Desktop if TV did
+  /// not navigate elsewhere, and cleared on any navigation or session reset.
+  tv_displaced_desktop: Option<NavigationEntry>,
 }
 impl Surface {
   pub(super) fn effective_mode(&self, saved: AppMode) -> AppMode {
@@ -262,6 +272,7 @@ impl Surface {
       navigation_stack: Vec::new(),
       scroll_memory: ScrollMemory::default(),
       page_state: None,
+      tv_displaced_desktop: None,
     }
   }
 
@@ -269,6 +280,7 @@ impl Surface {
     if self.destination == destination {
       return false;
     }
+    self.tv_displaced_desktop = None;
     self.leave_refresh_target();
     if !matches!(&destination, Destination::Detail(_)) {
       if let Some(index) = self
@@ -294,6 +306,7 @@ impl Surface {
   }
 
   fn restore_entry(&mut self, entry: NavigationEntry) {
+    self.tv_displaced_desktop = None;
     self.leave_refresh_target();
     self.destination = entry.destination;
     self.scroll_memory = entry.scroll_memory;
@@ -322,6 +335,7 @@ impl Surface {
     self.navigation_stack.clear();
     self.scroll_memory = ScrollMemory::default();
     self.page_state = None;
+    self.tv_displaced_desktop = None;
   }
   pub fn open_settings(&mut self) {
     self.settings_open = true;
@@ -445,19 +459,30 @@ pub(crate) fn apply_ui_mode(state: &mut State, mode: UiMode) -> Task<Message> {
       }
       if player_was_visible {
         tasks.push(navigate(state, Destination::NowPlaying));
-      } else if on_boxset_destination
-        || (!matches!(
-          state.shell.destination,
-          Destination::Home
-            | Destination::SavedBrowse
-            | Destination::Library { .. }
-            | Destination::Search(_)
-            | Destination::Detail(_)
-            | Destination::PersonalLists(
-              super::personal_lists::Route::Watchlist | super::personal_lists::Route::Favorites
-            )
-        ) && !(state.shell.destination == Destination::NowPlaying
-          && state.playback.view.lifecycle.playback_active))
+      } else if on_boxset_destination {
+        let previous = state.shell.destination.clone();
+        let displaced = NavigationEntry {
+          destination: previous.clone(),
+          scroll_memory: std::mem::take(&mut state.shell.scroll_memory),
+          page_state: capture_page(state),
+        };
+        state.shell.tv_displaced_desktop = Some(displaced);
+        state.shell.leave_refresh_target();
+        state.shell.destination = Destination::Home;
+        state.shell.page_state = Some(PageState::Home);
+        tasks.push(activate_destination(state, previous));
+      } else if !matches!(
+        state.shell.destination,
+        Destination::Home
+          | Destination::SavedBrowse
+          | Destination::Library { .. }
+          | Destination::Search(_)
+          | Destination::Detail(_)
+          | Destination::PersonalLists(
+            super::personal_lists::Route::Watchlist | super::personal_lists::Route::Favorites
+          )
+      ) && !(state.shell.destination == Destination::NowPlaying
+        && state.playback.view.lifecycle.playback_active)
       {
         tasks.push(navigate(state, Destination::Home));
       }
@@ -474,7 +499,11 @@ pub(crate) fn apply_ui_mode(state: &mut State, mode: UiMode) -> Task<Message> {
     UiMode::Desktop => {
       state.shell.full_window_size = state.shell.desktop_full_window_size.take();
       tasks.push(super::tv::leave(state));
-      if let Some(full) = state.full.as_mut() {
+      if let Some(displaced) = state.shell.tv_displaced_desktop.take() {
+        let previous = state.shell.destination.clone();
+        state.shell.restore_entry(displaced);
+        tasks.push(activate_destination(state, previous));
+      } else if let Some(full) = state.full.as_mut() {
         tasks.push(browse::set_presentation(
           &mut full.browse,
           &mut state.kernel,
@@ -880,6 +909,7 @@ pub(crate) fn navigate(state: &mut State, destination: Destination) -> Task<Mess
         .as_ref()
         .is_some_and(|full| full.browse.saved().is_some())
     {
+      state.shell.tv_displaced_desktop = None;
       super::saved_browse::leave(state);
       let source = browse_source(state);
       let tv = state.tv_mode();
@@ -924,6 +954,7 @@ pub(crate) fn apply_saved_browse(
     session.close();
     return Task::none();
   }
+  state.shell.tv_displaced_desktop = None;
   let previous = state.shell.destination.clone();
   let destination = Destination::Library {
     library_id: shortcut.id,
@@ -1360,6 +1391,7 @@ pub(crate) fn navigate_back(state: &mut State) -> Task<Message> {
     if let Some(entry) = restored {
       state.shell.restore_entry(entry);
     } else if previous != Destination::Home && state.full.is_some() {
+      state.shell.tv_displaced_desktop = None;
       state.shell.leave_refresh_target();
       state.shell.destination = Destination::Home;
       state.shell.scroll_memory = ScrollMemory::default();

@@ -462,3 +462,136 @@ async fn pending_boxsets_rename_and_delete_settle_across_desktop_tv_desktop_swit
   .await
   .expect("boxsets rename and delete settle across desktop-tv-desktop switch");
 }
+
+#[tokio::test]
+async fn submitting_boxsets_rename_detaches_editor_in_tv_and_settles_success_and_failure() {
+  use jellypilot_auth::login::ConnectionPhase;
+  use jellypilot_core::config::{SettingsStore, UiMode};
+  use jellypilot_core::tv_navigation::Input;
+  use std::time::{SystemTime, UNIX_EPOCH};
+
+  tokio::time::timeout(Duration::from_secs(5), async {
+    let (mut fx, mut s) = (
+      BrowseFixture::new(),
+      crate::app::update::tests::test_state(),
+    );
+    let ns = SystemTime::now()
+      .duration_since(UNIX_EPOCH)
+      .unwrap()
+      .as_nanos();
+    s.kernel.settings = SettingsStore::for_test(std::env::temp_dir().join(format!(
+      "jp-saved-browse-boxsets-detach-tv-{}-{ns}.json",
+      std::process::id()
+    )));
+    s.shell.window_id = Some(iced::window::Id::unique());
+    s.kernel.connection = ConnectionPhase::Connected;
+    activate_sdk_fixture(&mut s.kernel, &fx);
+    s.shell.ui_mode = UiMode::Desktop;
+    s.shell.destination = Destination::Home;
+
+    let session_rename = open_saved_fixture(
+      &mut s.kernel,
+      &mut fx,
+      SavedBrowseDraft {
+        name: "Original Collections".into(),
+        library_id: LIBRARY.into(),
+        library_name: "Collections".into(),
+        collection_type: VideoLibraryKind::BoxSets,
+        preferences: BrowsePreferences::default(),
+      },
+    )
+    .await;
+    let rec_rename = session_rename.snapshot().unwrap().saved.unwrap().filter;
+    session_rename.close();
+
+    // Navigate Home -> SavedBrowse so TV Back leaves SavedBrowse via navigate_back.
+    drop(crate::app::shell::navigate(
+      &mut s,
+      Destination::SavedBrowse,
+    ));
+    s.saved_browse.pending = None;
+    s.saved_browse.token = None;
+    s.saved_browse.loaded = true;
+    s.saved_browse.records = vec![rec_rename.clone()];
+
+    // Start submitting BoxSets Rename on Desktop, then switch to TV.
+    drop(send(
+      &mut s,
+      Action::Record {
+        id: rec_rename.id,
+        action: RecordAction::Rename,
+      },
+    ));
+    drop(send(
+      &mut s,
+      Action::NameChanged("Renamed Across TV Back".into()),
+    ));
+    let rename_task = send(&mut s, Action::Submit);
+    assert_eq!(
+      s.saved_browse.pending,
+      Some(PendingAction::Rename(rec_rename.id))
+    );
+    let rename_token = s.saved_browse.token.as_ref().unwrap().clone();
+
+    drop(run_update(&mut s, AppMessage::UiModeSelected(UiMode::Tv)));
+    assert!(s.tv_mode());
+    assert!(s.saved_browse.editor.is_none());
+    assert!(!crate::app::tv::saved_browse::overlay_open(&s));
+    assert_eq!(
+      s.saved_browse.pending,
+      Some(PendingAction::Rename(rec_rename.id))
+    );
+    assert!(!rename_token.is_cancelled());
+
+    // Pressing TV Back does NOT cancel the in-flight Rename write.
+    drop(run_update(
+      &mut s,
+      AppMessage::Tv(crate::app::tv::Message::Input(Input::Back)),
+    ));
+    assert!(!rename_token.is_cancelled());
+    assert_eq!(
+      s.saved_browse.pending,
+      Some(PendingAction::Rename(rec_rename.id))
+    );
+
+    // Success completion settles cleanly into records without exposing any editor in TV.
+    let rename_done = output(rename_task).await;
+    drop(run_update(&mut s, rename_done));
+    assert!(s.saved_browse.pending.is_none());
+    assert!(s.saved_browse.editor.is_none());
+    assert!(!crate::app::tv::saved_browse::overlay_open(&s));
+    assert_eq!(s.saved_browse.records[0].name, "Renamed Across TV Back");
+
+    // Failure case: submitting an invalid BoxSets Rename -> switch to TV -> error clears pending
+    // without reopening a detached BoxSets editor in TV or corrupting Desktop records.
+    drop(run_update(
+      &mut s,
+      AppMessage::UiModeSelected(UiMode::Desktop),
+    ));
+    s.shell.destination = Destination::SavedBrowse;
+    drop(send(
+      &mut s,
+      Action::Record {
+        id: rec_rename.id,
+        action: RecordAction::Rename,
+      },
+    ));
+    drop(send(&mut s, Action::NameChanged("   ".into())));
+    let fail_task = send(&mut s, Action::Submit);
+    let fail_token = s.saved_browse.token.as_ref().unwrap().clone();
+
+    drop(run_update(&mut s, AppMessage::UiModeSelected(UiMode::Tv)));
+    assert!(s.saved_browse.editor.is_none());
+    assert!(!crate::app::tv::saved_browse::overlay_open(&s));
+    assert!(!fail_token.is_cancelled());
+
+    let fail_done = output(fail_task).await;
+    drop(run_update(&mut s, fail_done));
+    assert!(s.saved_browse.pending.is_none());
+    assert!(s.saved_browse.editor.is_none());
+    assert!(!crate::app::tv::saved_browse::overlay_open(&s));
+    assert_eq!(s.saved_browse.records[0].name, "Renamed Across TV Back");
+  })
+  .await
+  .expect("submitting boxsets rename detaches editor in TV and settles success/failure");
+}

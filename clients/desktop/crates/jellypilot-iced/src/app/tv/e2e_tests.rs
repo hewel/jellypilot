@@ -1481,3 +1481,195 @@ async fn desktop_boxset_member_detail_switch_to_tv_back_skips_boxset_destination
   assert_eq!(page.season_id.as_deref(), Some(season1_id));
   assert_eq!(page.episodes[0].id, "ep-101");
 }
+
+#[tokio::test]
+async fn desktop_active_boxset_and_saved_filter_preserved_across_tv_roundtrip() {
+  use crate::app::message::HomeMessage;
+  use jellypilot_media_server::VideoCollectionItemsPage;
+
+  let mut fx = BrowseFixture::new();
+  let mut s = tv_state("tv-boxset-displaced-roundtrip");
+  activate_sdk_fixture(&mut s.kernel, &fx);
+  s.shell.ui_mode = UiMode::Desktop;
+  s.shell.destination = Destination::Home;
+
+  let movies_shortcut = VideoLibraryShortcut {
+    id: "00000000000000000000000000000002".into(),
+    name: "Movies".into(),
+    collection_type: "movies".into(),
+    item_count: Some(10),
+    artwork_image_id: None,
+  };
+  let boxsets_shortcut = VideoLibraryShortcut {
+    id: LIB_ID.into(),
+    name: "Collections".into(),
+    collection_type: "boxsets".into(),
+    item_count: Some(3),
+    artwork_image_id: None,
+  };
+  s.full.as_mut().unwrap().home.data.shortcuts =
+    LoadState::Ready(vec![movies_shortcut.clone(), boxsets_shortcut]);
+
+  // Home -> applied BoxSets Saved Filter -> Collection Detail.
+  let saved_session = open_saved_fixture(
+    &mut s.kernel,
+    &mut fx,
+    SavedBrowseDraft {
+      name: "Collections Filter".into(),
+      library_id: LIB_ID.into(),
+      library_name: "Collections".into(),
+      collection_type: VideoLibraryKind::BoxSets,
+      preferences: BrowsePreferences::default(),
+    },
+  )
+  .await;
+  drop(crate::app::shell::apply_saved_browse(&mut s, saved_session));
+  let boxsets_dest = Destination::Library {
+    library_id: LIB_ID.into(),
+    collection_type: "boxsets".into(),
+  };
+  assert_eq!(s.shell.destination, boxsets_dest);
+  assert_eq!(s.shell.navigation_stack.len(), 1);
+  assert_eq!(
+    s.full
+      .as_ref()
+      .unwrap()
+      .browse
+      .saved()
+      .expect("applied boxsets filter")
+      .filter
+      .name,
+    "Collections Filter"
+  );
+
+  let boxset_item = crate::app::test_support::test_video_item("boxset-1", "Space Saga", "BoxSet");
+  let boxset_detail = VideoItemDetail {
+    id: boxset_item.id.clone(),
+    name: boxset_item.name.clone(),
+    item_type: "BoxSet".into(),
+    overview: Some("A collection.".into()),
+    original_language: None,
+    production_year: Some(2024),
+    runtime_seconds: None,
+    series_id: None,
+    series_name: None,
+    season_number: None,
+    episode_number: None,
+    genres: Vec::new(),
+    played: false,
+    favorite: false,
+    played_percentage: None,
+    resume_position_seconds: None,
+    can_resume: false,
+    can_play: false,
+    artwork_image_id: None,
+    backdrop_image_id: None,
+    logo_image_id: None,
+    series_poster_image_id: None,
+    media_info: None,
+    metadata: Default::default(),
+  };
+  let collection_page = VideoCollectionItemsPage {
+    collection_id: boxset_item.id.clone(),
+    start_index: 0,
+    next_start_index: 1,
+    limit: 30,
+    total_record_count: 1,
+    has_more: false,
+    items: vec![video_item("movie-1", "Movie")],
+  };
+  drop(send(
+    &mut s,
+    AppMsg::OpenDetail(Box::new(boxset_item.clone())),
+  ));
+  {
+    let detail = &mut s.full.as_mut().unwrap().detail.data;
+    detail.content = LoadState::Ready(DetailContent::Item(Box::new(boxset_detail)));
+    detail.collection_items = LoadState::Ready(collection_page);
+  }
+  assert_eq!(s.shell.navigation_stack.len(), 2);
+
+  // Switch Desktop -> TV: lands on Home without truncating navigation_stack.
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Tv)));
+  assert_eq!(s.shell.destination, Destination::Home);
+  assert_eq!(s.shell.navigation_stack.len(), 2);
+
+  // Pressing TV Back on Home stays safely on Home (moves focus to Rail).
+  drop(remote(&mut s, Input::Back));
+  assert_eq!(s.shell.destination, Destination::Home);
+  assert!(matches!(s.tv.focus, Focus::Rail(_)));
+
+  // Switch TV -> Desktop without navigating away: restores Collection Detail and full history.
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Desktop)));
+  assert_eq!(
+    s.shell.destination,
+    Destination::Detail(boxset_item.id.clone())
+  );
+  assert!(matches!(
+    &s.full.as_ref().unwrap().detail.data.collection_items,
+    LoadState::Ready(page) if page.items.len() == 1 && page.items[0].id == "movie-1"
+  ));
+  assert_eq!(s.shell.navigation_stack.len(), 2);
+
+  // Desktop Back from Collection Detail restores the applied BoxSets Saved Filter query and Home history.
+  drop(send(&mut s, AppMsg::Detail(DetailMessage::Back)));
+  assert_eq!(s.shell.destination, boxsets_dest);
+  assert_eq!(
+    s.full
+      .as_ref()
+      .unwrap()
+      .browse
+      .saved()
+      .expect("saved boxsets filter preserved across TV roundtrip")
+      .filter
+      .name,
+    "Collections Filter"
+  );
+  assert_eq!(s.shell.navigation_stack.len(), 1);
+
+  // Direct Desktop -> TV -> Desktop from applied BoxSets library also preserves the saved session.
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Tv)));
+  assert_eq!(s.shell.destination, Destination::Home);
+  assert_eq!(s.shell.navigation_stack.len(), 1);
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Desktop)));
+  assert_eq!(s.shell.destination, boxsets_dest);
+  assert_eq!(
+    s.full
+      .as_ref()
+      .unwrap()
+      .browse
+      .saved()
+      .expect("saved boxsets filter preserved from active library")
+      .filter
+      .name,
+    "Collections Filter"
+  );
+
+  // Navigating away in TV clears the displaced Desktop stash so returning to Desktop does not snap back.
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Tv)));
+  assert_eq!(s.shell.destination, Destination::Home);
+  let movies_dest = Destination::Library {
+    library_id: movies_shortcut.id,
+    collection_type: movies_shortcut.collection_type,
+  };
+  drop(send(
+    &mut s,
+    AppMsg::Home(HomeMessage::Navigate(movies_dest.clone())),
+  ));
+  assert_eq!(s.shell.destination, movies_dest);
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Desktop)));
+  assert_eq!(s.shell.destination, movies_dest);
+
+  // Direct shell::navigate_back in TV from displaced Home skips stacked BoxSets entries safely.
+  s.shell.destination = Destination::Home;
+  s.shell.navigation_stack.clear();
+  drop(send(
+    &mut s,
+    AppMsg::Home(HomeMessage::Navigate(boxsets_dest)),
+  ));
+  drop(send(&mut s, AppMsg::OpenDetail(Box::new(boxset_item))));
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Tv)));
+  assert_eq!(s.shell.destination, Destination::Home);
+  drop(crate::app::shell::navigate_back(&mut s));
+  assert_eq!(s.shell.destination, Destination::Home);
+}
