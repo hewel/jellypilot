@@ -89,6 +89,9 @@ enum class RejectionReason {
    * or opening. Ordinary cancellation, not a user-visible error.
    */
   CANCELLED,
+
+  /** Native mpv execution failed for an admitted command. */
+  COMMAND_FAILED,
 }
 
 /** One-shot occurrences; continuous values live in [PlayerSnapshot]. */
@@ -124,7 +127,24 @@ sealed interface PlayerEvent {
   ) : PlayerEvent
 
   /** A command was refused at execution time. */
-  data class CommandRejected(val command: String, val reason: RejectionReason) : PlayerEvent
+  data class CommandRejected(
+    val command: String,
+    val reason: RejectionReason,
+    val trackKind: TrackKind? = null,
+    val trackId: Int? = null,
+    val requestId: Long? = null,
+  ) : PlayerEvent
+
+  /**
+   * Native mpv executed a [PlayerHost.selectTrack] command and refreshed
+   * [PlayerSnapshot.tracks]. Emitted in FIFO order with [CommandRejected]
+   * for `"selectTrack"` so adapters can match each request to its exact outcome.
+   */
+  data class TrackSelectionApplied(
+    val kind: TrackKind,
+    val mpvId: Int,
+    val requestId: Long? = null,
+  ) : PlayerEvent
 
   /** A native surface was attached and the render path is live. */
   data object SurfaceAttached : PlayerEvent

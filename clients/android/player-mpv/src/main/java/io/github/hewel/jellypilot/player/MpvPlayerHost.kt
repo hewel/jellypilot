@@ -232,9 +232,14 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
   }
 
-  private fun ifReleased(command: String): Boolean {
+  private fun ifReleased(
+    command: String,
+    trackKind: TrackKind? = null,
+    trackId: Int? = null,
+    requestId: Long? = null,
+  ): Boolean {
     if (!released && !shuttingDown) return false
-    reject(command, RejectionReason.RELEASED)
+    reject(command, RejectionReason.RELEASED, trackKind, trackId, requestId)
     return true
   }
 
@@ -478,25 +483,41 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
   }
 
-  override fun selectTrack(kind: TrackKind, mpvId: Int) {
-    if (ifReleased("selectTrack")) return
+  override fun selectTrack(kind: TrackKind, mpvId: Int, requestId: Long?) {
+    if (ifReleased("selectTrack", trackKind = kind, trackId = mpvId, requestId = requestId)) return
     if (kind == TrackKind.SUBTITLE) timingEpoch.incrementAndGet()
-    enqueue {
-      when {
-        released -> reject("selectTrack", RejectionReason.RELEASED)
-        active?.fileLoaded != true -> reject("selectTrack", RejectionReason.NOT_READY)
-        else -> {
-          val property = when (kind) {
-            TrackKind.VIDEO -> "vid"
-            TrackKind.AUDIO -> "aid"
-            TrackKind.SUBTITLE -> "sid"
+    val queued = tryEnqueue {
+      try {
+        when {
+          released || shuttingDown ->
+            reject("selectTrack", RejectionReason.RELEASED, kind, mpvId, requestId)
+          liveStartedRecord()?.fileLoaded != true ->
+            reject("selectTrack", RejectionReason.NOT_READY, kind, mpvId, requestId)
+          else -> {
+            val property = when (kind) {
+              TrackKind.VIDEO -> "vid"
+              TrackKind.AUDIO -> "aid"
+              TrackKind.SUBTITLE -> "sid"
+            }
+            val result = MpvJni.nativeCommand(handle, arrayOf("set", property, mpvTrackIdValue(mpvId)))
+            if (result < 0) {
+              reject("selectTrack", RejectionReason.COMMAND_FAILED, kind, mpvId, requestId)
+            } else if (!refreshTracks()) {
+              // Track-list readback failed after set; emit a terminal rejection
+              // instead of acknowledging stale tracks or stranding callers.
+              reject("selectTrack", RejectionReason.COMMAND_FAILED, kind, mpvId, requestId)
+            } else {
+              emit(PlayerEvent.TrackSelectionApplied(kind, mpvId, requestId))
+            }
           }
-          runCommand("selectTrack", "set", property, mpvTrackIdValue(mpvId))
-          // Read immediately so rapid A → B → A selections each retire their
-          // timing context even if mpv coalesces the property notifications.
-          if (kind == TrackKind.SUBTITLE) refreshTracks()
         }
+      } catch (t: Throwable) {
+        Log.w(TAG, "selectTrack failed", t)
+        reject("selectTrack", RejectionReason.COMMAND_FAILED, kind, mpvId, requestId)
       }
+    }
+    if (!queued) {
+      reject("selectTrack", RejectionReason.RELEASED, kind, mpvId, requestId)
     }
   }
 
@@ -700,6 +721,10 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
   private fun onExecutorThread(): Boolean = Thread.currentThread() === thread
 
   private fun enqueue(block: () -> Unit) {
+    tryEnqueue(block)
+  }
+
+  private fun tryEnqueue(block: () -> Unit): Boolean =
     // Posts are rejected once the looper is gone (post-release); callers
     // already gate on `released` for observable behavior. An uncaught
     // exception would kill the HandlerThread and silently drop every later
@@ -711,7 +736,6 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
         mutate { copy(error = PlayerError.CommandFailed("internal", t.message ?: t.javaClass.name)) }
       }
     }
-  }
 
   /** Runs [block] on the executor and waits for completion; inline on the executor thread. */
   private fun runBlocking(block: () -> Unit) {
@@ -760,8 +784,14 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
   }
 
-  private fun reject(command: String, reason: RejectionReason) {
-    emit(PlayerEvent.CommandRejected(command, reason))
+  private fun reject(
+    command: String,
+    reason: RejectionReason,
+    trackKind: TrackKind? = null,
+    trackId: Int? = null,
+    requestId: Long? = null,
+  ) {
+    emit(PlayerEvent.CommandRejected(command, reason, trackKind, trackId, requestId))
   }
 
   /**
@@ -1289,9 +1319,10 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
   }
 
-  private fun refreshTracks() {
-    if (liveStartedRecord()?.fileLoaded != true) return
-    val count = MpvJni.nativeGetPropertyString(handle, "track-list/count")?.toIntOrNull() ?: return
+  private fun refreshTracks(): Boolean {
+    if (liveStartedRecord()?.fileLoaded != true) return false
+    val count = MpvJni.nativeGetPropertyString(handle, "track-list/count")?.toIntOrNull()
+      ?: return false
     val tracks = buildList {
       for (i in 0 until count) {
         val type = MpvJni.nativeGetPropertyString(handle, "track-list/$i/type") ?: continue
@@ -1334,6 +1365,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
     subtitleTiming.select(current.generation, tracks, ::writeSubtitleTiming)
     publishSubtitleTiming()
+    return true
   }
 
   // ------------------------------------------------------------------

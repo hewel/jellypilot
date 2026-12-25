@@ -135,9 +135,9 @@ internal class MediaPlaybackCoordinator(
           val index = when (command.formatId) {
             PlayerIntent.FORMAT_ID_AUTO -> PlayerHost.TRACK_ID_AUTO
             PlayerIntent.FORMAT_ID_DISABLED -> PlayerHost.TRACK_ID_NONE
-            else -> command.formatId.toIntOrNull()
+            else -> command.formatId.toIntOrNull()?.takeIf { it >= 0 }
           }
-          if (index == null) false else { selectTrack(command.kind, index); true }
+          if (index == null) false else selectTrack(command.kind, index, command.requestId)
         }
       }
     }
@@ -414,12 +414,13 @@ internal class MediaPlaybackCoordinator(
       player.volume(percent.coerceIn(0, 100))
     }
   }
-  fun selectTrack(kind: TrackKind, id: Int) {
-    val entry = current ?: return
-    if (!entry.loaded || !entry.session.isActive()) return
-    if (id >= 0 && player.snapshot.value.tracks.none { it.kind == kind && it.mpvId == id }) return
+  fun selectTrack(kind: TrackKind, id: Int, requestId: Long? = null): Boolean {
+    val entry = current ?: return false
+    if (!entry.loaded || entry.finishing || !entry.session.isActive()) return false
+    if (id >= 0 && player.snapshot.value.tracks.none { it.kind == kind && it.mpvId == id }) return false
     if (kind != TrackKind.VIDEO) entry.pendingTracks[kind] = id
-    player.select(kind, id)
+    player.select(kind, id, requestId)
+    return true
   }
 
   fun sessionAutoSkip(enabled: Boolean) {

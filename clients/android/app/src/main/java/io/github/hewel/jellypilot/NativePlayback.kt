@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeout
 
 internal data class GestureSeek(val token: Long, val positionSeconds: Double)
@@ -48,7 +49,10 @@ internal sealed interface StartupSubtitle {
 
 /** Android resource owner. Media-server policy and reporting belong to the shared SDK. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHandler {
+internal class NativePlayback(
+  context: Context,
+  initializeHost: Boolean = true,
+) : AutoCloseable, PlayerIntentHandler {
   private val application = context.applicationContext
   private val executor = Executors.newSingleThreadExecutor { action -> Thread(action, "jellypilot-media-resources") }
   private val main = Handler(Looper.getMainLooper())
@@ -101,6 +105,9 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
   private data class StopWaiter(val generations: MutableSet<Long>, val completion: CompletableDeferred<Boolean>)
   private val stopWaiters = mutableListOf<StopWaiter>()
   private val loadWaiters = mutableMapOf<Long, CompletableDeferred<Long>>()
+  // Negative IDs stay disjoint from MpvMedia3Player's positive IDs and external null IDs.
+  private val startupTrackRequestIds = AtomicLong(0L)
+  private val startupTrackOutcomes = MutableStateFlow<Map<Long, Boolean?>>(emptyMap())
   private var pendingLoad: Long? = null
   private val mutableSnapshot = MutableStateFlow(PlayerSnapshot(admissionEligible = false))
   val snapshot = mutableSnapshot.asStateFlow()
@@ -162,6 +169,13 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
     if (descriptors.isEmpty()) releaseAudioFocus()
   }
 
+  private fun recordStartupTrackOutcome(requestId: Long?, applied: Boolean) {
+    if (requestId == null || requestId !in startupTrackOutcomes.value) return
+    startupTrackOutcomes.update { current ->
+      if (requestId in current) current + (requestId to applied) else current
+    }
+  }
+
   private val listener = object : PlayerHost.Listener {
     override fun onSnapshot(snapshot: PlayerSnapshot) {
       if (!closed.get()) mutableSnapshot.value = snapshot
@@ -169,6 +183,16 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
     }
     override fun onEvent(event: PlayerEvent) {
       if (event !is PlayerEvent.LogMessage && !closed.get()) businessEvents.trySend(event)
+      when (event) {
+        is PlayerEvent.TrackSelectionApplied -> {
+          val confirmed = isStartupTrackConfirmed(mutableSnapshot.value.tracks, event.kind, event.mpvId)
+          recordStartupTrackOutcome(event.requestId, applied = confirmed)
+        }
+        is PlayerEvent.CommandRejected -> if (event.command == "selectTrack") {
+          recordStartupTrackOutcome(event.requestId, applied = false)
+        }
+        else -> Unit
+      }
       execute {
         when (event) {
           is PlayerEvent.FileLoaded -> {
@@ -177,7 +201,7 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
           }
           is PlayerEvent.PlaybackStopped -> retire(event.generation)
           is PlayerEvent.LoadRejected -> retire(event.generation)
-          is PlayerEvent.CommandRejected -> {
+          is PlayerEvent.CommandRejected -> if (shouldSurfaceCommandRejectionError(event)) {
             mutableError.value = "${event.command}: ${event.reason}"
           }
           else -> Unit
@@ -185,41 +209,44 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
       }
     }
   }
+  internal val hostListener: PlayerHost.Listener get() = listener
 
   init {
     ContextCompat.registerReceiver(application, noisyReceiver,
       IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
-    execute {
-      try {
-        val directory = File(application.cacheDir, "mpv").apply { mkdirs() }
-        // Visibility pauses explicitly; account admission must not pause the
-        // current session before protected credential deletion succeeds.
-        val created = MpvPlayerHost(application, PlayerHostConfig(
-          directory.path, exportTrustRoots(directory).path, pauseWhenIneligible = false,
-        ))
-        created.setAdmissionEligible(false)
-        created.addListener(listener)
-        synchronized(surfaceLock) { host = created }
-        synchronized(policyLock) { updateAdmissionLocked() }
-        if (closed.get()) return@execute
-        main.post {
-          if (!closed.get()) {
-            try {
-              val adapter = MpvMedia3Player(created, Looper.getMainLooper(), this)
-              media3 = adapter
-              mediaSession = MediaSession.Builder(application, adapter).setId(mediaSessionId).build()
-              synchronized(submissionLock) { if (!closed.get()) mutableReady.value = true }
-            } catch (_: Exception) {
-              // This callback runs after the native initializer's try/catch has returned.
-              mutableError.value = application.localizedString(R.string.player_initialization_failed)
-              close()
+    if (initializeHost) {
+      execute {
+        try {
+          val directory = File(application.cacheDir, "mpv").apply { mkdirs() }
+          // Visibility pauses explicitly; account admission must not pause the
+          // current session before protected credential deletion succeeds.
+          val created = MpvPlayerHost(application, PlayerHostConfig(
+            directory.path, exportTrustRoots(directory).path, pauseWhenIneligible = false,
+          ))
+          created.setAdmissionEligible(false)
+          created.addListener(listener)
+          synchronized(surfaceLock) { host = created }
+          synchronized(policyLock) { updateAdmissionLocked() }
+          if (closed.get()) return@execute
+          main.post {
+            if (!closed.get()) {
+              try {
+                val adapter = MpvMedia3Player(created, Looper.getMainLooper(), this)
+                media3 = adapter
+                mediaSession = MediaSession.Builder(application, adapter).setId(mediaSessionId).build()
+                synchronized(submissionLock) { if (!closed.get()) mutableReady.value = true }
+              } catch (_: Exception) {
+                // This callback runs after the native initializer's try/catch has returned.
+                mutableError.value = application.localizedString(R.string.player_initialization_failed)
+                close()
+              }
             }
           }
+        } catch (_: Exception) {
+          mutableError.value = application.localizedString(R.string.player_initialization_failed)
+        } catch (_: LinkageError) {
+          mutableError.value = application.localizedString(R.string.player_initialization_failed)
         }
-      } catch (_: Exception) {
-        mutableError.value = application.localizedString(R.string.player_initialization_failed)
-      } catch (_: LinkageError) {
-        mutableError.value = application.localizedString(R.string.player_initialization_failed)
       }
     }
   }
@@ -436,30 +463,59 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
   }
   /** Initial preferences settle while paused, before the admitted operation may make audio audible. */
   private suspend fun configureMedia(volume: Int?, audio: Int?, subtitle: Int?, stillCurrent: () -> Boolean): Boolean {
+    val current = host ?: return false
+    return configureMediaWith(current, volume, audio, subtitle, stillCurrent)
+  }
+
+  internal suspend fun configureMediaWith(
+    target: PlayerHost,
+    volume: Int?,
+    audio: Int?,
+    subtitle: Int?,
+    stillCurrent: () -> Boolean,
+    timeoutMs: Long = 10_000L,
+  ): Boolean {
     val generation = snapshot.value.generation
-    val submitted = synchronized(policyLock) {
-      val current = host
-      if (current == null || !admissionEligible || !stillCurrent()) false else {
-        volume?.let(current::setVolume)
-        audio?.let { current.selectTrack(TrackKind.AUDIO, it) }
-        subtitle?.let { current.selectTrack(TrackKind.SUBTITLE, it) }
-        true
+    val audioRequestId = audio?.let { startupTrackRequestIds.decrementAndGet() }
+    val subtitleRequestId = subtitle?.let { startupTrackRequestIds.decrementAndGet() }
+    val trackedIds = listOfNotNull(audioRequestId, subtitleRequestId)
+    if (trackedIds.isNotEmpty()) {
+      startupTrackOutcomes.update { current ->
+        current + trackedIds.associateWith { null }
       }
     }
-    if (!submitted) return false
-    fun selected(value: PlayerSnapshot, kind: TrackKind, id: Int?): Boolean = when (id) {
-      null -> true
-      PlayerHost.TRACK_ID_NONE -> value.tracks.none { it.kind == kind && it.isSelected }
-      PlayerHost.TRACK_ID_AUTO -> value.tracks.any { it.kind == kind && it.isSelected }
-      else -> value.tracks.any { it.kind == kind && it.mpvId == id && it.isSelected }
-    }
     return try {
-      val configured = withTimeout(10_000) { snapshot.first {
-        it.generation != generation || !admissionEligible || !stillCurrent() || it.error != null ||
-          ((volume == null || it.volumePercent == volume) && selected(it, TrackKind.AUDIO, audio) && selected(it, TrackKind.SUBTITLE, subtitle))
-      } }
-      configured.generation == generation && configured.error == null && stillCurrent() && admissionEligible
-    } catch (_: TimeoutCancellationException) { false }
+      val submitted = synchronized(policyLock) {
+        if (!admissionEligible || !stillCurrent()) false else {
+          volume?.let(target::setVolume)
+          if (audio != null && audioRequestId != null) {
+            target.selectTrack(TrackKind.AUDIO, audio, audioRequestId)
+          }
+          if (subtitle != null && subtitleRequestId != null) {
+            target.selectTrack(TrackKind.SUBTITLE, subtitle, subtitleRequestId)
+          }
+          true
+        }
+      }
+      if (!submitted) return false
+      val (configured, outcomes) = withTimeout(timeoutMs) {
+        combine(snapshot, startupTrackOutcomes) { snap, outcomes -> snap to outcomes }.first { (snap, outcomes) ->
+          val anyRejected = trackedIds.any { outcomes[it] == false }
+          val allTracksApplied = trackedIds.all { outcomes[it] == true }
+          snap.generation != generation || !admissionEligible || !stillCurrent() || snap.error != null ||
+            anyRejected || ((volume == null || snap.volumePercent == volume) && allTracksApplied)
+        }
+      }
+      val anyRejected = trackedIds.any { outcomes[it] == false }
+      configured.generation == generation && configured.error == null &&
+        !anyRejected && stillCurrent() && admissionEligible
+    } catch (_: TimeoutCancellationException) {
+      false
+    } finally {
+      if (trackedIds.isNotEmpty()) {
+        startupTrackOutcomes.update { current -> current - trackedIds.toSet() }
+      }
+    }
   }
   fun pause() {
     synchronized(policyLock) {
@@ -489,7 +545,7 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
     if (!ready.value || !admissionEligible || snapshot.value.generation != context.generation) false
     else host?.setSubtitleTiming(context, offsetTenths) == true
   }
-  fun select(kind: TrackKind, id: Int) { host?.selectTrack(kind, id) }
+  fun select(kind: TrackKind, id: Int, requestId: Long? = null) { host?.selectTrack(kind, id, requestId) }
 
   fun beginGestureSeek(): GestureSeek? = synchronized(policyLock) {
     if (seekPreview.value != null) return@synchronized null
@@ -657,18 +713,24 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
       is PlayerIntent.SelectTrack -> select(intent.kind, when (intent.formatId) {
         PlayerIntent.FORMAT_ID_DISABLED -> PlayerHost.TRACK_ID_NONE
         PlayerIntent.FORMAT_ID_AUTO -> PlayerHost.TRACK_ID_AUTO
-        else -> intent.formatId.toIntOrNull() ?: return false
-      })
+        else -> intent.formatId.toIntOrNull()?.takeIf { it >= 0 } ?: return false
+      }, intent.requestId)
       is PlayerIntent.SetVolume -> volume((intent.volume * 100).toInt())
       is PlayerIntent.SetSpeed -> host?.setSpeed(intent.speed.toDouble())
     }
     return true
   }
 
+  internal suspend fun closeAndAwait() {
+    close()
+    released.await()
+  }
+
   override fun close() {
     synchronized(policyLock) { requestedPlaying = false; cancelPlaybackGestures() }
     if (!synchronized(submissionLock) { closed.compareAndSet(false, true) }) return
     admitted.set(false)
+    startupTrackOutcomes.update { current -> current.mapValues { (_, outcome) -> outcome ?: false } }
     businessIntent = null
     businessEvents.close()
     releaseAudioFocus()
@@ -693,6 +755,19 @@ internal class NativePlayback(context: Context) : AutoCloseable, PlayerIntentHan
       executor.shutdown()
     }
   }
+}
+
+internal fun shouldSurfaceCommandRejectionError(event: PlayerEvent.CommandRejected): Boolean =
+  event.command != "selectTrack" || event.reason == RejectionReason.RELEASED
+
+internal fun isStartupTrackConfirmed(
+  tracks: List<PlayerTrack>,
+  kind: TrackKind,
+  mpvId: Int,
+): Boolean = when (mpvId) {
+  PlayerHost.TRACK_ID_AUTO -> true
+  PlayerHost.TRACK_ID_NONE -> tracks.none { it.kind == kind && it.isSelected }
+  else -> tracks.any { it.kind == kind && it.mpvId == mpvId && it.isSelected }
 }
 
 private fun exportTrustRoots(directory: File): File {
