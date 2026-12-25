@@ -59,7 +59,7 @@ class MpvMedia3Player(
   // Optimistic desired state until the host snapshot catches up.
   private var pendingPlayWhenReady: Boolean? = null
   private var pendingSeekPositionMs: Long? = null
-  private val pendingTrackSelections = mutableMapOf<TrackKind, EffectiveTrackSelection>()
+  private val pendingTrackSelections = mutableMapOf<TrackKind, PendingTrackSelection>()
   private var released = false
 
   // TrackGroup -> TrackKind for resolving selection overrides.
@@ -136,7 +136,19 @@ class MpvMedia3Player(
           "play", "pause" -> pendingPlayWhenReady = null
           "seek" -> pendingSeekPositionMs = null
           "selectTrack" -> {
-            pendingTrackSelections.clear()
+            if (pendingTrackSelections.isNotEmpty()) {
+              var restored = lastSelectionParameters
+              for ((kind, pending) in pendingTrackSelections) {
+                restored = restoreKindsFromPrevious(
+                  candidate = restored,
+                  previous = pending.priorParameters,
+                  kinds = setOf(kind),
+                  groupKinds = groupKinds,
+                )
+              }
+              lastSelectionParameters = restored
+              pendingTrackSelections.clear()
+            }
             if (snapshot.status != PlayerStatus.IDLE) {
               reconcileConfirmedTrackSelections(snapshot.tracks)
             }
@@ -297,14 +309,31 @@ class MpvMedia3Player(
   override fun handleSetTrackSelectionParameters(
     parameters: TrackSelectionParameters,
   ): ListenableFuture<*> {
-    val update = resolveTrackSelectionUpdate(parameters, lastSelectionParameters, groupKinds)
+    val previousParameters = lastSelectionParameters
+    val update = resolveTrackSelectionUpdate(
+      parameters = parameters,
+      previousParameters = previousParameters,
+      groupKinds = groupKinds,
+      currentGeneration = snapshot.generation,
+    )
+    if (update.stalePayload) {
+      return Futures.immediateVoidFuture()
+    }
     val rejectedKinds = mutableSetOf<TrackKind>()
     for (intent in update.intents) {
       if (intentHandler.onPlayerIntent(intent)) {
         val effective = intent.toEffectiveTrackSelection()
-        if (intent.kind in pendingTrackSelections ||
-          !effective.isSatisfiedBy(snapshot.tracks, intent.kind)) {
-          pendingTrackSelections[intent.kind] = effective
+        val existingPending = pendingTrackSelections[intent.kind]
+        val shouldTrackPending =
+          effective == EffectiveTrackSelection.Auto ||
+            existingPending != null ||
+            !effective.isSatisfiedBy(snapshot.tracks, intent.kind)
+        if (shouldTrackPending) {
+          pendingTrackSelections[intent.kind] = PendingTrackSelection(
+            target = effective,
+            baselineObservedId = observedSelectedTrackId(snapshot.tracks, intent.kind),
+            priorParameters = existingPending?.priorParameters ?: previousParameters,
+          )
         } else {
           pendingTrackSelections.remove(intent.kind)
         }
@@ -319,7 +348,7 @@ class MpvMedia3Player(
     )
     lastSelectionParameters = restoreKindsFromPrevious(
       candidate = candidate,
-      previous = lastSelectionParameters,
+      previous = previousParameters,
       kinds = rejectedKinds + update.unresolvedKinds,
       groupKinds = groupKinds,
     )
@@ -386,15 +415,22 @@ class MpvMedia3Player(
     ).selections
     val contradictedKinds = mutableSetOf<TrackKind>()
     for (kind in TrackKind.entries) {
+      val observed = observedSelectedTrackId(tracks, kind)
       val pending = pendingTrackSelections[kind]
       if (pending != null) {
-        if (pending.isSatisfiedBy(tracks, kind)) {
+        if (pending.target.isSatisfiedBy(tracks, kind)) {
           pendingTrackSelections.remove(kind)
+          continue
         }
-        continue
+        if (observed == pending.baselineObservedId) {
+          // Pre-confirmation snapshot still reports the baseline track: keep waiting.
+          continue
+        }
+        // Observed track moved away from baseline without matching target (e.g.
+        // external switch coalesced 1 -> 3 before 2 confirmed): drop pending and reconcile.
+        pendingTrackSelections.remove(kind)
       }
       val current = currentSelections[kind] ?: EffectiveTrackSelection.Auto
-      val observed = observedSelectedTrackId(tracks, kind)
       val contradicted = when (current) {
         is EffectiveTrackSelection.Selected -> observed != current.formatId
         EffectiveTrackSelection.Disabled -> observed != null
@@ -425,6 +461,12 @@ private sealed interface EffectiveTrackSelection {
   data class Selected(val formatId: String) : EffectiveTrackSelection
 }
 
+private data class PendingTrackSelection(
+  val target: EffectiveTrackSelection,
+  val baselineObservedId: String?,
+  val priorParameters: TrackSelectionParameters,
+)
+
 private data class EffectiveSelectionResult(
   val selections: Map<TrackKind, EffectiveTrackSelection>,
   val unresolvedKinds: Set<TrackKind>,
@@ -433,6 +475,7 @@ private data class EffectiveSelectionResult(
 private data class TrackSelectionUpdate(
   val intents: List<PlayerIntent.SelectTrack>,
   val unresolvedKinds: Set<TrackKind>,
+  val stalePayload: Boolean = false,
 )
 
 private fun PlayerIntent.SelectTrack.toEffectiveTrackSelection(): EffectiveTrackSelection =
@@ -487,15 +530,27 @@ internal fun resolveTrackSelectionIntents(
   parameters: TrackSelectionParameters,
   previousParameters: TrackSelectionParameters,
   groupKinds: Map<TrackGroup, TrackKind>,
+  currentGeneration: Long? = inferGeneration(groupKinds),
 ): List<PlayerIntent.SelectTrack> =
-  resolveTrackSelectionUpdate(parameters, previousParameters, groupKinds).intents
+  resolveTrackSelectionUpdate(parameters, previousParameters, groupKinds, currentGeneration).intents
 
 @UnstableApi
 private fun resolveTrackSelectionUpdate(
   parameters: TrackSelectionParameters,
   previousParameters: TrackSelectionParameters,
   groupKinds: Map<TrackGroup, TrackKind>,
+  currentGeneration: Long?,
 ): TrackSelectionUpdate {
+  // If ANY override in the incoming payload carries a foreign generation prefix
+  // (e.g. an older episode's TrackSelectionParameters replayed after transition),
+  // ignore the entire stale payload so it cannot clear unrelated live selections.
+  if (currentGeneration != null && hasForeignGenerationOverride(parameters, currentGeneration)) {
+    return TrackSelectionUpdate(
+      intents = emptyList(),
+      unresolvedKinds = emptySet(),
+      stalePayload = true,
+    )
+  }
   val previousResult = effectiveTrackSelections(
     parameters = previousParameters,
     groupKinds = groupKinds,
@@ -508,8 +563,8 @@ private fun resolveTrackSelectionUpdate(
   )
   val intents = mutableListOf<PlayerIntent.SelectTrack>()
   for (kind in TrackKind.entries) {
-    // An unresolved incoming override (stale cross-generation TrackGroup or a
-    // vanished track) is not an explicit clear; preserve the prior selection.
+    // An unresolved incoming override in the current generation (e.g. a track
+    // that vanished from track-list) is not an explicit clear; keep prior state.
     if (kind in nextResult.unresolvedKinds) continue
     val previous = previousResult.selections[kind] ?: EffectiveTrackSelection.Auto
     val next = nextResult.selections[kind] ?: EffectiveTrackSelection.Auto
@@ -525,6 +580,57 @@ private fun resolveTrackSelectionUpdate(
 }
 
 @UnstableApi
+private fun inferGeneration(groupKinds: Map<TrackGroup, TrackKind>): Long? =
+  groupKinds.keys.firstNotNullOfOrNull { parseGenerationAndLiveId(it.id)?.first }
+
+@UnstableApi
+private fun hasForeignGenerationOverride(
+  parameters: TrackSelectionParameters,
+  currentGeneration: Long,
+): Boolean {
+  for (group in parameters.overrides.keys) {
+    val generation = parseGenerationAndLiveId(group.id)?.first ?: continue
+    if (generation != currentGeneration) return true
+  }
+  return false
+}
+
+private fun parseGenerationAndLiveId(groupId: String): Pair<Long, String>? {
+  // Check MediaSessionStub's "<base36>-<liveGroupId>" form first so a base-36
+  // counter that happens to start with 'g' (e.g. "g1-g2-AUDIO-1") parses gen 2.
+  val firstDash = groupId.indexOf('-')
+  if (firstDash > 0 && isBase36Token(groupId, 0, firstDash)) {
+    val suffix = groupId.substring(firstDash + 1)
+    parseDirectLiveGroupGeneration(suffix)?.let { generation -> return generation to suffix }
+  }
+  parseDirectLiveGroupGeneration(groupId)?.let { generation -> return generation to groupId }
+  return null
+}
+
+private fun parseDirectLiveGroupGeneration(id: String): Long? {
+  if (!id.startsWith('g')) return null
+  val firstDash = id.indexOf('-')
+  if (firstDash <= 1) return null
+  val generation = id.substring(1, firstDash).toLongOrNull() ?: return null
+  val secondDash = id.indexOf('-', firstDash + 1)
+  if (secondDash <= firstDash + 1) return null
+  val kindName = id.substring(firstDash + 1, secondDash)
+  if (kindName != "VIDEO" && kindName != "AUDIO" && kindName != "SUBTITLE") return null
+  val mpvId = id.substring(secondDash + 1)
+  if (mpvId.isEmpty() || !mpvId.all { it in '0'..'9' }) return null
+  return generation
+}
+
+private fun isBase36Token(text: String, start: Int, end: Int): Boolean {
+  if (end <= start) return false
+  for (i in start until end) {
+    val c = text[i]
+    if (c !in '0'..'9' && c !in 'a'..'z') return false
+  }
+  return true
+}
+
+@UnstableApi
 private fun resolveLiveGroup(
   incomingGroup: TrackGroup,
   groupKinds: Map<TrackGroup, TrackKind>,
@@ -536,8 +642,11 @@ private fun resolveLiveGroup(
   // Util.intToStringMaxRadix(n) + "-" + liveGroupId (base-36 digits [0-9a-z],
   // e.g. "2-g1-SUBTITLE-1" or "a-g1-SUBTITLE-1"). Match that prefix strictly
   // against current generation IDs so cross-generation IDs can never collide.
+  parseGenerationAndLiveId(incomingGroup.id)?.let { (_, liveId) ->
+    return groupsById[liveId]
+  }
   val dash = incomingGroup.id.indexOf('-')
-  if (dash > 0 && incomingGroup.id.substring(0, dash).all { it in '0'..'9' || it in 'a'..'z' }) {
+  if (dash > 0 && isBase36Token(incomingGroup.id, 0, dash)) {
     return groupsById[incomingGroup.id.substring(dash + 1)]
   }
   return null

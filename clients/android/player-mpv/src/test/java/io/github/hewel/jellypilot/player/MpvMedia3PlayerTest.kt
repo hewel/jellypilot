@@ -300,11 +300,13 @@ class MpvMedia3PlayerTest {
       resolveTrackSelectionIntents(staleAudioOnly, TrackSelectionParameters.DEFAULT, currentKinds),
     )
 
+    // Any payload carrying a foreign-generation override is rejected as a whole
+    // so an older episode's parameters cannot clear unrelated live selections.
     val staleAudioWithCurrentSub = staleAudioOnly.buildUpon()
       .setOverrideForType(TrackSelectionOverride(currentSubGroup, 0))
       .build()
     assertEquals(
-      listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, "1")),
+      emptyList<PlayerIntent.SelectTrack>(),
       resolveTrackSelectionIntents(
         staleAudioWithCurrentSub,
         TrackSelectionParameters.DEFAULT,
@@ -404,7 +406,7 @@ class MpvMedia3PlayerTest {
 
     // Media3 MediaSessionStub prefixes controller-facing TrackGroup IDs with
     // base-36 intToStringMaxRadix(n) + "-" (e.g. "2-g1-SUBTITLE-1", "a-g1-SUBTITLE-1").
-    for (prefix in listOf("2", "a", "1z")) {
+    for (prefix in listOf("2", "a", "1z", "g9")) {
       val prefixedSub1Initial = TrackGroup("$prefix-${sub1Initial.id}", sub1Initial.getFormat(0))
       val selectSub1Refreshed = TrackSelectionParameters.DEFAULT.buildUpon()
         .setOverrideForType(TrackSelectionOverride(sub1Refreshed, 0))
@@ -474,17 +476,35 @@ class MpvMedia3PlayerTest {
     val ep2Audio2Selected = TrackSelectionParameters.DEFAULT.buildUpon()
       .setOverrideForType(TrackSelectionOverride(ep2Audio2, 0))
       .build()
+    val ep2AudioAndSubSelected = ep2Audio2Selected.buildUpon()
+      .setOverrideForType(TrackSelectionOverride(ep2Sub1, 0))
+      .build()
     val staleEp1Audio1 = TrackSelectionParameters.DEFAULT.buildUpon()
       .setOverrideForType(TrackSelectionOverride(ep1Audio1, 0))
       .build()
+    val prefixedStaleEp1Audio1 = TrackSelectionParameters.DEFAULT.buildUpon()
+      .setOverrideForType(
+        TrackSelectionOverride(TrackGroup("a-${ep1Audio1.id}", ep1Audio1.getFormat(0)), 0),
+      )
+      .build()
 
-    // (a) With ep2 audio 2 active, resubmitting ep1's stale audio override must NOT emit AUDIO -> auto.
+    // (a) With ep2 audio 2 AND subtitle 1 active, replaying ep1's audio-only override
+    // (unprefixed or MediaSession-prefixed) must emit 0 intents and never clear ep2 subtitle.
     assertEquals(
       emptyList<PlayerIntent.SelectTrack>(),
       resolveTrackSelectionIntents(staleEp1Audio1, ep2Audio2Selected, ep2Kinds),
     )
+    assertEquals(
+      emptyList<PlayerIntent.SelectTrack>(),
+      resolveTrackSelectionIntents(staleEp1Audio1, ep2AudioAndSubSelected, ep2Kinds),
+    )
+    assertEquals(
+      emptyList<PlayerIntent.SelectTrack>(),
+      resolveTrackSelectionIntents(prefixedStaleEp1Audio1, ep2AudioAndSubSelected, ep2Kinds),
+    )
 
-    // (b) When a selected subtitle disappears from tracks, resubmitting the same override must NOT emit SUBTITLE -> auto.
+    // (b) When a same-generation subtitle disappears from tracks, resubmitting its override
+    // must NOT emit SUBTITLE -> auto, while a concurrent same-gen audio switch still works.
     val ep2WithoutSubs = ep2Kinds.filterValues { it != TrackKind.SUBTITLE }
     val ep2Sub1Selected = TrackSelectionParameters.DEFAULT.buildUpon()
       .setOverrideForType(TrackSelectionOverride(ep2Sub1, 0))
@@ -492,6 +512,13 @@ class MpvMedia3PlayerTest {
     assertEquals(
       emptyList<PlayerIntent.SelectTrack>(),
       resolveTrackSelectionIntents(ep2Sub1Selected, ep2Sub1Selected, ep2WithoutSubs),
+    )
+    val ep2Audio2WithVanishedSub1 = ep2Sub1Selected.buildUpon()
+      .setOverrideForType(TrackSelectionOverride(ep2Audio2, 0))
+      .build()
+    assertEquals(
+      listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, "2")),
+      resolveTrackSelectionIntents(ep2Audio2WithVanishedSub1, ep2Sub1Selected, ep2WithoutSubs),
     )
 
     // (c) Explicit clear (DEFAULT) still emits FORMAT_ID_AUTO.
