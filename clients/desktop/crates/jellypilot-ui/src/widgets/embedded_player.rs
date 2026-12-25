@@ -679,6 +679,9 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for TimelineTrack<'_> {
                 RAIL,
             );
             for &(start, end) in self.buffered {
+                if !start.is_finite() || !end.is_finite() {
+                    continue;
+                }
                 let left = (start / self.duration).clamp(0.0, 1.0) as f32;
                 let right = (end / self.duration).clamp(0.0, 1.0) as f32;
                 if right <= left {
@@ -698,6 +701,9 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for TimelineTrack<'_> {
                 );
             }
             for &(start, end) in self.segments {
+                if !start.is_finite() || !end.is_finite() {
+                    continue;
+                }
                 let left = (start / self.duration).clamp(0.0, 1.0) as f32;
                 let right = (end / self.duration).clamp(0.0, 1.0) as f32;
                 if right <= left {
@@ -716,7 +722,11 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for TimelineTrack<'_> {
                     SEGMENT,
                 );
             }
-            let fraction = (self.position / self.duration).clamp(0.0, 1.0) as f32;
+            let fraction = if self.position.is_finite() {
+                (self.position / self.duration).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
             let progress = Rectangle {
                 width: fraction * rail.width,
                 ..rail
@@ -767,6 +777,9 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for TimelineTrack<'_> {
                 ..Border::default()
             };
             for &chapter in self.chapters {
+                if !chapter.is_finite() {
+                    continue;
+                }
                 renderer.fill_quad(
                     renderer::Quad {
                         bounds: marker(chapter),
@@ -777,6 +790,9 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for TimelineTrack<'_> {
                 );
             }
             for &(start, end) in self.segments {
+                if !start.is_finite() || !end.is_finite() {
+                    continue;
+                }
                 for boundary in [start, end] {
                     renderer.fill_quad(
                         renderer::Quad {
@@ -788,7 +804,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for TimelineTrack<'_> {
                     );
                 }
             }
-            if let Some(hover) = self.hover {
+            if let Some(hover) = self.hover.filter(|value| value.is_finite()) {
                 let at = (hover / self.duration).clamp(0.0, 1.0) as f32;
                 renderer.fill_quad(
                     renderer::Quad {
