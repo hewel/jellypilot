@@ -62,6 +62,7 @@ pub struct Surface {
   pub presentation: u64,
   sequence: u64,
   token: Option<Arc<OperationToken>>,
+  reload_after_write: bool,
 }
 
 impl Surface {
@@ -70,6 +71,7 @@ impl Surface {
       token.cancel();
     }
     self.pending = None;
+    self.reload_after_write = false;
     self.sequence = self.sequence.wrapping_add(1);
   }
 
@@ -270,18 +272,27 @@ pub fn conditions(
   .collect()
 }
 
+fn has_pending_write(surface: &Surface) -> bool {
+  matches!(
+    surface.pending,
+    Some(PendingAction::Save | PendingAction::Rename(_) | PendingAction::Delete(_))
+  )
+}
+
 pub fn open(state: &mut State) -> Task<AppMessage> {
   state.saved_browse.editor = None;
+  if has_pending_write(&state.saved_browse) {
+    state.saved_browse.reload_after_write = true;
+    return Task::none();
+  }
   state.saved_browse.retire();
   load(state)
 }
 
 pub fn leave(state: &mut State) {
   state.saved_browse.editor = None;
-  if !matches!(
-    state.saved_browse.pending,
-    Some(PendingAction::Save | PendingAction::Rename(_) | PendingAction::Delete(_))
-  ) {
+  state.saved_browse.reload_after_write = false;
+  if !has_pending_write(&state.saved_browse) {
     state.saved_browse.retire();
   }
 }
@@ -605,10 +616,7 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
       sequence,
       result,
     } => {
-      let write_pending = matches!(
-        state.saved_browse.pending,
-        Some(PendingAction::Save | PendingAction::Rename(_) | PendingAction::Delete(_))
-      );
+      let write_pending = has_pending_write(&state.saved_browse);
       let receipt_matches = if write_pending {
         receipt.session == state.kernel.request_gate.current_session()
           && receipt.presentation == state.saved_browse.presentation
@@ -632,9 +640,11 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
       let Some(pending) = state.saved_browse.pending.take() else {
         return Task::none();
       };
+      let reload_after_write =
+        write_pending && std::mem::take(&mut state.saved_browse.reload_after_write);
       state.saved_browse.token = None;
       state.saved_browse.presentation = state.saved_browse.presentation.wrapping_add(1);
-      match result {
+      let task = match result {
         Err(error) => {
           let message = error_text(error, pending);
           if let Some(editor) = &mut state.saved_browse.editor {
@@ -698,6 +708,11 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
           }
           super::shell::apply_saved_browse(state, session)
         }
+      };
+      if reload_after_write {
+        Task::batch([task, load(state)])
+      } else {
+        task
       }
     }
   }
