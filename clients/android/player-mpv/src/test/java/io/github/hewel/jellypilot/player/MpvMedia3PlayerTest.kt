@@ -6,6 +6,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,13 +16,14 @@ class MpvMedia3PlayerTest {
   private fun track(
     id: Int,
     kind: TrackKind,
+    title: String? = null,
     language: String? = null,
     codec: String? = null,
     isSelected: Boolean = false,
   ) = PlayerTrack(
     mpvId = id,
     kind = kind,
-    title = null,
+    title = title,
     language = language,
     codec = codec,
     isDefault = false,
@@ -275,20 +277,19 @@ class MpvMedia3PlayerTest {
 
   @Test
   fun resolveTrackSelectionIntents_staleTrackGroupOverrideIsIgnored() {
-    val (_, oldKinds) = buildMedia3Tracks(
-      listOf(
-        track(1, TrackKind.AUDIO, language = "eng", codec = "ac3", isSelected = true),
-        track(1, TrackKind.SUBTITLE, language = "eng", codec = "srt", isSelected = true),
-      ),
+    val identicalTracks = listOf(
+      track(1, TrackKind.AUDIO, title = "English", language = "eng", codec = "ac3", isSelected = true),
+      track(1, TrackKind.SUBTITLE, title = "English", language = "eng", codec = "srt", isSelected = true),
     )
-    val (_, currentKinds) = buildMedia3Tracks(
-      listOf(
-        track(1, TrackKind.AUDIO, language = "jpn", codec = "flac", isSelected = true),
-        track(2, TrackKind.SUBTITLE, language = "spa", codec = "ass", isSelected = false),
-      ),
-    )
+    val (_, oldKinds) = buildMedia3Tracks(identicalTracks, generation = 1L)
+    val (_, currentKinds) = buildMedia3Tracks(identicalTracks, generation = 2L)
     val staleAudioGroup = oldKinds.keys.first { oldKinds[it] == TrackKind.AUDIO }
+    val currentAudioGroup = currentKinds.keys.first { currentKinds[it] == TrackKind.AUDIO }
     val currentSubGroup = currentKinds.keys.first { currentKinds[it] == TrackKind.SUBTITLE }
+
+    assertNotEquals(staleAudioGroup, currentAudioGroup)
+    assertNotEquals(staleAudioGroup.id, currentAudioGroup.id)
+    assertEquals("1", currentAudioGroup.getFormat(0).id)
 
     val staleAudioOnly = TrackSelectionParameters.DEFAULT.buildUpon()
       .setOverrideForType(TrackSelectionOverride(staleAudioGroup, 0))
@@ -302,7 +303,7 @@ class MpvMedia3PlayerTest {
       .setOverrideForType(TrackSelectionOverride(currentSubGroup, 0))
       .build()
     assertEquals(
-      listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, "2")),
+      listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, "1")),
       resolveTrackSelectionIntents(
         staleAudioWithCurrentSub,
         TrackSelectionParameters.DEFAULT,
@@ -315,6 +316,58 @@ class MpvMedia3PlayerTest {
     assertEquals(
       listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, PlayerIntent.FORMAT_ID_AUTO)),
       resolveTrackSelectionIntents(TrackSelectionParameters.DEFAULT, staleAudioOnly, currentKinds),
+    )
+  }
+
+  @Test
+  fun resolveTrackSelectionIntents_sameGenerationMetadataRefreshPreservesOverrideWithoutSpuriousAuto() {
+    val (_, initialKinds) = buildMedia3Tracks(
+      listOf(
+        track(1, TrackKind.AUDIO, title = "English", language = "eng", codec = "aac", isSelected = true),
+        track(2, TrackKind.AUDIO, title = "Japanese", language = "jpn", codec = "opus", isSelected = false),
+        track(1, TrackKind.SUBTITLE, title = "English", language = "eng", codec = "subrip", isSelected = true),
+      ),
+      generation = 1L,
+    )
+    val (_, refreshedKinds) = buildMedia3Tracks(
+      listOf(
+        track(1, TrackKind.AUDIO, title = "English", language = "eng", codec = "aac", isSelected = true),
+        track(2, TrackKind.AUDIO, title = "Japanese", language = "jpn", codec = "opus", isSelected = false),
+        track(1, TrackKind.SUBTITLE, title = "English CC", language = "eng", codec = "subrip", isSelected = true),
+      ),
+      generation = 1L,
+    )
+    val sub1Initial = initialKinds.keys.first { initialKinds[it] == TrackKind.SUBTITLE }
+    val sub1Refreshed = refreshedKinds.keys.first { refreshedKinds[it] == TrackKind.SUBTITLE }
+    val audio2Refreshed = refreshedKinds.keys.first {
+      refreshedKinds[it] == TrackKind.AUDIO && it.getFormat(0).id == "2"
+    }
+
+    assertNotEquals(sub1Initial, sub1Refreshed)
+    assertEquals(sub1Initial.id, sub1Refreshed.id)
+
+    val selectSub1 = TrackSelectionParameters.DEFAULT.buildUpon()
+      .setOverrideForType(TrackSelectionOverride(sub1Initial, 0))
+      .build()
+    val reboundSelectSub1 = reconcileSelectionParameters(
+      parameters = selectSub1,
+      groupKinds = refreshedKinds,
+      dropUnknownGroups = false,
+    )
+    assertTrue(sub1Refreshed in reboundSelectSub1.overrides)
+
+    // Switching only audio while carrying the pre-refresh subtitle TrackGroup
+    // must emit ONLY AUDIO -> 2 and never SUBTITLE -> auto.
+    val audio2WithPreRefreshSub1 = selectSub1.buildUpon()
+      .setOverrideForType(TrackSelectionOverride(audio2Refreshed, 0))
+      .build()
+    assertEquals(
+      listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, "2")),
+      resolveTrackSelectionIntents(audio2WithPreRefreshSub1, reboundSelectSub1, refreshedKinds),
+    )
+    assertEquals(
+      listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, "2")),
+      resolveTrackSelectionIntents(audio2WithPreRefreshSub1, selectSub1, refreshedKinds),
     )
   }
 
