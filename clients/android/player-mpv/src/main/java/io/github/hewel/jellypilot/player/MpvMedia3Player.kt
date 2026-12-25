@@ -59,6 +59,7 @@ class MpvMedia3Player(
   // Optimistic desired state until the host snapshot catches up.
   private var pendingPlayWhenReady: Boolean? = null
   private var pendingSeekPositionMs: Long? = null
+  private var nextTrackRequestId: Long = 1L
   private val inFlightTrackCommands = mutableMapOf<TrackKind, ArrayDeque<InFlightTrackCommand>>()
   private var released = false
 
@@ -132,8 +133,7 @@ class MpvMedia3Player(
       is PlayerEvent.TrackSelectionApplied -> applicationHandler.post {
         val queue = inFlightTrackCommands[event.kind]
         if (queue != null && queue.isNotEmpty()) {
-          val head = queue.first()
-          if (head.mpvId == null || head.mpvId == event.mpvId) {
+          if (event.requestId != null && queue.first().requestId == event.requestId) {
             queue.removeFirst()
             if (queue.isEmpty()) {
               inFlightTrackCommands.remove(event.kind)
@@ -154,14 +154,16 @@ class MpvMedia3Player(
           "seek" -> pendingSeekPositionMs = null
           "selectTrack" -> {
             val targetKind = event.trackKind
-            if (targetKind != null) {
-              handleRejectedTrackCommand(targetKind, event.trackId)
-            } else {
-              for (kind in inFlightTrackCommands.keys.toList()) {
-                handleRejectedTrackCommand(kind, event.trackId)
-              }
-              if (snapshot.status != PlayerStatus.IDLE) {
-                reconcileConfirmedTrackSelections(snapshot.tracks)
+            when {
+              targetKind != null && event.requestId != null ->
+                handleRejectedTrackCommand(targetKind, event.requestId)
+              targetKind == null && event.requestId == null -> {
+                for (kind in inFlightTrackCommands.keys.toList()) {
+                  handleRejectedTrackCommand(kind, expectedRequestId = null)
+                }
+                if (snapshot.status != PlayerStatus.IDLE) {
+                  reconcileConfirmedTrackSelections(snapshot.tracks)
+                }
               }
             }
           }
@@ -335,11 +337,13 @@ class MpvMedia3Player(
     if (update.stalePayload) {
       return Futures.immediateVoidFuture()
     }
-    val acceptedIntents = mutableListOf<PlayerIntent.SelectTrack>()
+    val acceptedIntents = mutableListOf<Pair<PlayerIntent.SelectTrack, Long>>()
     val rejectedKinds = mutableSetOf<TrackKind>()
     for (intent in update.intents) {
-      if (intentHandler.onPlayerIntent(intent)) {
-        acceptedIntents += intent
+      val requestId = nextTrackRequestId++
+      val correlatedIntent = intent.copy(requestId = requestId)
+      if (intentHandler.onPlayerIntent(correlatedIntent)) {
+        acceptedIntents += correlatedIntent to requestId
       } else {
         rejectedKinds += intent.kind
       }
@@ -356,10 +360,10 @@ class MpvMedia3Player(
       groupKinds = groupKinds,
     )
     lastSelectionParameters = nextParameters
-    for (intent in acceptedIntents) {
+    for ((intent, requestId) in acceptedIntents) {
       inFlightTrackCommands.getOrPut(intent.kind) { ArrayDeque() }.addLast(
         InFlightTrackCommand(
-          mpvId = intent.toMpvTrackId(),
+          requestId = requestId,
           priorParameters = previousParameters,
         ),
       )
@@ -418,11 +422,10 @@ class MpvMedia3Player(
     return built
   }
 
-  private fun handleRejectedTrackCommand(kind: TrackKind, trackId: Int?) {
+  private fun handleRejectedTrackCommand(kind: TrackKind, expectedRequestId: Long?) {
     val queue = inFlightTrackCommands[kind]
     if (queue != null && queue.isNotEmpty()) {
-      val head = queue.first()
-      if (trackId != null && head.mpvId != null && head.mpvId != trackId) {
+      if (expectedRequestId != null && queue.first().requestId != expectedRequestId) {
         return
       }
       val rejected = queue.removeFirst()
@@ -442,7 +445,7 @@ class MpvMedia3Player(
         // carry the rejected command's rollback baseline forward.
         queue.first().priorParameters = rejected.priorParameters
       }
-    } else if (snapshot.status != PlayerStatus.IDLE) {
+    } else if (expectedRequestId == null && snapshot.status != PlayerStatus.IDLE) {
       reconcileConfirmedTrackSelections(snapshot.tracks, setOf(kind))
     }
   }
@@ -495,7 +498,7 @@ private sealed interface EffectiveTrackSelection {
 }
 
 private data class InFlightTrackCommand(
-  val mpvId: Int?,
+  val requestId: Long,
   var priorParameters: TrackSelectionParameters,
 )
 
@@ -509,12 +512,6 @@ private data class TrackSelectionUpdate(
   val unresolvedKinds: Set<TrackKind>,
   val stalePayload: Boolean = false,
 )
-
-private fun PlayerIntent.SelectTrack.toMpvTrackId(): Int? = when (formatId) {
-  PlayerIntent.FORMAT_ID_AUTO -> PlayerHost.TRACK_ID_AUTO
-  PlayerIntent.FORMAT_ID_DISABLED -> PlayerHost.TRACK_ID_NONE
-  else -> formatId.toIntOrNull()
-}
 
 private fun observedSelectedTrackId(tracks: List<PlayerTrack>, kind: TrackKind): String? =
   tracks.firstOrNull { it.kind == kind && it.isSelected }?.mpvId?.toString()

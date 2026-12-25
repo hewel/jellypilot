@@ -19,8 +19,14 @@ sealed interface PlayerIntent {
    * A Media3 track-selection request. [formatId] is the [androidx.media3.common.Format.id]
    * the adapter published for the track — for mpv tracks this is the mpv track id
    * as a decimal string; [FORMAT_ID_DISABLED] requests deselection of [kind].
+   * [requestId] correlates the request with host-emitted [PlayerEvent.TrackSelectionApplied]
+   * or [PlayerEvent.CommandRejected] events.
    */
-  data class SelectTrack(val kind: TrackKind, val formatId: String) : PlayerIntent
+  data class SelectTrack(
+    val kind: TrackKind,
+    val formatId: String,
+    val requestId: Long? = null,
+  ) : PlayerIntent
 
   data class SetVolume(val volume: Float) : PlayerIntent
   data class SetSpeed(val speed: Float) : PlayerIntent

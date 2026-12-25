@@ -121,7 +121,7 @@ interface PlayerHost {
    * [TRACK_ID_NONE], or restores mpv's automatic selection with
    * [TRACK_ID_AUTO]. Only meaningful while media is loaded.
    */
-  fun selectTrack(kind: TrackKind, mpvId: Int)
+  fun selectTrack(kind: TrackKind, mpvId: Int, requestId: Long? = null)
 
   /**
    * Requests a subtitle size of 50–200 percent in 10-point steps. The latest

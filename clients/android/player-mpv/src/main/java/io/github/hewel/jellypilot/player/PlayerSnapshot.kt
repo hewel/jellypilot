@@ -132,6 +132,7 @@ sealed interface PlayerEvent {
     val reason: RejectionReason,
     val trackKind: TrackKind? = null,
     val trackId: Int? = null,
+    val requestId: Long? = null,
   ) : PlayerEvent
 
   /**
@@ -139,7 +140,11 @@ sealed interface PlayerEvent {
    * [PlayerSnapshot.tracks]. Emitted in FIFO order with [CommandRejected]
    * for `"selectTrack"` so adapters can match each request to its exact outcome.
    */
-  data class TrackSelectionApplied(val kind: TrackKind, val mpvId: Int) : PlayerEvent
+  data class TrackSelectionApplied(
+    val kind: TrackKind,
+    val mpvId: Int,
+    val requestId: Long? = null,
+  ) : PlayerEvent
 
   /** A native surface was attached and the render path is live. */
   data object SurfaceAttached : PlayerEvent
