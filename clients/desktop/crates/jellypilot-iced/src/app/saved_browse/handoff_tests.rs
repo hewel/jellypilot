@@ -581,12 +581,13 @@ async fn submitting_boxsets_rename_detaches_editor_in_tv_and_settles_success_and
     drop(run_update(&mut s, reload_done));
     assert!(s.saved_browse.pending.is_none());
     assert!(s.saved_browse.loaded);
+    assert!(s.saved_browse.error.is_none());
     assert_eq!(s.saved_browse.records.len(), 1);
     assert_eq!(s.saved_browse.records[0].name, "Renamed Across TV Back");
 
     // Failure case: submitting an invalid BoxSets Rename -> switch to TV -> Back -> reopen
     // Saved Filters before completion -> failure clears pending, never reopens the editor,
-    // and runs the deferred reload so final state reconciles cleanly.
+    // runs the deferred reload, and keeps the write failure visibly reported afterward.
     drop(run_update(
       &mut s,
       AppMessage::UiModeSelected(UiMode::Desktop),
@@ -626,12 +627,20 @@ async fn submitting_boxsets_rename_detaches_editor_in_tv_and_settles_success_and
     assert_eq!(s.saved_browse.pending, Some(PendingAction::Load));
     assert!(s.saved_browse.editor.is_none());
     assert!(!crate::app::tv::saved_browse::overlay_open(&s));
+    assert_eq!(
+      s.saved_browse.error.as_ref().map(UiText::id),
+      Some("saved-filters-invalid-name")
+    );
 
     let fail_reload_done = output(fail_reload_task).await;
     drop(run_update(&mut s, fail_reload_done));
     assert!(s.saved_browse.pending.is_none());
     assert!(s.saved_browse.editor.is_none());
     assert!(!crate::app::tv::saved_browse::overlay_open(&s));
+    assert_eq!(
+      s.saved_browse.error.as_ref().map(UiText::id),
+      Some("saved-filters-invalid-name")
+    );
     assert_eq!(s.saved_browse.records.len(), 1);
     assert_eq!(s.saved_browse.records[0].name, "Renamed Across TV Back");
   })

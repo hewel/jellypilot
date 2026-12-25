@@ -388,9 +388,19 @@ fn begin(state: &mut State, action: PendingAction) -> Option<(Target, u64, Arc<O
 }
 
 fn load(state: &mut State) -> Task<AppMessage> {
+  load_with(state, false)
+}
+
+fn load_with(state: &mut State, preserve_error: bool) -> Task<AppMessage> {
+  let saved_error = preserve_error
+    .then(|| state.saved_browse.error.clone())
+    .flatten();
   let Some((target, sequence, token)) = begin(state, PendingAction::Load) else {
     return Task::none();
   };
+  if let Some(error) = saved_error {
+    state.saved_browse.error = Some(error);
+  }
   let sdk = Arc::clone(&state.kernel.sdk);
   Task::perform(
     async move { sdk.saved_browse_list(token).await.map(Completion::Loaded) },
@@ -710,7 +720,7 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
         }
       };
       if reload_after_write {
-        Task::batch([task, load(state)])
+        Task::batch([task, load_with(state, true)])
       } else {
         task
       }
