@@ -1153,3 +1153,158 @@ fn tv_blocks_boxsets_in_saved_filters_card_menu_presentation_switch_and_allows_o
   drop(remote(&mut s, Input::Left));
   assert_eq!(s.tv.focus, Focus::DetailBack);
 }
+
+#[tokio::test]
+async fn desktop_boxset_member_detail_switch_to_tv_back_skips_boxset_destinations() {
+  use crate::app::message::HomeMessage;
+
+  let boxset_item = crate::app::test_support::test_video_item("boxset-1", "Space Saga", "BoxSet");
+  let movie_item = crate::app::test_support::test_video_item("movie-1", "Space Saga I", "Movie");
+  let boxset_detail = VideoItemDetail {
+    id: boxset_item.id.clone(),
+    name: boxset_item.name.clone(),
+    item_type: "BoxSet".into(),
+    overview: Some("A collection.".into()),
+    original_language: None,
+    production_year: Some(2024),
+    runtime_seconds: None,
+    series_id: None,
+    series_name: None,
+    season_number: None,
+    episode_number: None,
+    genres: Vec::new(),
+    played: false,
+    favorite: false,
+    played_percentage: None,
+    resume_position_seconds: None,
+    can_resume: false,
+    can_play: false,
+    artwork_image_id: None,
+    backdrop_image_id: None,
+    logo_image_id: None,
+    series_poster_image_id: None,
+    media_info: None,
+    metadata: Default::default(),
+  };
+  let movie_detail = VideoItemDetail {
+    id: movie_item.id.clone(),
+    name: movie_item.name.clone(),
+    item_type: "Movie".into(),
+    can_play: true,
+    ..boxset_detail.clone()
+  };
+
+  // Case 1: Desktop Home -> BoxSets library -> BoxSet detail -> member Movie detail
+  // -> switch Desktop -> TV -> press Back -> skips BoxSet detail & BoxSets library and restores Home.
+  let mut s = tv_state("tv-boxset-back-home");
+  s.shell.ui_mode = UiMode::Desktop;
+  s.shell.destination = Destination::Home;
+  drop(send(
+    &mut s,
+    AppMsg::Home(HomeMessage::Navigate(Destination::Library {
+      library_id: "lib-boxsets".into(),
+      collection_type: "boxsets".into(),
+    })),
+  ));
+  drop(send(
+    &mut s,
+    AppMsg::OpenDetail(Box::new(boxset_item.clone())),
+  ));
+  s.full.as_mut().unwrap().detail.data.content =
+    LoadState::Ready(DetailContent::Item(Box::new(boxset_detail.clone())));
+  drop(send(
+    &mut s,
+    AppMsg::OpenDetail(Box::new(movie_item.clone())),
+  ));
+  s.full.as_mut().unwrap().detail.data.content =
+    LoadState::Ready(DetailContent::Item(Box::new(movie_detail.clone())));
+  assert_eq!(s.shell.navigation_stack.len(), 3);
+
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Tv)));
+  assert_eq!(
+    s.shell.destination,
+    Destination::Detail(movie_item.id.clone())
+  );
+  assert_eq!(s.shell.navigation_stack.len(), 1);
+
+  for msg in outputs(remote(&mut s, Input::Back)).await {
+    drop(send(&mut s, msg));
+  }
+  assert_eq!(s.shell.destination, Destination::Home);
+
+  // Case 2: Stack has ONLY BoxSets library + BoxSet detail (no Home underneath)
+  // -> switch to TV -> press Back -> falls back cleanly to Home instead of trapping on Detail.
+  let mut s = tv_state("tv-boxset-back-empty");
+  s.shell.ui_mode = UiMode::Desktop;
+  s.shell.destination = Destination::Library {
+    library_id: "lib-boxsets".into(),
+    collection_type: "boxsets".into(),
+  };
+  drop(send(
+    &mut s,
+    AppMsg::OpenDetail(Box::new(boxset_item.clone())),
+  ));
+  s.full.as_mut().unwrap().detail.data.content =
+    LoadState::Ready(DetailContent::Item(Box::new(boxset_detail.clone())));
+  drop(send(
+    &mut s,
+    AppMsg::OpenDetail(Box::new(movie_item.clone())),
+  ));
+  s.full.as_mut().unwrap().detail.data.content =
+    LoadState::Ready(DetailContent::Item(Box::new(movie_detail.clone())));
+  assert_eq!(s.shell.navigation_stack.len(), 2);
+
+  drop(send(&mut s, AppMsg::UiModeSelected(UiMode::Tv)));
+  assert_eq!(
+    s.shell.destination,
+    Destination::Detail(movie_item.id.clone())
+  );
+  assert!(s.shell.navigation_stack.is_empty());
+
+  for msg in outputs(remote(&mut s, Input::Back)).await {
+    drop(send(&mut s, msg));
+  }
+  assert_eq!(s.shell.destination, Destination::Home);
+
+  // Case 3: Even if BoxSets / BoxSet entries sit on navigation_stack directly in TV mode,
+  // TV Back skips them to the previous supported destination (or Home if none remain).
+  let mut s = tv_state("tv-boxset-back-direct");
+  let movies_dest = Destination::Library {
+    library_id: "lib-movies".into(),
+    collection_type: "movies".into(),
+  };
+  s.shell.ui_mode = UiMode::Desktop;
+  s.shell.destination = movies_dest.clone();
+  drop(send(
+    &mut s,
+    AppMsg::Home(HomeMessage::Navigate(Destination::Library {
+      library_id: "lib-boxsets".into(),
+      collection_type: "boxsets".into(),
+    })),
+  ));
+  drop(send(
+    &mut s,
+    AppMsg::OpenDetail(Box::new(boxset_item.clone())),
+  ));
+  s.full.as_mut().unwrap().detail.data.content =
+    LoadState::Ready(DetailContent::Item(Box::new(boxset_detail)));
+  drop(send(
+    &mut s,
+    AppMsg::OpenDetail(Box::new(movie_item.clone())),
+  ));
+  s.full.as_mut().unwrap().detail.data.content =
+    LoadState::Ready(DetailContent::Item(Box::new(movie_detail)));
+  // Remove boxset_item from detail.items cache to also exercise PageState::Detail detection.
+  s.full
+    .as_mut()
+    .unwrap()
+    .detail
+    .items
+    .remove(&boxset_item.id);
+  s.shell.ui_mode = UiMode::Tv;
+
+  for msg in outputs(remote(&mut s, Input::Back)).await {
+    drop(send(&mut s, msg));
+  }
+  assert_eq!(s.shell.destination, movies_dest);
+}

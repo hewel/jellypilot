@@ -281,6 +281,60 @@ pub fn leave(state: &mut State) {
   state.saved_browse.retire();
 }
 
+fn is_boxsets_snapshot(snapshot: &jellypilot_sdk::browse::BrowseSnapshot) -> bool {
+  matches!(
+    &snapshot.source,
+    jellypilot_core::browse_model::BrowseSource::Library { shortcut, .. }
+      if shortcut.collection_type.eq_ignore_ascii_case("boxsets")
+  ) || snapshot
+    .saved
+    .as_ref()
+    .is_some_and(|saved| saved.filter.collection_type == VideoLibraryKind::BoxSets)
+}
+
+fn record_is_tv_incompatible(state: &State, id: SavedBrowseId) -> bool {
+  state
+    .saved_browse
+    .records
+    .iter()
+    .find(|record| record.id == id)
+    .is_none_or(|record| record.collection_type == VideoLibraryKind::BoxSets)
+}
+
+fn editor_is_tv_incompatible(editor: &Editor) -> bool {
+  match &editor.kind {
+    EditorKind::Save(draft) => draft.collection_type == VideoLibraryKind::BoxSets,
+    EditorKind::Rename(record) => record.collection_type == VideoLibraryKind::BoxSets,
+  }
+}
+
+/// Cancels pending Saved Filter work or editors targeting Collections when
+/// entering TV mode, where BoxSets browsing is unsupported.
+pub fn retire_tv_incompatible(state: &mut State) {
+  let incompatible_pending = match state.saved_browse.pending {
+    Some(PendingAction::Apply(id) | PendingAction::Delete(id)) => {
+      record_is_tv_incompatible(state, id)
+    }
+    Some(PendingAction::Save | PendingAction::Rename(_)) => state
+      .saved_browse
+      .editor
+      .as_ref()
+      .is_some_and(editor_is_tv_incompatible),
+    Some(PendingAction::Load) | None => false,
+  };
+  let incompatible_editor = state
+    .saved_browse
+    .editor
+    .as_ref()
+    .is_some_and(editor_is_tv_incompatible);
+  if incompatible_editor {
+    state.saved_browse.editor = None;
+  }
+  if incompatible_pending || incompatible_editor {
+    state.saved_browse.retire();
+  }
+}
+
 pub fn reset(state: &mut State) {
   state.saved_browse = Surface::default();
 }
@@ -374,7 +428,7 @@ fn open_save(state: &mut State) -> Task<AppMessage> {
   let collection_type = match shortcut.collection_type.as_str() {
     "movies" => VideoLibraryKind::Movies,
     "tvshows" => VideoLibraryKind::TvShows,
-    "boxsets" => VideoLibraryKind::BoxSets,
+    "boxsets" if !state.tv_mode() => VideoLibraryKind::BoxSets,
     "mixed" => VideoLibraryKind::Mixed,
     _ => return Task::none(),
   };
@@ -498,6 +552,12 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
               super::view::saved_browse::EDITOR_INPUT_ID,
             ));
           }
+          if state.tv_mode()
+            && action == RecordAction::Apply
+            && record.collection_type == VideoLibraryKind::BoxSets
+          {
+            return Task::none();
+          }
           let pending = if action == RecordAction::Apply {
             PendingAction::Apply(id)
           } else {
@@ -553,6 +613,9 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
           .as_ref()
           .is_none_or(|token| token.is_cancelled())
       {
+        if let Ok(Completion::Opened(session)) = result {
+          session.close();
+        }
         return Task::none();
       }
       let Some(pending) = state.saved_browse.pending.take() else {
@@ -613,7 +676,17 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
             );
           iced::widget::operation::focus(focus)
         }
-        Ok(Completion::Opened(session)) => super::shell::apply_saved_browse(state, session),
+        Ok(Completion::Opened(session)) => {
+          if state.tv_mode()
+            && session
+              .snapshot()
+              .is_ok_and(|projection| is_boxsets_snapshot(&projection))
+          {
+            session.close();
+            return Task::none();
+          }
+          super::shell::apply_saved_browse(state, session)
+        }
       }
     }
   }

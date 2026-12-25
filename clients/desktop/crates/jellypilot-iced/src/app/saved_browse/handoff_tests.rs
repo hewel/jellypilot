@@ -202,3 +202,116 @@ async fn boxsets_open_save_and_saved_fixture_round_trip() {
   .await
   .expect("boxsets open_save and saved fixture resolve");
 }
+
+#[tokio::test]
+async fn pending_boxsets_saved_filter_apply_retired_and_rejected_on_desktop_to_tv_switch() {
+  use jellypilot_core::config::{SettingsStore, UiMode};
+  use std::time::{SystemTime, UNIX_EPOCH};
+
+  tokio::time::timeout(Duration::from_secs(5), async {
+    let (mut fx, mut s) = (
+      BrowseFixture::new(),
+      crate::app::update::tests::test_state(),
+    );
+    let ns = SystemTime::now()
+      .duration_since(UNIX_EPOCH)
+      .unwrap()
+      .as_nanos();
+    s.kernel.settings = SettingsStore::for_test(std::env::temp_dir().join(format!(
+      "jp-saved-browse-boxsets-tv-{}-{ns}.json",
+      std::process::id()
+    )));
+    activate_sdk_fixture(&mut s.kernel, &fx);
+    let lib = VideoLibraryShortcut {
+      id: LIBRARY.into(),
+      name: "Collections".into(),
+      collection_type: "boxsets".into(),
+      artwork_image_id: None,
+      item_count: Some(3),
+    };
+    s.full.as_mut().unwrap().home.data.shortcuts = jellypilot_core::LoadState::Ready(vec![lib]);
+    s.shell.ui_mode = UiMode::Desktop;
+    s.shell.destination = Destination::SavedBrowse;
+
+    let draft = SavedBrowseDraft {
+      name: "Collections Filter".into(),
+      library_id: LIBRARY.into(),
+      library_name: "Collections".into(),
+      collection_type: VideoLibraryKind::BoxSets,
+      preferences: BrowsePreferences::default(),
+    };
+    let boxsets_session_1 = open_saved_fixture(&mut s.kernel, &mut fx, draft.clone()).await;
+    let rec = boxsets_session_1.snapshot().unwrap().saved.unwrap().filter;
+    s.saved_browse.loaded = true;
+    s.saved_browse.records = vec![rec.clone()];
+
+    // Start applying the BoxSets saved filter on Desktop.
+    let _apply_task = send(
+      &mut s,
+      Action::Record {
+        id: rec.id,
+        action: RecordAction::Apply,
+      },
+    );
+    assert_eq!(s.saved_browse.pending, Some(PendingAction::Apply(rec.id)));
+    let pending_token = s
+      .saved_browse
+      .token
+      .as_ref()
+      .expect("apply operation token")
+      .clone();
+    let pending_target = target(&s);
+    let pending_sequence = s.saved_browse.sequence;
+
+    // Switch Desktop -> TV while the BoxSets apply is in flight.
+    drop(run_update(&mut s, AppMessage::UiModeSelected(UiMode::Tv)));
+    assert!(s.tv_mode());
+    assert!(s.saved_browse.pending.is_none());
+    assert!(pending_token.is_cancelled());
+    assert_eq!(s.shell.destination, Destination::SavedBrowse);
+
+    // Late completion with an already-opened BoxSets session is ignored and closed.
+    drop(run_update(
+      &mut s,
+      AppMessage::SavedBrowse(Message::Completed {
+        target: pending_target,
+        sequence: pending_sequence,
+        result: Ok(Completion::Opened(boxsets_session_1.clone())),
+      }),
+    ));
+    assert_eq!(s.shell.destination, Destination::SavedBrowse);
+    assert!(s.full.as_ref().unwrap().browse.session.is_none());
+    assert!(boxsets_session_1.snapshot().is_err());
+
+    // Defense in depth: direct apply_saved_browse adoption in TV mode also rejects and closes it.
+    let boxsets_session_2 = open_saved_fixture(
+      &mut s.kernel,
+      &mut fx,
+      SavedBrowseDraft {
+        name: "Collections Filter 2".into(),
+        ..draft
+      },
+    )
+    .await;
+    drop(crate::app::shell::apply_saved_browse(
+      &mut s,
+      boxsets_session_2.clone(),
+    ));
+    assert_eq!(s.shell.destination, Destination::SavedBrowse);
+    assert!(s.full.as_ref().unwrap().browse.session.is_none());
+    assert!(boxsets_session_2.snapshot().is_err());
+
+    // Direct RecordAction::Apply on a BoxSets record while already in TV mode is a no-op.
+    drop(send(
+      &mut s,
+      Action::Record {
+        id: rec.id,
+        action: RecordAction::Apply,
+      },
+    ));
+    assert!(s.saved_browse.pending.is_none());
+    assert_eq!(s.shell.destination, Destination::SavedBrowse);
+  })
+  .await
+  .expect("pending boxsets apply retired and rejected on TV switch");
+}

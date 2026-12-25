@@ -293,14 +293,18 @@ impl Surface {
     true
   }
 
-  pub fn navigate_back(&mut self) -> bool {
-    let Some(entry) = self.navigation_stack.pop() else {
-      return false;
-    };
+  fn restore_entry(&mut self, entry: NavigationEntry) {
     self.leave_refresh_target();
     self.destination = entry.destination;
     self.scroll_memory = entry.scroll_memory;
     self.page_state = entry.page_state;
+  }
+
+  pub fn navigate_back(&mut self) -> bool {
+    let Some(entry) = self.navigation_stack.pop() else {
+      return false;
+    };
+    self.restore_entry(entry);
     true
   }
 
@@ -423,23 +427,13 @@ pub(crate) fn apply_ui_mode(state: &mut State, mode: UiMode) -> Task<Message> {
     UiMode::Tv => {
       state.shell.desktop_window_size = Some(previous_size);
       state.shell.desktop_full_window_size = previous_full_size;
-      let on_boxset_destination = match &state.shell.destination {
-        Destination::Library {
-          collection_type, ..
-        } => collection_type.eq_ignore_ascii_case("boxsets"),
-        Destination::Detail(item_id) => state.full.as_ref().is_some_and(|full| {
-          matches!(
-            &full.detail.data.content,
-            jellypilot_core::LoadState::Ready(jellypilot_core::detail::DetailContent::Item(item))
-              if item.item_type.eq_ignore_ascii_case("BoxSet")
-          ) || full
-            .detail
-            .items
-            .get(item_id)
-            .is_some_and(|item| item.item_type.eq_ignore_ascii_case("BoxSet"))
-        }),
-        _ => false,
-      };
+      super::saved_browse::retire_tv_incompatible(state);
+      let on_boxset_destination = is_tv_unsupported_destination(
+        &state.shell.destination,
+        state.shell.page_state.as_ref(),
+        state.full.as_ref(),
+        true,
+      );
       if !on_boxset_destination {
         if let Some(full) = state.full.as_mut() {
           tasks.push(browse::set_presentation(
@@ -467,6 +461,15 @@ pub(crate) fn apply_ui_mode(state: &mut State, mode: UiMode) -> Task<Message> {
       {
         tasks.push(navigate(state, Destination::Home));
       }
+      let full_ref = state.full.as_ref();
+      state.shell.navigation_stack.retain(|entry| {
+        !is_tv_unsupported_destination(
+          &entry.destination,
+          entry.page_state.as_ref(),
+          full_ref,
+          false,
+        )
+      });
       if let Some(id) = state.shell.window_id {
         tasks.push(
           Task::batch([
@@ -916,11 +919,20 @@ pub(crate) fn apply_saved_browse(
   session: std::sync::Arc<jellypilot_sdk::browse::BrowseSession>,
 ) -> Task<Message> {
   let Ok(projection) = session.snapshot() else {
+    session.close();
     return Task::none();
   };
+  let is_boxsets = projection.saved.as_ref().is_some_and(|saved| {
+    saved.filter.collection_type == jellypilot_media_server::VideoLibraryKind::BoxSets
+  });
   let BrowseSource::Library { shortcut, .. } = projection.source else {
+    session.close();
     return Task::none();
   };
+  if state.tv_mode() && (is_boxsets || shortcut.collection_type.eq_ignore_ascii_case("boxsets")) {
+    session.close();
+    return Task::none();
+  }
   let previous = state.shell.destination.clone();
   let destination = Destination::Library {
     library_id: shortcut.id,
@@ -1299,9 +1311,72 @@ fn open_detail_with(
   navigate(state, Destination::Detail(item_id))
 }
 
+fn is_tv_unsupported_detail_state(detail: &super::state::DetailState) -> bool {
+  matches!(
+    &detail.content,
+    jellypilot_core::LoadState::Ready(jellypilot_core::detail::DetailContent::Item(item))
+      if item.item_type.eq_ignore_ascii_case("BoxSet")
+  )
+}
+
+fn is_tv_unsupported_destination(
+  destination: &Destination,
+  page_state: Option<&PageState>,
+  full: Option<&super::state::FullUi>,
+  check_active_detail: bool,
+) -> bool {
+  match destination {
+    Destination::Library {
+      collection_type, ..
+    } => collection_type.eq_ignore_ascii_case("boxsets"),
+    Destination::Detail(item_id) => {
+      if matches!(
+        page_state,
+        Some(PageState::Detail(detail)) if is_tv_unsupported_detail_state(detail)
+      ) {
+        return true;
+      }
+      full.is_some_and(|full| {
+        (check_active_detail && is_tv_unsupported_detail_state(&full.detail.data))
+          || full
+            .detail
+            .items
+            .get(item_id)
+            .is_some_and(|item| item.item_type.eq_ignore_ascii_case("BoxSet"))
+      })
+    }
+    _ => false,
+  }
+}
+
 pub(crate) fn navigate_back(state: &mut State) -> Task<Message> {
   let previous = state.shell.destination.clone();
-  if !state.shell.navigate_back() {
+  if state.tv_mode() {
+    let restored = loop {
+      let Some(entry) = state.shell.navigation_stack.pop() else {
+        break None;
+      };
+      if is_tv_unsupported_destination(
+        &entry.destination,
+        entry.page_state.as_ref(),
+        state.full.as_ref(),
+        false,
+      ) {
+        continue;
+      }
+      break Some(entry);
+    };
+    if let Some(entry) = restored {
+      state.shell.restore_entry(entry);
+    } else if previous != Destination::Home && state.full.is_some() {
+      state.shell.leave_refresh_target();
+      state.shell.destination = Destination::Home;
+      state.shell.scroll_memory = ScrollMemory::default();
+      state.shell.page_state = None;
+    } else {
+      return Task::none();
+    }
+  } else if !state.shell.navigate_back() {
     return Task::none();
   }
   super::saved_browse::leave(state);
