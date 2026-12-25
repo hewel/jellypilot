@@ -232,9 +232,13 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
   }
 
-  private fun ifReleased(command: String, trackKind: TrackKind? = null): Boolean {
+  private fun ifReleased(
+    command: String,
+    trackKind: TrackKind? = null,
+    trackId: Int? = null,
+  ): Boolean {
     if (!released && !shuttingDown) return false
-    reject(command, RejectionReason.RELEASED, trackKind)
+    reject(command, RejectionReason.RELEASED, trackKind, trackId)
     return true
   }
 
@@ -479,22 +483,29 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
   }
 
   override fun selectTrack(kind: TrackKind, mpvId: Int) {
-    if (ifReleased("selectTrack", trackKind = kind)) return
+    if (ifReleased("selectTrack", trackKind = kind, trackId = mpvId)) return
     if (kind == TrackKind.SUBTITLE) timingEpoch.incrementAndGet()
     enqueue {
       when {
-        released -> reject("selectTrack", RejectionReason.RELEASED, trackKind = kind)
-        active?.fileLoaded != true -> reject("selectTrack", RejectionReason.NOT_READY, trackKind = kind)
+        released || shuttingDown ->
+          reject("selectTrack", RejectionReason.RELEASED, trackKind = kind, trackId = mpvId)
+        liveStartedRecord()?.fileLoaded != true ->
+          reject("selectTrack", RejectionReason.NOT_READY, trackKind = kind, trackId = mpvId)
         else -> {
           val property = when (kind) {
             TrackKind.VIDEO -> "vid"
             TrackKind.AUDIO -> "aid"
             TrackKind.SUBTITLE -> "sid"
           }
-          runCommand("selectTrack", "set", property, mpvTrackIdValue(mpvId), trackKind = kind)
-          // Read immediately so rapid A → B → A selections each retire their
-          // timing context even if mpv coalesces the property notifications.
-          if (kind == TrackKind.SUBTITLE) refreshTracks()
+          val result = MpvJni.nativeCommand(handle, arrayOf("set", property, mpvTrackIdValue(mpvId)))
+          if (result < 0) {
+            reject("selectTrack", RejectionReason.COMMAND_FAILED, trackKind = kind, trackId = mpvId)
+          } else {
+            // Refresh tracks for all kinds before acknowledging so snapshot.tracks
+            // is current and property coalescing cannot outrun the FIFO ack.
+            refreshTracks()
+            emit(PlayerEvent.TrackSelectionApplied(kind, mpvId))
+          }
         }
       }
     }
@@ -760,8 +771,13 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
   }
 
-  private fun reject(command: String, reason: RejectionReason, trackKind: TrackKind? = null) {
-    emit(PlayerEvent.CommandRejected(command, reason, trackKind))
+  private fun reject(
+    command: String,
+    reason: RejectionReason,
+    trackKind: TrackKind? = null,
+    trackId: Int? = null,
+  ) {
+    emit(PlayerEvent.CommandRejected(command, reason, trackKind, trackId))
   }
 
   /**
@@ -777,12 +793,9 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     emit(PlayerEvent.LoadRejected(request.mediaId, request.generation, reason))
   }
 
-  private fun runCommand(label: String, vararg args: String, trackKind: TrackKind? = null) {
+  private fun runCommand(label: String, vararg args: String) {
     val result = MpvJni.nativeCommand(handle, arrayOf(*args))
     if (result < 0) {
-      if (trackKind != null) {
-        reject(label, RejectionReason.NOT_READY, trackKind = trackKind)
-      }
       mutate {
         copy(error = PlayerError.CommandFailed(label, "mpv error $result"))
       }
