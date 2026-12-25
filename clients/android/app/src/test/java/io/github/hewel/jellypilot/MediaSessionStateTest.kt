@@ -5,6 +5,7 @@ import android.os.Looper
 import android.view.Surface
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
@@ -252,6 +253,192 @@ class MediaSessionStateTest {
       assertEquals(listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, "2")), recorded)
       assertTrue(sub1Refreshed in player.trackSelectionParameters.overrides)
       assertTrue(audio2Refreshed in player.trackSelectionParameters.overrides)
+      recorded.clear()
+
+      // MediaSession-prefixed controller TrackGroup ID ("2-g1-SUBTITLE-1")
+      // across the metadata refresh must also resolve without emitting SUBTITLE -> auto.
+      val prefixedSub1Initial = TrackGroup("2-${sub1Initial.id}", sub1Initial.getFormat(0))
+      val audio1Refreshed = player.currentTracks.groups.first {
+        it.type == C.TRACK_TYPE_AUDIO && it.getTrackFormat(0).id == "1"
+      }.mediaTrackGroup
+      player.trackSelectionParameters = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(prefixedSub1Initial, 0))
+        .setOverrideForType(TrackSelectionOverride(audio1Refreshed, 0))
+        .build()
+      ShadowLooper.idleMainLooper()
+      assertEquals(listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, "1")), recorded)
+      assertTrue(sub1Refreshed in player.trackSelectionParameters.overrides)
+      assertTrue(audio1Refreshed in player.trackSelectionParameters.overrides)
+    }
+  }
+
+  @Test fun unresolvedStaleOverridePreservesActiveSelectionWhileExplicitClearEmitsAuto() {
+    val recorded = mutableListOf<PlayerIntent>()
+    val tracks = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, true),
+      PlayerTrack(2, TrackKind.AUDIO, "Japanese", "jpn", "opus", false, false, false, false),
+      PlayerTrack(1, TrackKind.SUBTITLE, "English", "eng", "subrip", true, false, false, true),
+    )
+
+    withPlayer(onIntent = { recorded += it; true }) { host, player ->
+      host.publish(host.snapshot.copy(generation = 1, tracks = tracks))
+      val ep1Audio1 = player.currentTracks.groups.first {
+        it.type == C.TRACK_TYPE_AUDIO && it.getTrackFormat(0).id == "1"
+      }.mediaTrackGroup
+
+      host.publish(host.snapshot.copy(generation = 2, mediaId = "episode-two", tracks = tracks))
+      val ep2Audio2 = player.currentTracks.groups.first {
+        it.type == C.TRACK_TYPE_AUDIO && it.getTrackFormat(0).id == "2"
+      }.mediaTrackGroup
+      val ep2Sub1 = player.currentTracks.groups.first {
+        it.type == C.TRACK_TYPE_TEXT && it.getTrackFormat(0).id == "1"
+      }.mediaTrackGroup
+
+      // Select episode 2 audio 2.
+      player.trackSelectionParameters = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(ep2Audio2, 0))
+        .build()
+      ShadowLooper.idleMainLooper()
+      assertEquals(listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, "2")), recorded)
+      recorded.clear()
+
+      // Resubmitting episode 1's stale audio override must preserve ep2 audio 2 with 0 intents.
+      player.trackSelectionParameters = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(ep1Audio1, 0))
+        .build()
+      ShadowLooper.idleMainLooper()
+      assertEquals(emptyList<PlayerIntent>(), recorded)
+      assertTrue(ep2Audio2 in player.trackSelectionParameters.overrides)
+      assertFalse(ep1Audio1 in player.trackSelectionParameters.overrides)
+
+      // Select subtitle 1, then remove it from tracks and resubmit the same override: 0 intents.
+      val withAudio2AndSub1 = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(ep2Audio2, 0))
+        .setOverrideForType(TrackSelectionOverride(ep2Sub1, 0))
+        .build()
+      player.trackSelectionParameters = withAudio2AndSub1
+      ShadowLooper.idleMainLooper()
+      assertEquals(listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, "1")), recorded)
+      recorded.clear()
+
+      host.publish(
+        host.snapshot.copy(
+          generation = 2,
+          mediaId = "episode-two",
+          tracks = listOf(
+            PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, false),
+            PlayerTrack(2, TrackKind.AUDIO, "Japanese", "jpn", "opus", false, false, false, true),
+          ),
+        ),
+      )
+      player.trackSelectionParameters = withAudio2AndSub1
+      ShadowLooper.idleMainLooper()
+      assertEquals(emptyList<PlayerIntent>(), recorded)
+
+      // Explicit clear (DEFAULT) still emits AUTO for active audio selection.
+      player.trackSelectionParameters = TrackSelectionParameters.DEFAULT
+      ShadowLooper.idleMainLooper()
+      assertEquals(listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, PlayerIntent.FORMAT_ID_AUTO)), recorded)
+    }
+  }
+
+  @Test fun confirmedExternalTrackChangeReconcilesParametersWithoutDroppingInFlightSelections() {
+    val recorded = mutableListOf<PlayerIntent>()
+    val audio1Active = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, true),
+      PlayerTrack(2, TrackKind.AUDIO, "Japanese", "jpn", "opus", false, false, false, false),
+      PlayerTrack(1, TrackKind.SUBTITLE, "English", "eng", "subrip", true, false, false, true),
+    )
+    val audio2Active = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, false),
+      PlayerTrack(2, TrackKind.AUDIO, "Japanese", "jpn", "opus", false, false, false, true),
+      PlayerTrack(1, TrackKind.SUBTITLE, "English", "eng", "subrip", true, false, false, true),
+    )
+    val audio2SubOff = listOf(
+      PlayerTrack(1, TrackKind.AUDIO, "English", "eng", "aac", true, false, false, false),
+      PlayerTrack(2, TrackKind.AUDIO, "Japanese", "jpn", "opus", false, false, false, true),
+      PlayerTrack(1, TrackKind.SUBTITLE, "English", "eng", "subrip", true, false, false, false),
+    )
+
+    withPlayer(onIntent = { recorded += it; true }) { host, player ->
+      host.publish(host.snapshot.copy(generation = 1, tracks = audio1Active))
+      val audio2 = player.currentTracks.groups.first {
+        it.type == C.TRACK_TYPE_AUDIO && it.getTrackFormat(0).id == "2"
+      }.mediaTrackGroup
+      val selectAudio2 = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(audio2, 0))
+        .build()
+
+      // (a) Media3 selects audio 2.
+      player.trackSelectionParameters = selectAudio2
+      ShadowLooper.idleMainLooper()
+      assertEquals(listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, "2")), recorded)
+      recorded.clear()
+
+      // (b) Intermediate snapshot still reports audio 1 before mpv confirmation:
+      // in-flight override must NOT be discarded prematurely.
+      host.publish(host.snapshot.copy(generation = 1, positionSeconds = 11.0, tracks = audio1Active))
+      assertTrue(audio2 in player.trackSelectionParameters.overrides)
+
+      // mpv confirms audio 2.
+      host.publish(host.snapshot.copy(generation = 1, positionSeconds = 12.0, tracks = audio2Active))
+      assertTrue(audio2 in player.trackSelectionParameters.overrides)
+
+      // External local UI / remote switches back to audio 1: confirmed override clears.
+      host.publish(host.snapshot.copy(generation = 1, positionSeconds = 13.0, tracks = audio1Active))
+      assertFalse(audio2 in player.trackSelectionParameters.overrides)
+
+      // Media3 requests audio 2 again: MUST emit SelectTrack(AUDIO, "2").
+      player.trackSelectionParameters = selectAudio2
+      ShadowLooper.idleMainLooper()
+      assertEquals(listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, "2")), recorded)
+      recorded.clear()
+      host.publish(host.snapshot.copy(generation = 1, positionSeconds = 14.0, tracks = audio2Active))
+
+      // (c) Media3 disables subtitles -> intermediate snapshot still shows sub 1 ->
+      // mpv confirms sub off -> external snapshot re-enables sub 1 -> disabling again emits DISABLED.
+      val disableSub = player.trackSelectionParameters.buildUpon()
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        .build()
+      player.trackSelectionParameters = disableSub
+      ShadowLooper.idleMainLooper()
+      assertEquals(
+        listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, PlayerIntent.FORMAT_ID_DISABLED)),
+        recorded,
+      )
+      recorded.clear()
+
+      host.publish(host.snapshot.copy(generation = 1, positionSeconds = 15.0, tracks = audio2Active))
+      assertTrue(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+
+      host.publish(host.snapshot.copy(generation = 1, positionSeconds = 16.0, tracks = audio2SubOff))
+      assertTrue(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+
+      host.publish(host.snapshot.copy(generation = 1, positionSeconds = 17.0, tracks = audio2Active))
+      assertFalse(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+      assertTrue(audio2 in player.trackSelectionParameters.overrides)
+
+      player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        .build()
+      ShadowLooper.idleMainLooper()
+      assertEquals(
+        listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, PlayerIntent.FORMAT_ID_DISABLED)),
+        recorded,
+      )
+      recorded.clear()
+
+      // Async CommandRejected("selectTrack") clears pending state and reconciles contradicted disable.
+      host.emitEvent(PlayerEvent.CommandRejected("selectTrack", RejectionReason.NOT_READY))
+      assertFalse(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+      player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        .build()
+      ShadowLooper.idleMainLooper()
+      assertEquals(
+        listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, PlayerIntent.FORMAT_ID_DISABLED)),
+        recorded,
+      )
     }
   }
 
@@ -357,6 +544,10 @@ class MediaSessionStateTest {
     fun publish(value: PlayerSnapshot) {
       snapshot = value
       listeners.toList().forEach { it.onSnapshot(value) }
+      ShadowLooper.idleMainLooper()
+    }
+    fun emitEvent(event: PlayerEvent) {
+      listeners.toList().forEach { it.onEvent(event) }
       ShadowLooper.idleMainLooper()
     }
     override fun addListener(listener: PlayerHost.Listener) { listeners += listener; listener.onSnapshot(snapshot) }

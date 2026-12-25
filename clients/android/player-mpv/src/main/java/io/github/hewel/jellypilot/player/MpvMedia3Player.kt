@@ -59,6 +59,7 @@ class MpvMedia3Player(
   // Optimistic desired state until the host snapshot catches up.
   private var pendingPlayWhenReady: Boolean? = null
   private var pendingSeekPositionMs: Long? = null
+  private val pendingTrackSelections = mutableMapOf<TrackKind, EffectiveTrackSelection>()
   private var released = false
 
   // TrackGroup -> TrackKind for resolving selection overrides.
@@ -101,6 +102,7 @@ class MpvMedia3Player(
         lastTrackSource = emptyList()
         lastTrackGeneration = -1L
         cachedTracks = Tracks.EMPTY
+        pendingTrackSelections.clear()
       }
       // Accepted intents may still be revoked by the business owner before
       // reaching mpv. Optimism belongs only to this eligible live generation.
@@ -108,6 +110,7 @@ class MpvMedia3Player(
         snapshot.status == PlayerStatus.ENDED || snapshot.error != null) {
         pendingPlayWhenReady = null
         pendingSeekPositionMs = null
+        pendingTrackSelections.clear()
       }
       this.snapshot = snapshot
       if (pendingPlayWhenReady == snapshot.playWhenReady) {
@@ -119,6 +122,9 @@ class MpvMedia3Player(
           pendingSeekPositionMs = null
         }
       }
+      if (!mediaChanged && snapshot.status != PlayerStatus.IDLE) {
+        reconcileConfirmedTrackSelections(snapshot.tracks)
+      }
       invalidateState()
     }
   }
@@ -129,6 +135,12 @@ class MpvMedia3Player(
         when (event.command) {
           "play", "pause" -> pendingPlayWhenReady = null
           "seek" -> pendingSeekPositionMs = null
+          "selectTrack" -> {
+            pendingTrackSelections.clear()
+            if (snapshot.status != PlayerStatus.IDLE) {
+              reconcileConfirmedTrackSelections(snapshot.tracks)
+            }
+          }
         }
         invalidateState()
       }
@@ -285,10 +297,18 @@ class MpvMedia3Player(
   override fun handleSetTrackSelectionParameters(
     parameters: TrackSelectionParameters,
   ): ListenableFuture<*> {
-    val intents = resolveTrackSelectionIntents(parameters, lastSelectionParameters, groupKinds)
+    val update = resolveTrackSelectionUpdate(parameters, lastSelectionParameters, groupKinds)
     val rejectedKinds = mutableSetOf<TrackKind>()
-    for (intent in intents) {
-      if (!intentHandler.onPlayerIntent(intent)) {
+    for (intent in update.intents) {
+      if (intentHandler.onPlayerIntent(intent)) {
+        val effective = intent.toEffectiveTrackSelection()
+        if (intent.kind in pendingTrackSelections ||
+          !effective.isSatisfiedBy(snapshot.tracks, intent.kind)) {
+          pendingTrackSelections[intent.kind] = effective
+        } else {
+          pendingTrackSelections.remove(intent.kind)
+        }
+      } else {
         rejectedKinds += intent.kind
       }
     }
@@ -297,10 +317,10 @@ class MpvMedia3Player(
       groupKinds = groupKinds,
       dropUnknownGroups = true,
     )
-    lastSelectionParameters = revertRejectedSelections(
+    lastSelectionParameters = restoreKindsFromPrevious(
       candidate = candidate,
       previous = lastSelectionParameters,
-      rejectedKinds = rejectedKinds,
+      kinds = rejectedKinds + update.unresolvedKinds,
       groupKinds = groupKinds,
     )
     return Futures.immediateVoidFuture()
@@ -357,6 +377,42 @@ class MpvMedia3Player(
     return built
   }
 
+  private fun reconcileConfirmedTrackSelections(tracks: List<PlayerTrack>) {
+    if (tracks.isEmpty()) return
+    val currentSelections = effectiveTrackSelections(
+      parameters = lastSelectionParameters,
+      groupKinds = groupKinds,
+      allowUnknownGroups = true,
+    ).selections
+    val contradictedKinds = mutableSetOf<TrackKind>()
+    for (kind in TrackKind.entries) {
+      val pending = pendingTrackSelections[kind]
+      if (pending != null) {
+        if (pending.isSatisfiedBy(tracks, kind)) {
+          pendingTrackSelections.remove(kind)
+        }
+        continue
+      }
+      val current = currentSelections[kind] ?: EffectiveTrackSelection.Auto
+      val observed = observedSelectedTrackId(tracks, kind)
+      val contradicted = when (current) {
+        is EffectiveTrackSelection.Selected -> observed != current.formatId
+        EffectiveTrackSelection.Disabled -> observed != null
+        EffectiveTrackSelection.Auto -> false
+      }
+      if (contradicted) {
+        contradictedKinds += kind
+      }
+    }
+    if (contradictedKinds.isNotEmpty()) {
+      lastSelectionParameters = clearKindsFromParameters(
+        parameters = lastSelectionParameters,
+        kinds = contradictedKinds,
+        groupKinds = groupKinds,
+      )
+    }
+  }
+
   private companion object {
     const val MEDIA_ITEM_UID = "mpv-media-item"
     const val SEEK_TOLERANCE_MS = 1500L
@@ -367,6 +423,38 @@ private sealed interface EffectiveTrackSelection {
   data object Auto : EffectiveTrackSelection
   data object Disabled : EffectiveTrackSelection
   data class Selected(val formatId: String) : EffectiveTrackSelection
+}
+
+private data class EffectiveSelectionResult(
+  val selections: Map<TrackKind, EffectiveTrackSelection>,
+  val unresolvedKinds: Set<TrackKind>,
+)
+
+private data class TrackSelectionUpdate(
+  val intents: List<PlayerIntent.SelectTrack>,
+  val unresolvedKinds: Set<TrackKind>,
+)
+
+private fun PlayerIntent.SelectTrack.toEffectiveTrackSelection(): EffectiveTrackSelection =
+  when (formatId) {
+    PlayerIntent.FORMAT_ID_AUTO -> EffectiveTrackSelection.Auto
+    PlayerIntent.FORMAT_ID_DISABLED -> EffectiveTrackSelection.Disabled
+    else -> EffectiveTrackSelection.Selected(formatId)
+  }
+
+private fun observedSelectedTrackId(tracks: List<PlayerTrack>, kind: TrackKind): String? =
+  tracks.firstOrNull { it.kind == kind && it.isSelected }?.mpvId?.toString()
+
+private fun EffectiveTrackSelection.isSatisfiedBy(
+  tracks: List<PlayerTrack>,
+  kind: TrackKind,
+): Boolean {
+  val observed = observedSelectedTrackId(tracks, kind)
+  return when (this) {
+    is EffectiveTrackSelection.Selected -> observed == formatId
+    EffectiveTrackSelection.Disabled -> observed == null
+    EffectiveTrackSelection.Auto -> tracks.isNotEmpty()
+  }
 }
 
 @UnstableApi
@@ -399,21 +487,32 @@ internal fun resolveTrackSelectionIntents(
   parameters: TrackSelectionParameters,
   previousParameters: TrackSelectionParameters,
   groupKinds: Map<TrackGroup, TrackKind>,
-): List<PlayerIntent.SelectTrack> {
-  val previousSelections = effectiveTrackSelections(
+): List<PlayerIntent.SelectTrack> =
+  resolveTrackSelectionUpdate(parameters, previousParameters, groupKinds).intents
+
+@UnstableApi
+private fun resolveTrackSelectionUpdate(
+  parameters: TrackSelectionParameters,
+  previousParameters: TrackSelectionParameters,
+  groupKinds: Map<TrackGroup, TrackKind>,
+): TrackSelectionUpdate {
+  val previousResult = effectiveTrackSelections(
     parameters = previousParameters,
     groupKinds = groupKinds,
     allowUnknownGroups = true,
   )
-  val nextSelections = effectiveTrackSelections(
+  val nextResult = effectiveTrackSelections(
     parameters = parameters,
     groupKinds = groupKinds,
     allowUnknownGroups = false,
   )
   val intents = mutableListOf<PlayerIntent.SelectTrack>()
   for (kind in TrackKind.entries) {
-    val previous = previousSelections[kind] ?: EffectiveTrackSelection.Auto
-    val next = nextSelections[kind] ?: EffectiveTrackSelection.Auto
+    // An unresolved incoming override (stale cross-generation TrackGroup or a
+    // vanished track) is not an explicit clear; preserve the prior selection.
+    if (kind in nextResult.unresolvedKinds) continue
+    val previous = previousResult.selections[kind] ?: EffectiveTrackSelection.Auto
+    val next = nextResult.selections[kind] ?: EffectiveTrackSelection.Auto
     if (next == previous) continue
     val formatId = when (next) {
       EffectiveTrackSelection.Auto -> PlayerIntent.FORMAT_ID_AUTO
@@ -422,7 +521,26 @@ internal fun resolveTrackSelectionIntents(
     }
     intents += PlayerIntent.SelectTrack(kind, formatId)
   }
-  return intents
+  return TrackSelectionUpdate(intents = intents, unresolvedKinds = nextResult.unresolvedKinds)
+}
+
+@UnstableApi
+private fun resolveLiveGroup(
+  incomingGroup: TrackGroup,
+  groupKinds: Map<TrackGroup, TrackKind>,
+  groupsById: Map<String, TrackGroup>,
+): TrackGroup? {
+  if (incomingGroup in groupKinds) return incomingGroup
+  groupsById[incomingGroup.id]?.let { return it }
+  // Media3 MediaSessionStub prefixes controller-facing TrackGroup IDs with
+  // Util.intToStringMaxRadix(n) + "-" + liveGroupId (base-36 digits [0-9a-z],
+  // e.g. "2-g1-SUBTITLE-1" or "a-g1-SUBTITLE-1"). Match that prefix strictly
+  // against current generation IDs so cross-generation IDs can never collide.
+  val dash = incomingGroup.id.indexOf('-')
+  if (dash > 0 && incomingGroup.id.substring(0, dash).all { it in '0'..'9' || it in 'a'..'z' }) {
+    return groupsById[incomingGroup.id.substring(dash + 1)]
+  }
+  return null
 }
 
 @UnstableApi
@@ -430,7 +548,7 @@ private fun effectiveTrackSelections(
   parameters: TrackSelectionParameters,
   groupKinds: Map<TrackGroup, TrackKind>,
   allowUnknownGroups: Boolean,
-): Map<TrackKind, EffectiveTrackSelection> {
+): EffectiveSelectionResult {
   val selections = mutableMapOf<TrackKind, EffectiveTrackSelection>()
   // Per Media3's TrackSelectionParameters contract, disabledTrackTypes takes
   // precedence over any TrackSelectionOverride targeting the same track kind.
@@ -461,31 +579,46 @@ private fun effectiveTrackSelections(
     }
   }
 
-  val currentGroupIds = HashSet<String>(groupKinds.size)
+  val groupsById = HashMap<String, TrackGroup>(groupKinds.size)
+  for (group in groupKinds.keys) {
+    groupsById[group.id] = group
+  }
+
+  val resolvedOverridesByLiveGroup = HashMap<TrackGroup, MutableList<TrackSelectionOverride>>()
+  val unresolvedOverrides = mutableListOf<Pair<TrackGroup, TrackSelectionOverride>>()
+  for ((incomingGroup, selectionOverride) in parameters.overrides) {
+    val liveGroup = resolveLiveGroup(incomingGroup, groupKinds, groupsById)
+    if (liveGroup != null) {
+      if (incomingGroup == liveGroup) {
+        resolvedOverridesByLiveGroup[liveGroup] = mutableListOf(selectionOverride)
+      } else if (liveGroup !in parameters.overrides) {
+        resolvedOverridesByLiveGroup.getOrPut(liveGroup) { mutableListOf() } += selectionOverride
+      }
+    } else {
+      unresolvedOverrides += incomingGroup to selectionOverride
+    }
+  }
+
   // Visit current groups in track order so multiple overrides for the same
   // TrackKind resolve deterministically instead of depending on HashMap order.
-  // Match by stable per-generation TrackGroup.id when metadata refreshes in place.
-  for ((currentGroup, kind) in groupKinds) {
-    currentGroupIds += currentGroup.id
-    val exactOverride = parameters.overrides[currentGroup]
-    if (exactOverride != null) {
-      applyOverride(currentGroup, kind, exactOverride)
-    } else {
-      for ((incomingGroup, selectionOverride) in parameters.overrides) {
-        if (incomingGroup.id == currentGroup.id) {
-          applyOverride(currentGroup, kind, selectionOverride)
-        }
-      }
+  for ((liveGroup, kind) in groupKinds) {
+    val matching = resolvedOverridesByLiveGroup[liveGroup] ?: continue
+    for (selectionOverride in matching) {
+      applyOverride(liveGroup, kind, selectionOverride)
     }
   }
-  if (allowUnknownGroups) {
-    for ((group, selectionOverride) in parameters.overrides) {
-      if (group.id in currentGroupIds) continue
-      val kind = media3TrackKind(group.type) ?: continue
+
+  val unresolvedKinds = mutableSetOf<TrackKind>()
+  for ((group, selectionOverride) in unresolvedOverrides) {
+    val kind = media3TrackKind(group.type) ?: continue
+    if (allowUnknownGroups) {
       applyOverride(group, kind, selectionOverride)
+    } else if (kind !in selections) {
+      unresolvedKinds += kind
     }
   }
-  return selections
+
+  return EffectiveSelectionResult(selections = selections, unresolvedKinds = unresolvedKinds)
 }
 
 @UnstableApi
@@ -504,7 +637,7 @@ internal fun reconcileSelectionParameters(
   val reboundIndicesByGroup = LinkedHashMap<TrackGroup, List<Int>>()
   for ((incomingGroup, selectionOverride) in parameters.overrides) {
     if (incomingGroup in groupKinds) continue
-    val refreshedGroup = groupsById[incomingGroup.id]
+    val refreshedGroup = resolveLiveGroup(incomingGroup, groupKinds, groupsById)
     if (refreshedGroup != null) {
       changed = true
       builder.clearOverride(incomingGroup)
@@ -527,28 +660,56 @@ internal fun reconcileSelectionParameters(
 }
 
 @UnstableApi
-private fun revertRejectedSelections(
+private fun restoreKindsFromPrevious(
   candidate: TrackSelectionParameters,
   previous: TrackSelectionParameters,
-  rejectedKinds: Set<TrackKind>,
+  kinds: Set<TrackKind>,
   groupKinds: Map<TrackGroup, TrackKind>,
 ): TrackSelectionParameters {
-  if (rejectedKinds.isEmpty()) return candidate
+  if (kinds.isEmpty()) return candidate
   val reconciledPrevious = reconcileSelectionParameters(
     parameters = previous,
     groupKinds = groupKinds,
     dropUnknownGroups = false,
   )
   val builder = candidate.buildUpon()
-  for (kind in rejectedKinds) {
+  for (kind in kinds) {
     val trackType = kind.toMedia3TrackType()
     builder.clearOverridesOfType(trackType)
     builder.setTrackTypeDisabled(trackType, trackType in reconciledPrevious.disabledTrackTypes)
-    for ((group, selectionOverride) in reconciledPrevious.overrides) {
-      val overrideKind = groupKinds[group] ?: media3TrackKind(group.type)
-      if (overrideKind == kind) {
-        builder.addOverride(selectionOverride)
-      }
+  }
+  for (group in candidate.overrides.keys) {
+    val overrideKind = groupKinds[group] ?: media3TrackKind(group.type)
+    if (overrideKind in kinds) {
+      builder.clearOverride(group)
+    }
+  }
+  for ((group, selectionOverride) in reconciledPrevious.overrides) {
+    val overrideKind = groupKinds[group] ?: media3TrackKind(group.type)
+    if (overrideKind in kinds) {
+      builder.addOverride(selectionOverride)
+    }
+  }
+  return builder.build()
+}
+
+@UnstableApi
+private fun clearKindsFromParameters(
+  parameters: TrackSelectionParameters,
+  kinds: Set<TrackKind>,
+  groupKinds: Map<TrackGroup, TrackKind>,
+): TrackSelectionParameters {
+  if (kinds.isEmpty()) return parameters
+  val builder = parameters.buildUpon()
+  for (kind in kinds) {
+    val trackType = kind.toMedia3TrackType()
+    builder.clearOverridesOfType(trackType)
+    builder.setTrackTypeDisabled(trackType, false)
+  }
+  for (group in parameters.overrides.keys) {
+    val overrideKind = groupKinds[group] ?: media3TrackKind(group.type)
+    if (overrideKind in kinds) {
+      builder.clearOverride(group)
     }
   }
   return builder.build()

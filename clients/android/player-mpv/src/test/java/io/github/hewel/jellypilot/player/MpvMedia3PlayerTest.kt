@@ -2,6 +2,7 @@ package io.github.hewel.jellypilot.player
 
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
@@ -368,6 +369,139 @@ class MpvMedia3PlayerTest {
     assertEquals(
       listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, "2")),
       resolveTrackSelectionIntents(audio2WithPreRefreshSub1, selectSub1, refreshedKinds),
+    )
+  }
+
+  @Test
+  fun resolveTrackSelectionIntents_mediaSessionPrefixedGroupIdResolvesAcrossMetadataRefresh() {
+    val (_, initialKinds) = buildMedia3Tracks(
+      listOf(
+        track(1, TrackKind.AUDIO, title = "English", language = "eng", codec = "aac", isSelected = true),
+        track(2, TrackKind.AUDIO, title = "Japanese", language = "jpn", codec = "opus", isSelected = false),
+        track(1, TrackKind.SUBTITLE, title = "English", language = "eng", codec = "subrip", isSelected = true),
+      ),
+      generation = 1L,
+    )
+    val (_, refreshedKinds) = buildMedia3Tracks(
+      listOf(
+        track(1, TrackKind.AUDIO, title = "English", language = "eng", codec = "aac", isSelected = true),
+        track(2, TrackKind.AUDIO, title = "Japanese", language = "jpn", codec = "opus", isSelected = false),
+        track(1, TrackKind.SUBTITLE, title = "English CC", language = "eng", codec = "subrip", isSelected = true),
+      ),
+      generation = 1L,
+    )
+    val (_, nextGenKinds) = buildMedia3Tracks(
+      listOf(
+        track(1, TrackKind.SUBTITLE, title = "English CC", language = "eng", codec = "subrip", isSelected = true),
+      ),
+      generation = 2L,
+    )
+    val sub1Initial = initialKinds.keys.first { initialKinds[it] == TrackKind.SUBTITLE }
+    val sub1Refreshed = refreshedKinds.keys.first { refreshedKinds[it] == TrackKind.SUBTITLE }
+    val audio2Refreshed = refreshedKinds.keys.first {
+      refreshedKinds[it] == TrackKind.AUDIO && it.getFormat(0).id == "2"
+    }
+
+    // Media3 MediaSessionStub prefixes controller-facing TrackGroup IDs with
+    // base-36 intToStringMaxRadix(n) + "-" (e.g. "2-g1-SUBTITLE-1", "a-g1-SUBTITLE-1").
+    for (prefix in listOf("2", "a", "1z")) {
+      val prefixedSub1Initial = TrackGroup("$prefix-${sub1Initial.id}", sub1Initial.getFormat(0))
+      val selectSub1Refreshed = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(sub1Refreshed, 0))
+        .build()
+      val audio2WithPrefixedSub1 = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(prefixedSub1Initial, 0))
+        .setOverrideForType(TrackSelectionOverride(audio2Refreshed, 0))
+        .build()
+
+      assertEquals(
+        "prefix=$prefix",
+        listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, "2")),
+        resolveTrackSelectionIntents(audio2WithPrefixedSub1, selectSub1Refreshed, refreshedKinds),
+      )
+
+      val reconciled = reconcileSelectionParameters(
+        parameters = audio2WithPrefixedSub1,
+        groupKinds = refreshedKinds,
+        dropUnknownGroups = true,
+      )
+      assertTrue("prefix=$prefix", sub1Refreshed in reconciled.overrides)
+      assertTrue("prefix=$prefix", audio2Refreshed in reconciled.overrides)
+      assertEquals("prefix=$prefix", 2, reconciled.overrides.size)
+
+      // Prefixed generation-1 ID must never match generation-2 tracks.
+      val prefixedGen1Only = TrackSelectionParameters.DEFAULT.buildUpon()
+        .setOverrideForType(TrackSelectionOverride(prefixedSub1Initial, 0))
+        .build()
+      assertEquals(
+        "prefix=$prefix",
+        emptyList<PlayerIntent.SelectTrack>(),
+        resolveTrackSelectionIntents(prefixedGen1Only, TrackSelectionParameters.DEFAULT, nextGenKinds),
+      )
+    }
+
+    val prefixedGen11 = TrackGroup("2-g11-SUBTITLE-1", sub1Initial.getFormat(0))
+    val prefixedGen11Only = TrackSelectionParameters.DEFAULT.buildUpon()
+      .setOverrideForType(TrackSelectionOverride(prefixedGen11, 0))
+      .build()
+    assertEquals(
+      emptyList<PlayerIntent.SelectTrack>(),
+      resolveTrackSelectionIntents(prefixedGen11Only, TrackSelectionParameters.DEFAULT, refreshedKinds),
+    )
+  }
+
+  @Test
+  fun resolveTrackSelectionIntents_unresolvedOverrideDoesNotClearLiveSelection() {
+    val (_, ep1Kinds) = buildMedia3Tracks(
+      listOf(
+        track(1, TrackKind.AUDIO, title = "English", language = "eng", codec = "aac", isSelected = true),
+        track(2, TrackKind.AUDIO, title = "Japanese", language = "jpn", codec = "opus", isSelected = false),
+      ),
+      generation = 1L,
+    )
+    val (_, ep2Kinds) = buildMedia3Tracks(
+      listOf(
+        track(1, TrackKind.AUDIO, title = "English", language = "eng", codec = "aac", isSelected = true),
+        track(2, TrackKind.AUDIO, title = "Japanese", language = "jpn", codec = "opus", isSelected = false),
+        track(1, TrackKind.SUBTITLE, title = "English", language = "eng", codec = "subrip", isSelected = true),
+      ),
+      generation = 2L,
+    )
+    val ep1Audio1 = ep1Kinds.keys.first { it.getFormat(0).id == "1" }
+    val ep2Audio2 = ep2Kinds.keys.first { ep2Kinds[it] == TrackKind.AUDIO && it.getFormat(0).id == "2" }
+    val ep2Sub1 = ep2Kinds.keys.first { ep2Kinds[it] == TrackKind.SUBTITLE }
+
+    val ep2Audio2Selected = TrackSelectionParameters.DEFAULT.buildUpon()
+      .setOverrideForType(TrackSelectionOverride(ep2Audio2, 0))
+      .build()
+    val staleEp1Audio1 = TrackSelectionParameters.DEFAULT.buildUpon()
+      .setOverrideForType(TrackSelectionOverride(ep1Audio1, 0))
+      .build()
+
+    // (a) With ep2 audio 2 active, resubmitting ep1's stale audio override must NOT emit AUDIO -> auto.
+    assertEquals(
+      emptyList<PlayerIntent.SelectTrack>(),
+      resolveTrackSelectionIntents(staleEp1Audio1, ep2Audio2Selected, ep2Kinds),
+    )
+
+    // (b) When a selected subtitle disappears from tracks, resubmitting the same override must NOT emit SUBTITLE -> auto.
+    val ep2WithoutSubs = ep2Kinds.filterValues { it != TrackKind.SUBTITLE }
+    val ep2Sub1Selected = TrackSelectionParameters.DEFAULT.buildUpon()
+      .setOverrideForType(TrackSelectionOverride(ep2Sub1, 0))
+      .build()
+    assertEquals(
+      emptyList<PlayerIntent.SelectTrack>(),
+      resolveTrackSelectionIntents(ep2Sub1Selected, ep2Sub1Selected, ep2WithoutSubs),
+    )
+
+    // (c) Explicit clear (DEFAULT) still emits FORMAT_ID_AUTO.
+    assertEquals(
+      listOf(PlayerIntent.SelectTrack(TrackKind.AUDIO, PlayerIntent.FORMAT_ID_AUTO)),
+      resolveTrackSelectionIntents(TrackSelectionParameters.DEFAULT, ep2Audio2Selected, ep2Kinds),
+    )
+    assertEquals(
+      listOf(PlayerIntent.SelectTrack(TrackKind.SUBTITLE, PlayerIntent.FORMAT_ID_AUTO)),
+      resolveTrackSelectionIntents(TrackSelectionParameters.DEFAULT, ep2Sub1Selected, ep2WithoutSubs),
     )
   }
 
