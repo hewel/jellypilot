@@ -7,9 +7,10 @@
 use std::sync::Arc;
 
 use jellypilot_media_server::{
-    FavoritesPage, FavoritesPageRequest, VideoItemDetail, VideoItemStreams, VideoLibraryItem,
-    VideoLibraryShortcut, VideoPlaybackTarget, VideoSeasonEpisodesPage,
-    VideoSeasonEpisodesPageRequest, VideoShowDetail, VideoUserDataAction, VideoUserDataUpdate,
+    FavoritesPage, FavoritesPageRequest, VideoCollectionItemsPage, VideoCollectionItemsPageRequest,
+    VideoItemDetail, VideoItemStreams, VideoLibraryItem, VideoLibraryShortcut, VideoPlaybackTarget,
+    VideoSeasonEpisodesPage, VideoSeasonEpisodesPageRequest, VideoShowDetail, VideoUserDataAction,
+    VideoUserDataUpdate,
 };
 
 use crate::{OperationToken, Sdk, SdkError};
@@ -185,6 +186,29 @@ impl Sdk {
                 client
                     .library()
                     .similar_video(item_id)
+                    .await
+                    .map_err(SdkError::from)
+            })
+            .await
+    }
+
+    /// Paginated direct member items belonging to a Collection (`BoxSet`).
+    pub async fn collection_items_page(
+        &self,
+        token: Arc<OperationToken>,
+        collection_id: String,
+        start_index: i32,
+        limit: i32,
+    ) -> Result<VideoCollectionItemsPage, SdkError> {
+        self.inner
+            .scoped(&token, move |client| async move {
+                client
+                    .library()
+                    .collection_items_page(VideoCollectionItemsPageRequest {
+                        collection_id,
+                        start_index,
+                        limit,
+                    })
                     .await
                     .map_err(SdkError::from)
             })

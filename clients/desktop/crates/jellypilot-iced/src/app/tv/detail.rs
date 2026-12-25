@@ -79,12 +79,14 @@ pub(super) fn overview_expanded(state: &State) -> bool {
 }
 
 fn actions(state: &State) -> Vec<Focus> {
-  if state
-    .full
-    .as_ref()
-    .is_none_or(|full| !matches!(full.detail.data.content, LoadState::Ready(_)))
-  {
-    return Vec::new();
+  match state.full.as_ref().map(|full| &full.detail.data.content) {
+    Some(LoadState::Ready(DetailContent::Item(item)))
+      if item.item_type.eq_ignore_ascii_case("BoxSet") =>
+    {
+      return Vec::new();
+    }
+    Some(LoadState::Ready(_)) => {}
+    _ => return Vec::new(),
   }
   navigation::detail_playable(state)
     .map(|_| Focus::DetailPlay)
@@ -109,6 +111,14 @@ pub(super) fn first_action(state: &State) -> Focus {
       Focus::DetailBack
     }
   })
+}
+
+pub(super) fn after_overview(state: &State) -> Focus {
+  actions(state)
+    .first()
+    .copied()
+    .or_else(|| below_actions(state))
+    .unwrap_or(Focus::DetailOverview)
 }
 
 fn selected_season(state: &State) -> Option<Focus> {
@@ -214,8 +224,14 @@ pub(super) fn navigate(state: &State, input: Input) -> Focus {
     };
   }
   match (focus, input) {
-    (Focus::DetailBack, Input::Down | Input::Right) => first_action(state),
-    (Focus::DetailOverview, Input::Down | Input::Right) => first_action(state),
+    (Focus::DetailBack, Input::Down | Input::Right) => {
+      if actions.is_empty() && overview(state).is_some() {
+        Focus::DetailOverview
+      } else {
+        first_action(state)
+      }
+    }
+    (Focus::DetailOverview, Input::Down | Input::Right) => after_overview(state),
     (Focus::DetailOverview, Input::Up | Input::Left) => Focus::DetailBack,
     (Focus::Season(index), Input::Left) => Focus::Season(index.saturating_sub(1)),
     (Focus::Season(index), Input::Right) => {

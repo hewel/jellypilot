@@ -768,3 +768,122 @@ async fn mixed_saved_filter_and_existing_preset_movies_filter_coexist_on_jellyfi
         session.close();
     }
 }
+
+#[tokio::test]
+async fn boxsets_saved_filter_round_trips_and_collection_items_page_tracks_cursor_and_cancel() {
+    let (url, mut requests, _server) = controlled_http_server().await;
+    let (sdk, _dir) = test_sdk();
+    sdk.adopt_test_session(test_session("ada", &url));
+
+    let boxsets_folder_id = "00000000000000000000000000000025";
+    let collection_id = "00000000000000000000000000000070";
+    let draft = SavedBrowseDraft {
+        name: "Collections View".to_owned(),
+        library_id: boxsets_folder_id.to_owned(),
+        collection_type: VideoLibraryKind::BoxSets,
+        library_name: "Collections".to_owned(),
+        preferences: BrowsePreferences::default(),
+    };
+    let saved = sdk
+        .saved_browse_save(sdk.new_operation_token().unwrap(), draft)
+        .await
+        .unwrap();
+    assert_eq!(saved.collection_type, VideoLibraryKind::BoxSets);
+
+    let (resolved, ()) = tokio::join!(
+        sdk.open_saved_browser(
+            sdk.new_operation_token().unwrap(),
+            saved.id,
+            BrowsePresentation::Desktop
+        ),
+        async {
+            let req = request(&mut requests).await;
+            req.reply
+                .send(directory(boxsets_folder_id, "boxsets"))
+                .unwrap();
+        },
+    );
+    let session = resolved.expect("boxsets saved filter should apply");
+    let snapshot = session.snapshot().unwrap();
+    assert_eq!(
+        snapshot.saved.unwrap().filter.collection_type,
+        VideoLibraryKind::BoxSets
+    );
+    let page = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+        .await
+        .expect("boxsets browse page arrives")
+        .expect("fixture alive");
+    let page_line = page.headers.lines().next().unwrap_or_default();
+    assert!(
+        page_line.contains("includeItemTypes=BoxSet")
+            && !page_line.to_ascii_lowercase().contains("mediatypes="),
+        "BoxSets browse should request BoxSet without MediaTypes: {page_line}"
+    );
+    let _ = page
+        .reply
+        .send(r#"{"Items":[],"TotalRecordCount":0}"#.to_owned());
+    session.close();
+
+    // Sdk::collection_items_page queries direct members without overriding SortBy and
+    // advances next_start_index using raw server records.
+    let (collection_page, ()) = tokio::join!(
+        sdk.collection_items_page(
+            sdk.new_operation_token().unwrap(),
+            collection_id.to_owned(),
+            0,
+            2,
+        ),
+        async {
+            let req = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+                .await
+                .expect("collection items request arrives")
+                .expect("fixture alive");
+            let line = req.headers.lines().next().unwrap_or_default();
+            assert!(
+                line.contains(&format!("parentId={collection_id}"))
+                    && line.contains("recursive=false")
+                    && line.contains("includeItemTypes=Movie")
+                    && line.contains("Episode")
+                    && line.contains("BoxSet")
+                    && !line.to_ascii_lowercase().contains("sortby=")
+                    && !line.to_ascii_lowercase().contains("sortorder="),
+                "unexpected collection items request: {line}"
+            );
+            req.reply
+                .send(
+                    serde_json::json!({
+                        "Items": [
+                            {"Name": "Malformed"},
+                            {"Id": "00000000000000000000000000000031", "Name": "First Movie", "Type": "Movie"}
+                        ],
+                        "TotalRecordCount": 5,
+                        "StartIndex": 0
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+        },
+    );
+    let collection_page = collection_page.expect("collection items page succeeds");
+    assert_eq!(collection_page.collection_id, collection_id);
+    assert_eq!(collection_page.start_index, 0);
+    assert_eq!(collection_page.next_start_index, 2);
+    assert_eq!(collection_page.total_record_count, 5);
+    assert!(collection_page.has_more);
+    assert_eq!(collection_page.items.len(), 1);
+    assert_eq!(collection_page.items[0].name, "First Movie");
+
+    // Cancelling the OperationToken cancels an in-flight collection_items_page call.
+    let cancel_token = sdk.new_operation_token().unwrap();
+    let (cancelled, ()) = tokio::join!(
+        sdk.collection_items_page(Arc::clone(&cancel_token), collection_id.to_owned(), 2, 2,),
+        async {
+            let _req = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+                .await
+                .expect("second collection items request arrives")
+                .expect("fixture alive");
+            cancel_token.cancel();
+        },
+    );
+    assert_eq!(cancelled.unwrap_err(), SdkError::Cancelled);
+}

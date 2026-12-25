@@ -40,9 +40,15 @@ async fn load_latest_rows(
   client: Arc<JellyfinClient>,
   shortcuts: &[VideoLibraryShortcut],
 ) -> Result<Vec<LibraryLatestRow>, String> {
+  // Grouped /Items/Latest omits BoxSet containers; skip boxsets shortcuts so
+  // Home neither fires wasted requests nor renders empty Latest Collections rows.
+  let latest_shortcuts: Vec<&VideoLibraryShortcut> = shortcuts
+    .iter()
+    .filter(|shortcut| !shortcut.collection_type.eq_ignore_ascii_case("boxsets"))
+    .collect();
   let mut requests = tokio::task::JoinSet::new();
 
-  for (index, shortcut) in shortcuts.iter().enumerate() {
+  for (index, shortcut) in latest_shortcuts.iter().enumerate() {
     let client = Arc::clone(&client);
     let library_id = shortcut.id.clone();
     let library_name = shortcut.name.clone();
@@ -56,7 +62,7 @@ async fn load_latest_rows(
     });
   }
 
-  let mut ordered_rows = vec![None; shortcuts.len()];
+  let mut ordered_rows = vec![None; latest_shortcuts.len()];
   while let Some(result) = requests.join_next().await {
     let (index, row) =
       result.map_err(|error| format!("Library latest media task failed: {error}"))?;

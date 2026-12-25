@@ -14,8 +14,8 @@ use jellypilot_core::request_gate::{
 use jellypilot_media_server::artwork::{ArtworkError, ArtworkRaster};
 use jellypilot_media_server::home::HomeDataResult;
 use jellypilot_media_server::{
-  MediaItem, MediaServerProvider, VideoItemDetail, VideoLibraryItem, VideoLibraryPlayedFilter,
-  VideoLibrarySort, VideoSeasonEpisodes, VideoSeasonEpisodesPage,
+  MediaItem, MediaServerProvider, VideoCollectionItemsPage, VideoItemDetail, VideoLibraryItem,
+  VideoLibraryPlayedFilter, VideoLibrarySort, VideoSeasonEpisodes, VideoSeasonEpisodesPage,
 };
 use jellypilot_mpv::playback::{Playable, PlaybackError, PlaybackSelection};
 use jellypilot_mpv::playback_session::{
@@ -237,8 +237,10 @@ pub enum DetailMessage {
   Retry,
   RetryNeighbors,
   RetrySeason,
+  RetryCollectionItems,
   LoadMoreNeighbors,
   LoadMoreSeason,
+  LoadMoreCollectionItems,
   OverviewToggled,
   EpisodeOverviewToggled(String),
   SeasonMenuToggled,
@@ -264,6 +266,10 @@ pub enum DetailMessage {
   SimilarLoaded {
     token: DetailAuxToken,
     result: Result<Vec<VideoLibraryItem>, String>,
+  },
+  CollectionItemsLoaded {
+    token: DetailAuxToken,
+    result: Result<VideoCollectionItemsPage, String>,
   },
   ArtworkLoaded(super::artwork::ImageCompletion),
 }

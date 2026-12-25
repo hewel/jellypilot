@@ -120,17 +120,19 @@ fn route(state: &mut State, action: shared::Action) -> Task<AppMessage> {
   let message = shared::message(state, action);
   crate::app::update::route_message(state, message)
 }
-fn record(state: &State, id: SavedBrowseId) -> Option<&SavedBrowseFilter> {
+pub(super) fn tv_records(state: &State) -> Vec<&SavedBrowseFilter> {
   state
     .saved_browse
     .records
     .iter()
-    .find(|record| record.id == id)
+    .filter(|record| record.collection_type != jellypilot_media_server::VideoLibraryKind::BoxSets)
+    .collect()
+}
+fn record(state: &State, id: SavedBrowseId) -> Option<&SavedBrowseFilter> {
+  tv_records(state).into_iter().find(|record| record.id == id)
 }
 fn body_focus(state: &State) -> Focus {
-  state
-    .saved_browse
-    .records
+  tv_records(state)
     .first()
     .map_or(Focus::Back, |record| Focus::Identity(record.id))
 }
@@ -144,12 +146,7 @@ fn set_focus(state: &mut State, focus: Focus) {
   state.tv.focus = TvFocus::SavedBrowse(focus);
   state.tv.content_focus = state.tv.focus;
   if let Focus::Record(id, _) | Focus::Summary(id, _) | Focus::Identity(id) = focus {
-    if let Some(index) = state
-      .saved_browse
-      .records
-      .iter()
-      .position(|record| record.id == id)
-    {
+    if let Some(index) = tv_records(state).iter().position(|record| record.id == id) {
       state.tv.saved_browse.index = index;
     }
   }
@@ -187,14 +184,15 @@ pub fn reconcile(state: &mut State) -> Task<AppMessage> {
       shared::EditorKind::Save(_) => EditorIdentity::Save,
       shared::EditorKind::Rename(record) => EditorIdentity::Rename(record.id),
     });
-  let records_changed = state.tv.saved_browse.records != state.saved_browse.records;
+  let visible_records: Vec<SavedBrowseFilter> = tv_records(state).into_iter().cloned().collect();
+  let records_changed = state.tv.saved_browse.records != visible_records;
   let presentation_changed =
     state.tv.saved_browse.presentation != Some(state.saved_browse.presentation);
   let editor_changed = editor != state.tv.saved_browse.editor;
   if records_changed || presentation_changed || editor_changed {
     let surface = &mut state.tv.saved_browse;
     surface.serial = surface.serial.wrapping_add(1);
-    surface.records.clone_from(&state.saved_browse.records);
+    surface.records = visible_records;
     surface.presentation = Some(state.saved_browse.presentation);
     if editor_changed {
       surface.keyboard = None;
@@ -220,25 +218,19 @@ pub fn reconcile(state: &mut State) -> Task<AppMessage> {
           Focus::Record(_, action) => action,
           _ => RecordAction::Apply,
         };
-        let next = state
-          .saved_browse
-          .records
+        let visible = tv_records(state);
+        let next = visible
           .get(
             state
               .tv
               .saved_browse
               .index
-              .min(state.saved_browse.records.len().saturating_sub(1)),
+              .min(visible.len().saturating_sub(1)),
           )
           .map_or(Focus::Back, |record| Focus::Record(record.id, action));
         set_focus(state, next);
         return reveal(state);
-      } else if let Some(index) = state
-        .saved_browse
-        .records
-        .iter()
-        .position(|record| record.id == id)
-      {
+      } else if let Some(index) = tv_records(state).iter().position(|record| record.id == id) {
         state.tv.saved_browse.index = index;
       }
     }
@@ -505,7 +497,7 @@ pub fn input(state: &mut State, input: Input) -> Task<AppMessage> {
   if input == Input::Confirm {
     return activate(state, old);
   }
-  let records = &state.saved_browse.records;
+  let records = tv_records(state);
   let next = match (old, input) {
     (Focus::Back, Input::Right) => Focus::Reload,
     (Focus::Reload, Input::Left) => Focus::Back,
@@ -663,10 +655,11 @@ pub fn view(state: &State) -> Element<'_, AppMessage> {
   if pending {
     body = body.push((text(state.t("common-loading")).size(style::META * scale)).boxed());
   }
-  if state.saved_browse.loaded && state.saved_browse.records.is_empty() {
+  let visible_records = tv_records(state);
+  if state.saved_browse.loaded && visible_records.is_empty() {
     body = body.push((text(state.t("saved-filters-empty")).size(style::BODY * scale)).boxed());
   }
-  for record in &state.saved_browse.records {
+  for record in visible_records {
     let identity = Focus::Identity(record.id);
     let mut item = column![control(
       format!("{}\n{}", record.name, library(state, &record.library_name)),

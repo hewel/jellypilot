@@ -53,6 +53,12 @@ pub(crate) fn apply_user_data_update(
     .iter_mut()
     .filter_map(|entry| entry.page_state.as_mut())
     .chain(surface.page_state.iter_mut())
+    .chain(
+      surface
+        .tv_displaced_desktop
+        .iter_mut()
+        .filter_map(|entry| entry.page_state.as_mut()),
+    )
   {
     if let PageState::Detail(snapshot) = page {
       detail::apply_snapshot_update(snapshot, update);
@@ -219,6 +225,10 @@ pub struct Surface {
   pub scroll_memory: ScrollMemory,
   /// Staged when leaving; consumed by the destination's activation on return.
   page_state: Option<PageState>,
+  /// Unsupported Desktop route (e.g. Collections library or BoxSet detail)
+  /// displaced when entering TV mode; restored on return to Desktop if TV did
+  /// not navigate elsewhere, and cleared on any navigation or session reset.
+  tv_displaced_desktop: Option<NavigationEntry>,
 }
 impl Surface {
   pub(super) fn effective_mode(&self, saved: AppMode) -> AppMode {
@@ -262,6 +272,7 @@ impl Surface {
       navigation_stack: Vec::new(),
       scroll_memory: ScrollMemory::default(),
       page_state: None,
+      tv_displaced_desktop: None,
     }
   }
 
@@ -269,6 +280,7 @@ impl Surface {
     if self.destination == destination {
       return false;
     }
+    self.tv_displaced_desktop = None;
     self.leave_refresh_target();
     if !matches!(&destination, Destination::Detail(_)) {
       if let Some(index) = self
@@ -293,14 +305,19 @@ impl Surface {
     true
   }
 
-  pub fn navigate_back(&mut self) -> bool {
-    let Some(entry) = self.navigation_stack.pop() else {
-      return false;
-    };
+  fn restore_entry(&mut self, entry: NavigationEntry) {
+    self.tv_displaced_desktop = None;
     self.leave_refresh_target();
     self.destination = entry.destination;
     self.scroll_memory = entry.scroll_memory;
     self.page_state = entry.page_state;
+  }
+
+  pub fn navigate_back(&mut self) -> bool {
+    let Some(entry) = self.navigation_stack.pop() else {
+      return false;
+    };
+    self.restore_entry(entry);
     true
   }
 
@@ -318,6 +335,7 @@ impl Surface {
     self.navigation_stack.clear();
     self.scroll_memory = ScrollMemory::default();
     self.page_state = None;
+    self.tv_displaced_desktop = None;
   }
   pub fn open_settings(&mut self) {
     self.settings_open = true;
@@ -423,15 +441,36 @@ pub(crate) fn apply_ui_mode(state: &mut State, mode: UiMode) -> Task<Message> {
     UiMode::Tv => {
       state.shell.desktop_window_size = Some(previous_size);
       state.shell.desktop_full_window_size = previous_full_size;
-      if let Some(full) = state.full.as_mut() {
-        tasks.push(browse::set_presentation(
-          &mut full.browse,
-          &mut state.kernel,
-          jellypilot_sdk::browse::BrowsePresentation::Tv,
-        ));
+      super::saved_browse::retire_tv_incompatible(state);
+      let on_boxset_destination = is_tv_unsupported_destination(
+        &state.shell.destination,
+        state.shell.page_state.as_ref(),
+        state.full.as_ref(),
+        true,
+      );
+      if !on_boxset_destination {
+        if let Some(full) = state.full.as_mut() {
+          tasks.push(browse::set_presentation(
+            &mut full.browse,
+            &mut state.kernel,
+            jellypilot_sdk::browse::BrowsePresentation::Tv,
+          ));
+        }
       }
       if player_was_visible {
         tasks.push(navigate(state, Destination::NowPlaying));
+      } else if on_boxset_destination {
+        let previous = state.shell.destination.clone();
+        let displaced = NavigationEntry {
+          destination: previous.clone(),
+          scroll_memory: std::mem::take(&mut state.shell.scroll_memory),
+          page_state: capture_page(state),
+        };
+        state.shell.tv_displaced_desktop = Some(displaced);
+        state.shell.leave_refresh_target();
+        state.shell.destination = Destination::Home;
+        state.shell.page_state = Some(PageState::Home);
+        tasks.push(activate_destination(state, previous));
       } else if !matches!(
         state.shell.destination,
         Destination::Home
@@ -460,7 +499,11 @@ pub(crate) fn apply_ui_mode(state: &mut State, mode: UiMode) -> Task<Message> {
     UiMode::Desktop => {
       state.shell.full_window_size = state.shell.desktop_full_window_size.take();
       tasks.push(super::tv::leave(state));
-      if let Some(full) = state.full.as_mut() {
+      if let Some(displaced) = state.shell.tv_displaced_desktop.take() {
+        let previous = state.shell.destination.clone();
+        state.shell.restore_entry(displaced);
+        tasks.push(activate_destination(state, previous));
+      } else if let Some(full) = state.full.as_mut() {
         tasks.push(browse::set_presentation(
           &mut full.browse,
           &mut state.kernel,
@@ -866,6 +909,7 @@ pub(crate) fn navigate(state: &mut State, destination: Destination) -> Task<Mess
         .as_ref()
         .is_some_and(|full| full.browse.saved().is_some())
     {
+      state.shell.tv_displaced_desktop = None;
       super::saved_browse::leave(state);
       let source = browse_source(state);
       let tv = state.tv_mode();
@@ -896,11 +940,21 @@ pub(crate) fn apply_saved_browse(
   session: std::sync::Arc<jellypilot_sdk::browse::BrowseSession>,
 ) -> Task<Message> {
   let Ok(projection) = session.snapshot() else {
+    session.close();
     return Task::none();
   };
+  let is_boxsets = projection.saved.as_ref().is_some_and(|saved| {
+    saved.filter.collection_type == jellypilot_media_server::VideoLibraryKind::BoxSets
+  });
   let BrowseSource::Library { shortcut, .. } = projection.source else {
+    session.close();
     return Task::none();
   };
+  if state.tv_mode() && (is_boxsets || shortcut.collection_type.eq_ignore_ascii_case("boxsets")) {
+    session.close();
+    return Task::none();
+  }
+  state.shell.tv_displaced_desktop = None;
   let previous = state.shell.destination.clone();
   let destination = Destination::Library {
     library_id: shortcut.id,
@@ -1279,10 +1333,77 @@ fn open_detail_with(
   navigate(state, Destination::Detail(item_id))
 }
 
+fn is_tv_unsupported_detail_state(detail: &super::state::DetailState) -> bool {
+  matches!(
+    &detail.content,
+    jellypilot_core::LoadState::Ready(jellypilot_core::detail::DetailContent::Item(item))
+      if item.item_type.eq_ignore_ascii_case("BoxSet")
+  )
+}
+
+fn is_tv_unsupported_destination(
+  destination: &Destination,
+  page_state: Option<&PageState>,
+  full: Option<&super::state::FullUi>,
+  check_active_detail: bool,
+) -> bool {
+  match destination {
+    Destination::Library {
+      collection_type, ..
+    } => collection_type.eq_ignore_ascii_case("boxsets"),
+    Destination::Detail(item_id) => {
+      if matches!(
+        page_state,
+        Some(PageState::Detail(detail)) if is_tv_unsupported_detail_state(detail)
+      ) {
+        return true;
+      }
+      full.is_some_and(|full| {
+        (check_active_detail && is_tv_unsupported_detail_state(&full.detail.data))
+          || full
+            .detail
+            .items
+            .get(item_id)
+            .is_some_and(|item| item.item_type.eq_ignore_ascii_case("BoxSet"))
+      })
+    }
+    _ => false,
+  }
+}
+
 pub(crate) fn navigate_back(state: &mut State) -> Task<Message> {
   let previous = state.shell.destination.clone();
-  if !state.shell.navigate_back() {
+  if state.tv_mode() {
+    let restored = loop {
+      let Some(entry) = state.shell.navigation_stack.pop() else {
+        break None;
+      };
+      if is_tv_unsupported_destination(
+        &entry.destination,
+        entry.page_state.as_ref(),
+        state.full.as_ref(),
+        false,
+      ) {
+        continue;
+      }
+      break Some(entry);
+    };
+    if let Some(entry) = restored {
+      state.shell.restore_entry(entry);
+    } else if previous != Destination::Home && state.full.is_some() {
+      state.shell.tv_displaced_desktop = None;
+      state.shell.leave_refresh_target();
+      state.shell.destination = Destination::Home;
+      state.shell.scroll_memory = ScrollMemory::default();
+      state.shell.page_state = None;
+    } else {
+      return Task::none();
+    }
+  } else if !state.shell.navigate_back() {
     return Task::none();
+  }
+  if previous == state.shell.destination {
+    leave_destination(state, &previous);
   }
   super::saved_browse::leave(state);
   activate_destination(state, previous)

@@ -62,6 +62,7 @@ pub struct Surface {
   pub presentation: u64,
   sequence: u64,
   token: Option<Arc<OperationToken>>,
+  reload_after_write: bool,
 }
 
 impl Surface {
@@ -70,6 +71,7 @@ impl Surface {
       token.cancel();
     }
     self.pending = None;
+    self.reload_after_write = false;
     self.sequence = self.sequence.wrapping_add(1);
   }
 
@@ -270,15 +272,78 @@ pub fn conditions(
   .collect()
 }
 
+fn has_pending_write(surface: &Surface) -> bool {
+  matches!(
+    surface.pending,
+    Some(PendingAction::Save | PendingAction::Rename(_) | PendingAction::Delete(_))
+  )
+}
+
 pub fn open(state: &mut State) -> Task<AppMessage> {
   state.saved_browse.editor = None;
+  if has_pending_write(&state.saved_browse) {
+    state.saved_browse.reload_after_write = true;
+    return Task::none();
+  }
   state.saved_browse.retire();
   load(state)
 }
 
 pub fn leave(state: &mut State) {
   state.saved_browse.editor = None;
-  state.saved_browse.retire();
+  state.saved_browse.reload_after_write = false;
+  if !has_pending_write(&state.saved_browse) {
+    state.saved_browse.retire();
+  }
+}
+
+fn is_boxsets_snapshot(snapshot: &jellypilot_sdk::browse::BrowseSnapshot) -> bool {
+  matches!(
+    &snapshot.source,
+    jellypilot_core::browse_model::BrowseSource::Library { shortcut, .. }
+      if shortcut.collection_type.eq_ignore_ascii_case("boxsets")
+  ) || snapshot
+    .saved
+    .as_ref()
+    .is_some_and(|saved| saved.filter.collection_type == VideoLibraryKind::BoxSets)
+}
+
+fn record_is_tv_incompatible(state: &State, id: SavedBrowseId) -> bool {
+  state
+    .saved_browse
+    .records
+    .iter()
+    .find(|record| record.id == id)
+    .is_none_or(|record| record.collection_type == VideoLibraryKind::BoxSets)
+}
+
+fn editor_is_tv_incompatible(editor: &Editor) -> bool {
+  match &editor.kind {
+    EditorKind::Save(draft) => draft.collection_type == VideoLibraryKind::BoxSets,
+    EditorKind::Rename(record) => record.collection_type == VideoLibraryKind::BoxSets,
+  }
+}
+
+/// Cancels pending Saved Filter Apply work and detaches any editor targeting
+/// Collections when entering TV mode, where BoxSets browsing is unsupported.
+/// In-flight Rename/Delete/Save mutations stay alive so committed writes still
+/// settle into `records` without exposing a Collection editor in TV mode.
+pub fn retire_tv_incompatible(state: &mut State) {
+  let incompatible_apply = matches!(
+    state.saved_browse.pending,
+    Some(PendingAction::Apply(id)) if record_is_tv_incompatible(state, id)
+  );
+  let incompatible_editor = state
+    .saved_browse
+    .editor
+    .as_ref()
+    .is_some_and(editor_is_tv_incompatible);
+  if incompatible_editor {
+    state.saved_browse.editor = None;
+  }
+  if incompatible_apply || (incompatible_editor && state.saved_browse.pending.is_none()) {
+    state.saved_browse.retire();
+  }
 }
 
 pub fn reset(state: &mut State) {
@@ -323,9 +388,19 @@ fn begin(state: &mut State, action: PendingAction) -> Option<(Target, u64, Arc<O
 }
 
 fn load(state: &mut State) -> Task<AppMessage> {
+  load_with(state, false)
+}
+
+fn load_with(state: &mut State, preserve_error: bool) -> Task<AppMessage> {
+  let saved_error = preserve_error
+    .then(|| state.saved_browse.error.clone())
+    .flatten();
   let Some((target, sequence, token)) = begin(state, PendingAction::Load) else {
     return Task::none();
   };
+  if let Some(error) = saved_error {
+    state.saved_browse.error = Some(error);
+  }
   let sdk = Arc::clone(&state.kernel.sdk);
   Task::perform(
     async move { sdk.saved_browse_list(token).await.map(Completion::Loaded) },
@@ -374,6 +449,7 @@ fn open_save(state: &mut State) -> Task<AppMessage> {
   let collection_type = match shortcut.collection_type.as_str() {
     "movies" => VideoLibraryKind::Movies,
     "tvshows" => VideoLibraryKind::TvShows,
+    "boxsets" if !state.tv_mode() => VideoLibraryKind::BoxSets,
     "mixed" => VideoLibraryKind::Mixed,
     _ => return Task::none(),
   };
@@ -497,6 +573,12 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
               super::view::saved_browse::EDITOR_INPUT_ID,
             ));
           }
+          if state.tv_mode()
+            && action == RecordAction::Apply
+            && record.collection_type == VideoLibraryKind::BoxSets
+          {
+            return Task::none();
+          }
           let pending = if action == RecordAction::Apply {
             PendingAction::Apply(id)
           } else {
@@ -544,7 +626,15 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
       sequence,
       result,
     } => {
-      if !current(state, &receipt)
+      let write_pending = has_pending_write(&state.saved_browse);
+      let receipt_matches = if write_pending {
+        receipt.session == state.kernel.request_gate.current_session()
+          && receipt.presentation == state.saved_browse.presentation
+          && !state.kernel.sdk.content_mutations_blocked()
+      } else {
+        current(state, &receipt)
+      };
+      if !receipt_matches
         || sequence != state.saved_browse.sequence
         || state
           .saved_browse
@@ -552,14 +642,19 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
           .as_ref()
           .is_none_or(|token| token.is_cancelled())
       {
+        if let Ok(Completion::Opened(session)) = result {
+          session.close();
+        }
         return Task::none();
       }
       let Some(pending) = state.saved_browse.pending.take() else {
         return Task::none();
       };
+      let reload_after_write =
+        write_pending && std::mem::take(&mut state.saved_browse.reload_after_write);
       state.saved_browse.token = None;
       state.saved_browse.presentation = state.saved_browse.presentation.wrapping_add(1);
-      match result {
+      let task = match result {
         Err(error) => {
           let message = error_text(error, pending);
           if let Some(editor) = &mut state.saved_browse.editor {
@@ -612,7 +707,22 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
             );
           iced::widget::operation::focus(focus)
         }
-        Ok(Completion::Opened(session)) => super::shell::apply_saved_browse(state, session),
+        Ok(Completion::Opened(session)) => {
+          if state.tv_mode()
+            && session
+              .snapshot()
+              .is_ok_and(|projection| is_boxsets_snapshot(&projection))
+          {
+            session.close();
+            return Task::none();
+          }
+          super::shell::apply_saved_browse(state, session)
+        }
+      };
+      if reload_after_write {
+        Task::batch([task, load_with(state, true)])
+      } else {
+        task
       }
     }
   }

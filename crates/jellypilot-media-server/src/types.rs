@@ -148,6 +148,8 @@ pub enum VideoLibraryKind {
   TvShows,
   #[serde(rename = "mixed")]
   Mixed,
+  #[serde(rename = "boxsets")]
+  BoxSets,
 }
 
 /// Paged Library Browser listing request.
@@ -569,6 +571,28 @@ pub struct VideoSeasonEpisodesPage {
   pub next_start_index: i32,
   pub has_more: bool,
   pub episodes: Vec<VideoLibraryItem>,
+}
+
+/// Bounded request for direct member items inside a media-server Collection (`BoxSet`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoCollectionItemsPageRequest {
+  pub collection_id: String,
+  pub start_index: i32,
+  pub limit: i32,
+}
+
+/// Bounded page of direct member items inside a media-server Collection (`BoxSet`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoCollectionItemsPage {
+  pub collection_id: String,
+  pub start_index: i32,
+  pub next_start_index: i32,
+  pub limit: i32,
+  pub total_record_count: i32,
+  pub has_more: bool,
+  pub items: Vec<VideoLibraryItem>,
 }
 
 #[derive(Debug, Clone)]

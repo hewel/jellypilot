@@ -169,7 +169,8 @@ fn context_target(state: &State) -> bool {
     || (matches!(
       state.tv.focus,
       Focus::Grid(_) | Focus::Shelf { .. } | Focus::Episode(_)
-    ) && navigation::focused_item(state).is_some())
+    ) && navigation::focused_item(state)
+      .is_some_and(|item| !item.item_type.eq_ignore_ascii_case("BoxSet")))
 }
 
 fn open_menu(state: &mut State) -> Task<AppMessage> {
@@ -425,7 +426,7 @@ pub fn update(state: &mut State, message: Message) -> Task<AppMessage> {
         navigation::restore_scroll(state)
       } else {
         state.tv.focus = if direction == Input::Down {
-          detail::first_action(state)
+          detail::after_overview(state)
         } else {
           Focus::DetailBack
         };

@@ -287,7 +287,7 @@ fn rail(state: &State, scale: f32) -> Element<'_, AppMessage> {
         matches!(state.shell.destination, Destination::SavedBrowse),
       ),
       RailAction::Library(index) => {
-        let Some(shortcut) = navigation::shortcuts(state).get(index) else {
+        let Some(shortcut) = navigation::shortcuts(state).get(index).copied() else {
           continue;
         };
         let selected = !state.tv.settings.open
@@ -1114,76 +1114,82 @@ fn detail(state: &State, scale: f32) -> Element<'_, AppMessage> {
         .boxed(),
       );
   }
-  let mut actions = Row::<Element<'_, AppMessage>>::new().spacing(20.0 * scale);
-  if navigation::detail_playable(state).is_some() {
-    actions = actions.push(
-      (action(
-        state,
-        Focus::DetailPlay,
-        detail_state::play_label(state),
-        Some(Icon::Play),
-        false,
-        scale,
-      ))
-      .boxed(),
-    );
+  let is_boxset = matches!(
+    content,
+    DetailContent::Item(item) if item.item_type.eq_ignore_ascii_case("BoxSet")
+  );
+  if !is_boxset {
+    let mut actions = Row::<Element<'_, AppMessage>>::new().spacing(20.0 * scale);
+    if navigation::detail_playable(state).is_some() {
+      actions = actions.push(
+        (action(
+          state,
+          Focus::DetailPlay,
+          detail_state::play_label(state),
+          Some(Icon::Play),
+          false,
+          scale,
+        ))
+        .boxed(),
+      );
+    }
+    let (item_id, favorite) = match content {
+      DetailContent::Item(item) => (&item.id, item.favorite),
+      DetailContent::Show(show) => (&show.id, show.favorite),
+    };
+    let watchlisted = full.personal_lists.watchlist_ids.contains(item_id);
+    actions = actions
+      .push(
+        (action(
+          state,
+          Focus::DetailWatchlist,
+          state.t(if watchlisted {
+            "detail-watchlisted"
+          } else {
+            "detail-watchlist-add"
+          }),
+          Some(if watchlisted {
+            Icon::BookmarkFilled
+          } else {
+            Icon::Bookmark
+          }),
+          watchlisted,
+          scale,
+        ))
+        .boxed(),
+      )
+      .push(
+        (action(
+          state,
+          Focus::DetailFavorite,
+          state.t(if favorite {
+            "detail-favorited"
+          } else {
+            "detail-favorite"
+          }),
+          Some(if favorite {
+            Icon::HeartFilled
+          } else {
+            Icon::Heart
+          }),
+          favorite,
+          scale,
+        ))
+        .boxed(),
+      )
+      .push(
+        (action(
+          state,
+          Focus::DetailMenu,
+          state.t("tv-more"),
+          Some(Icon::List),
+          false,
+          scale,
+        ))
+        .boxed(),
+      );
+    hero = hero.push((actions).boxed());
   }
-  let (item_id, favorite) = match content {
-    DetailContent::Item(item) => (&item.id, item.favorite),
-    DetailContent::Show(show) => (&show.id, show.favorite),
-  };
-  let watchlisted = full.personal_lists.watchlist_ids.contains(item_id);
-  actions = actions
-    .push(
-      (action(
-        state,
-        Focus::DetailWatchlist,
-        state.t(if watchlisted {
-          "detail-watchlisted"
-        } else {
-          "detail-watchlist-add"
-        }),
-        Some(if watchlisted {
-          Icon::BookmarkFilled
-        } else {
-          Icon::Bookmark
-        }),
-        watchlisted,
-        scale,
-      ))
-      .boxed(),
-    )
-    .push(
-      (action(
-        state,
-        Focus::DetailFavorite,
-        state.t(if favorite {
-          "detail-favorited"
-        } else {
-          "detail-favorite"
-        }),
-        Some(if favorite {
-          Icon::HeartFilled
-        } else {
-          Icon::Heart
-        }),
-        favorite,
-        scale,
-      ))
-      .boxed(),
-    )
-    .push(
-      (action(
-        state,
-        Focus::DetailMenu,
-        state.t("tv-more"),
-        Some(Icon::List),
-        false,
-        scale,
-      ))
-      .boxed(),
-    );
-  hero = hero.push((actions).boxed());
   let mut page = column![
     stack![container(hero).height(iced::Length::Fit.min(570.0 * scale))].push_under(backdrop)
   ]

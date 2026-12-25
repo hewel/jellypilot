@@ -8,17 +8,19 @@ use std::sync::Arc;
 use crate::i18n::UiText;
 use iced::Task;
 use jellypilot_core::detail::{
-  append_season_page, apply_user_data_update, detail_episode_key, detail_similar_key,
-  detail_user_data, initial_season, load_detail_content, load_season_neighbors, load_similar_items,
+  append_collection_page, append_season_page, apply_user_data_update, detail_collection_item_key,
+  detail_episode_key, detail_similar_key, detail_user_data, initial_season, load_detail_content,
+  load_season_neighbors, load_similar_items, next_collection_page_request,
   next_season_page_request, season_for_number, selected_season_request, DetailContent,
-  SEASON_EPISODE_PAGE_SIZE,
+  COLLECTION_ITEMS_PAGE_SIZE, SEASON_EPISODE_PAGE_SIZE,
 };
 use jellypilot_core::request_gate::{DetailAuxKind, DetailToken, RequestGate};
 use jellypilot_media_server::artwork::{ArtworkSizeClass, DerivedArtwork};
 use jellypilot_media_server::{
-  VideoLibraryItem, VideoSeasonEpisodesPage, VideoSeasonEpisodesPageRequest, VideoUserDataAction,
-  VideoUserDataUpdate,
+  VideoCollectionItemsPage, VideoLibraryItem, VideoSeasonEpisodesPage,
+  VideoSeasonEpisodesPageRequest, VideoUserDataAction, VideoUserDataUpdate,
 };
+use jellypilot_sdk::OperationToken;
 
 use super::artwork::{ImageCollection, ImageSpec};
 use super::kernel::Kernel;
@@ -28,6 +30,8 @@ use super::state::{DetailState, TrackMenu, UserDataActionKind};
 const DETAIL_FAILURE: &str = "detail-load-error";
 const SEASON_FAILURE: &str = "detail-season-error";
 const SIMILAR_FAILURE: &str = "detail-similar-error";
+const COLLECTION_FAILURE: &str = "detail-collection-items-error";
+const MORE_COLLECTION_FAILURE: &str = "detail-more-collection-items-error";
 pub(crate) const USER_DATA_FAILURE: &str = "detail-user-data-error";
 
 pub(crate) const DETAIL_LOGO_KEY: &str = "detail-logo";
@@ -54,6 +58,21 @@ pub struct Surface {
   /// recorded origin.
   view_generation: u64,
   refresh_token: Option<DetailToken>,
+  collection_op: Option<Arc<OperationToken>>,
+}
+
+impl Surface {
+  fn cancel_collection_load(&mut self) {
+    if let Some(token) = self.collection_op.take() {
+      token.cancel();
+    }
+  }
+}
+
+impl Drop for Surface {
+  fn drop(&mut self) {
+    self.cancel_collection_load();
+  }
 }
 
 /// Process-wide detail view identity source: pending writes outlive a Detail
@@ -83,8 +102,31 @@ pub fn update(
     DetailMessage::Retry => start_load(surface, kernel, detail_item_id),
     DetailMessage::RetryNeighbors => start_followup(surface, kernel, false),
     DetailMessage::RetrySeason => start_selected_season_load(surface, kernel),
+    DetailMessage::RetryCollectionItems => {
+      if surface.refresh_token.is_some()
+        || matches!(
+          surface.data.collection_items,
+          jellypilot_core::LoadState::Loading
+        )
+      {
+        return Task::none();
+      }
+      let collection_id = match &surface.data.content {
+        jellypilot_core::LoadState::Ready(DetailContent::Item(item))
+          if item.item_type.eq_ignore_ascii_case("boxset") =>
+        {
+          Some(item.id.clone())
+        }
+        _ => None,
+      };
+      match collection_id {
+        Some(collection_id) => start_collection_load(surface, kernel, collection_id),
+        None => Task::none(),
+      }
+    }
     DetailMessage::LoadMoreNeighbors => start_more_neighbors(surface, kernel),
     DetailMessage::LoadMoreSeason => start_more_season(surface, kernel),
+    DetailMessage::LoadMoreCollectionItems => start_more_collection_items(surface, kernel),
     DetailMessage::OverviewToggled => {
       surface.data.overview_expanded = !surface.data.overview_expanded;
       Task::none()
@@ -171,6 +213,18 @@ pub fn update(
       };
       prepare_artwork(surface)
     }
+    DetailMessage::CollectionItemsLoaded { token, result } => {
+      if !kernel.request_gate.finish_detail_aux(token) {
+        return Task::none();
+      }
+      surface.collection_op = None;
+      settle_collection_page(
+        &mut surface.data.collection_items,
+        &mut surface.data.collection_append,
+        result,
+      );
+      prepare_artwork(surface)
+    }
     DetailMessage::ArtworkLoaded(completion) => {
       surface
         .artwork
@@ -187,6 +241,7 @@ pub fn start_load(
   kernel: &mut Kernel,
   item_id: Option<&str>,
 ) -> Task<Message> {
+  surface.cancel_collection_load();
   surface.season_menu_open = false;
   surface.track_menu_open = None;
   surface.refresh_token = None;
@@ -239,12 +294,14 @@ pub(crate) fn restore(
   item_id: &str,
   data: DetailState,
 ) -> Task<Message> {
+  surface.cancel_collection_load();
   surface.data = data;
   // Leaving the history entry retired these requests. Retain the loaded rows
   // and let the user continue from the same cursor when returning.
   for append in [
     &mut surface.data.season_append,
     &mut surface.data.neighbors_append,
+    &mut surface.data.collection_append,
   ] {
     if matches!(append, jellypilot_core::LoadState::Loading) {
       *append = jellypilot_core::LoadState::Idle;
@@ -318,6 +375,14 @@ pub(crate) fn refresh(surface: &mut Surface, kernel: &mut Kernel, item_id: &str)
       surface.data.neighbors_append,
       jellypilot_core::LoadState::Loading
     )
+    || matches!(
+      surface.data.collection_items,
+      jellypilot_core::LoadState::Loading
+    )
+    || matches!(
+      surface.data.collection_append,
+      jellypilot_core::LoadState::Loading
+    )
   {
     return Task::none();
   }
@@ -356,6 +421,7 @@ fn start_followup(surface: &mut Surface, kernel: &mut Kernel, only_missing: bool
       season_number: Option<i32>,
     },
     Movie(String),
+    Collection(String),
     Show {
       item_id: String,
       selected_season_id: Option<String>,
@@ -380,6 +446,11 @@ fn start_followup(surface: &mut Surface, kernel: &mut Kernel, only_missing: bool
         series_id: item.series_id.clone(),
         season_number: item.season_number,
       }
+    }
+    jellypilot_core::LoadState::Ready(DetailContent::Item(item))
+      if item.item_type.eq_ignore_ascii_case("boxset") =>
+    {
+      Followup::Collection(item.id.clone())
     }
     jellypilot_core::LoadState::Ready(DetailContent::Item(item))
       if item.item_type.eq_ignore_ascii_case("movie") =>
@@ -414,6 +485,9 @@ fn start_followup(surface: &mut Surface, kernel: &mut Kernel, only_missing: bool
       series_id,
       season_number,
     } => {
+      surface.cancel_collection_load();
+      surface.data.collection_items = jellypilot_core::LoadState::Idle;
+      surface.data.collection_append = jellypilot_core::LoadState::Idle;
       let similar = if !only_missing
         || matches!(
           surface.data.similar_items,
@@ -444,6 +518,9 @@ fn start_followup(surface: &mut Surface, kernel: &mut Kernel, only_missing: bool
       Task::batch([neighbors, similar])
     }
     Followup::Movie(item_id) => {
+      surface.cancel_collection_load();
+      surface.data.collection_items = jellypilot_core::LoadState::Idle;
+      surface.data.collection_append = jellypilot_core::LoadState::Idle;
       if only_missing
         && !matches!(
           surface.data.similar_items,
@@ -455,10 +532,26 @@ fn start_followup(surface: &mut Surface, kernel: &mut Kernel, only_missing: bool
       surface.data.season_neighbors = jellypilot_core::LoadState::Idle;
       start_similar_load(surface, kernel, item_id)
     }
+    Followup::Collection(collection_id) => {
+      surface.data.season_neighbors = jellypilot_core::LoadState::Idle;
+      surface.data.similar_items = jellypilot_core::LoadState::Idle;
+      if only_missing
+        && !matches!(
+          surface.data.collection_items,
+          jellypilot_core::LoadState::Idle | jellypilot_core::LoadState::Loading
+        )
+      {
+        return Task::none();
+      }
+      start_collection_load(surface, kernel, collection_id)
+    }
     Followup::Show {
       item_id,
       selected_season_id,
     } => {
+      surface.cancel_collection_load();
+      surface.data.collection_items = jellypilot_core::LoadState::Idle;
+      surface.data.collection_append = jellypilot_core::LoadState::Idle;
       surface.data.selected_season_id = selected_season_id;
       let episodes = if !only_missing
         || matches!(
@@ -481,8 +574,11 @@ fn start_followup(surface: &mut Surface, kernel: &mut Kernel, only_missing: bool
       Task::batch([episodes, similar])
     }
     Followup::None => {
+      surface.cancel_collection_load();
       surface.data.season_neighbors = jellypilot_core::LoadState::Idle;
       surface.data.similar_items = jellypilot_core::LoadState::Idle;
+      surface.data.collection_items = jellypilot_core::LoadState::Idle;
+      surface.data.collection_append = jellypilot_core::LoadState::Idle;
       Task::none()
     }
   }
@@ -586,6 +682,112 @@ fn start_similar_load(
     },
     move |result| Message::Detail(DetailMessage::SimilarLoaded { token, result }),
   )
+}
+
+fn start_collection_load(
+  surface: &mut Surface,
+  kernel: &mut Kernel,
+  collection_id: String,
+) -> Task<Message> {
+  surface.cancel_collection_load();
+  let Some(token) = kernel
+    .request_gate
+    .begin_detail_aux(DetailAuxKind::SimilarItems)
+  else {
+    return Task::none();
+  };
+  surface.data.collection_items = jellypilot_core::LoadState::Loading;
+  surface.data.collection_append = jellypilot_core::LoadState::Idle;
+  let sdk = Arc::clone(&kernel.sdk);
+  let Ok(op_token) = sdk.new_operation_token() else {
+    let _ = kernel.request_gate.finish_detail_aux(token);
+    surface.data.collection_items =
+      jellypilot_core::LoadState::Failed(UiText::new(COLLECTION_FAILURE));
+    return Task::none();
+  };
+  surface.collection_op = Some(Arc::clone(&op_token));
+  Task::perform(
+    async move {
+      sdk
+        .collection_items_page(op_token, collection_id, 0, COLLECTION_ITEMS_PAGE_SIZE)
+        .await
+        .map_err(|error| error.to_string())
+    },
+    move |result| Message::Detail(DetailMessage::CollectionItemsLoaded { token, result }),
+  )
+}
+
+fn start_more_collection_items(surface: &mut Surface, kernel: &mut Kernel) -> Task<Message> {
+  if surface.refresh_token.is_some()
+    || matches!(
+      surface.data.collection_append,
+      jellypilot_core::LoadState::Loading
+    )
+  {
+    return Task::none();
+  }
+  let jellypilot_core::LoadState::Ready(page) = &surface.data.collection_items else {
+    return Task::none();
+  };
+  let Some(request) = next_collection_page_request(page) else {
+    return Task::none();
+  };
+  surface.cancel_collection_load();
+  let sdk = Arc::clone(&kernel.sdk);
+  let Ok(op_token) = sdk.new_operation_token() else {
+    surface.data.collection_append =
+      jellypilot_core::LoadState::Failed(UiText::new(MORE_COLLECTION_FAILURE));
+    return Task::none();
+  };
+  let Some(token) = kernel
+    .request_gate
+    .begin_detail_aux(DetailAuxKind::SimilarItems)
+  else {
+    op_token.cancel();
+    return Task::none();
+  };
+  surface.collection_op = Some(Arc::clone(&op_token));
+  surface.data.collection_append = jellypilot_core::LoadState::Loading;
+  Task::perform(
+    async move {
+      sdk
+        .collection_items_page(
+          op_token,
+          request.collection_id,
+          request.start_index,
+          request.limit,
+        )
+        .await
+        .map_err(|error| error.to_string())
+    },
+    move |result| Message::Detail(DetailMessage::CollectionItemsLoaded { token, result }),
+  )
+}
+
+fn settle_collection_page(
+  collection: &mut jellypilot_core::LoadState<VideoCollectionItemsPage, UiText>,
+  append: &mut jellypilot_core::LoadState<(), UiText>,
+  result: Result<VideoCollectionItemsPage, String>,
+) {
+  if let Err(error) = &result {
+    tracing::warn!(error = %jellypilot_core::diagnostics::sanitize_message(error.as_str()), "Detail request failed");
+  }
+  if matches!(append, jellypilot_core::LoadState::Loading) {
+    let appended = match (collection, result) {
+      (jellypilot_core::LoadState::Ready(loaded), Ok(page)) => append_collection_page(loaded, page),
+      _ => false,
+    };
+    *append = if appended {
+      jellypilot_core::LoadState::Idle
+    } else {
+      jellypilot_core::LoadState::Failed(UiText::new(MORE_COLLECTION_FAILURE))
+    };
+  } else {
+    *collection = match result {
+      Ok(page) => jellypilot_core::LoadState::Ready(page),
+      Err(_) => jellypilot_core::LoadState::Failed(UiText::new(COLLECTION_FAILURE)),
+    };
+  }
 }
 
 fn select_season(detail: &mut DetailState, season_id: &str) -> bool {
@@ -720,11 +922,19 @@ fn settle_season_load(
 }
 
 /// Resolves the current detail content's user-data flags into the server write
-/// a `kind` intent requests; `None` while no content is ready.
+/// a `kind` intent requests; `None` while no content is ready or for non-playable
+/// Collection (`BoxSet`) containers.
 pub(crate) fn action_target(
   surface: &Surface,
   kind: UserDataActionKind,
 ) -> Option<(String, VideoUserDataAction)> {
+  if matches!(
+    &surface.data.content,
+    jellypilot_core::LoadState::Ready(DetailContent::Item(item))
+      if item.item_type.eq_ignore_ascii_case("BoxSet")
+  ) {
+    return None;
+  }
   let (item_id, played, favorite) = detail_user_data(&surface.data.content)?;
   let action = match kind {
     UserDataActionKind::Favorite if favorite => VideoUserDataAction::Unfavorite,
@@ -828,6 +1038,11 @@ pub(crate) fn apply_snapshot_update(data: &mut DetailState, update: &VideoUserDa
       overlay_item(item, update);
     }
   }
+  if let jellypilot_core::LoadState::Ready(page) = &mut data.collection_items {
+    for item in &mut page.items {
+      overlay_item(item, update);
+    }
+  }
 }
 
 fn prepare_artwork(surface: &mut Surface) -> Task<Message> {
@@ -872,6 +1087,14 @@ fn prepare_artwork(surface: &mut Surface) -> Task<Message> {
         items
           .iter()
           .filter_map(|item| card_image_spec(detail_similar_key(&item.id), item)),
+      );
+    }
+    if let jellypilot_core::LoadState::Ready(page) = &surface.data.collection_items {
+      specs.extend(
+        page
+          .items
+          .iter()
+          .filter_map(|item| card_image_spec(detail_collection_item_key(&item.id), item)),
       );
     }
   }
@@ -959,6 +1182,7 @@ pub(crate) fn episode_image_spec(
 /// The view generation advances so a write that outlives this view can never
 /// deliver its failure to the next view of the same item.
 pub(crate) fn leave_view(surface: &mut Surface, kernel: &mut Kernel) {
+  surface.cancel_collection_load();
   surface.season_menu_open = false;
   surface.track_menu_open = None;
   surface.refresh_token = None;
@@ -967,4 +1191,496 @@ pub(crate) fn leave_view(surface: &mut Surface, kernel: &mut Kernel) {
   kernel.request_gate.navigate();
   surface.artwork.clear();
   surface.data.clear();
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::app::test_support::{
+    activate_sdk_fixture, test_video_item, BrowseFixture, FixtureReply,
+  };
+  use jellypilot_core::LoadState;
+  use jellypilot_media_server::VideoItemDetail;
+
+  const BOXSET_ID: &str = "00000000000000000000000000000070";
+
+  fn boxset_detail_json() -> String {
+    serde_json::json!({
+      "Id": BOXSET_ID,
+      "Name": "Sci-Fi Anthology",
+      "Type": "BoxSet",
+      "Overview": "Curated sci-fi collection.",
+      "ProductionYear": 2024,
+      "Genres": ["Sci-Fi"],
+    })
+    .to_string()
+  }
+
+  fn boxset_detail() -> VideoItemDetail {
+    VideoItemDetail {
+      id: BOXSET_ID.to_owned(),
+      name: "Sci-Fi Anthology".to_owned(),
+      item_type: "BoxSet".to_owned(),
+      overview: Some("Curated sci-fi collection.".to_owned()),
+      original_language: None,
+      production_year: Some(2024),
+      runtime_seconds: None,
+      series_id: None,
+      series_name: None,
+      season_number: None,
+      episode_number: None,
+      genres: vec!["Sci-Fi".to_owned()],
+      played: false,
+      favorite: false,
+      played_percentage: None,
+      resume_position_seconds: None,
+      can_resume: false,
+      can_play: false,
+      artwork_image_id: None,
+      backdrop_image_id: None,
+      logo_image_id: None,
+      series_poster_image_id: None,
+      media_info: None,
+      metadata: Default::default(),
+    }
+  }
+
+  #[tokio::test]
+  async fn boxset_followup_paginates_incrementally_deduplicates_retains_on_append_error_and_restores(
+  ) {
+    let mut fx = BrowseFixture::new();
+    let mut state = crate::app::update::tests::test_state();
+    activate_sdk_fixture(&mut state.kernel, &fx);
+    let client = fx.client();
+    state.kernel.client = Some(client);
+
+    let full = state.full.as_mut().unwrap();
+    full.detail.items.insert(
+      BOXSET_ID.to_owned(),
+      test_video_item(BOXSET_ID, "Sci-Fi Anthology", "BoxSet"),
+    );
+
+    // Load BoxSet detail -> starts only page 1 of collection items (no blind serial paging).
+    let task = start_load(&mut full.detail, &mut state.kernel, Some(BOXSET_ID));
+    let msgs = fx
+      .run_task(task, |req| {
+        assert!(req.target().contains(BOXSET_ID));
+        FixtureReply::Json(boxset_detail_json())
+      })
+      .await;
+    assert_eq!(msgs.len(), 1);
+    let Message::Detail(loaded) = msgs.into_iter().next().unwrap() else {
+      panic!("expected detail loaded message");
+    };
+    let followup = update(&mut full.detail, &mut state.kernel, Some(BOXSET_ID), loaded);
+    assert!(matches!(
+      full.detail.data.collection_items,
+      LoadState::Loading
+    ));
+    assert!(full.detail.collection_op.is_some());
+    assert!(action_target(&full.detail, UserDataActionKind::Favorite).is_none());
+    assert!(action_target(&full.detail, UserDataActionKind::Played).is_none());
+
+    let mut page_requests = 0;
+    let msgs = fx
+      .run_task(followup, |req| {
+        page_requests += 1;
+        assert!(req.target().contains(&format!("parentId={BOXSET_ID}")));
+        assert!(req.target().contains("startIndex=0"));
+        FixtureReply::Json(
+          serde_json::json!({
+            "Items": [
+              {"Name": "Malformed"},
+              {"Id": "00000000000000000000000000000001", "Name": "Film 1", "Type": "Movie"},
+              {"Id": "00000000000000000000000000000002", "Name": "Show 2", "Type": "Series"}
+            ],
+            "TotalRecordCount": 5,
+            "StartIndex": 0
+          })
+          .to_string(),
+        )
+      })
+      .await;
+    assert_eq!(
+      page_requests, 1,
+      "page 1 must not eagerly loop over later pages"
+    );
+    for msg in msgs {
+      let Message::Detail(detail_msg) = msg else {
+        continue;
+      };
+      drop(update(
+        &mut full.detail,
+        &mut state.kernel,
+        Some(BOXSET_ID),
+        detail_msg,
+      ));
+    }
+    assert!(full.detail.collection_op.is_none());
+    let LoadState::Ready(page) = &full.detail.data.collection_items else {
+      panic!("expected ready page 1");
+    };
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.next_start_index, 3);
+    assert!(page.has_more);
+
+    // Failed page 2 retains page 1 items and exposes single-page retry at cursor 3.
+    let more = update(
+      &mut full.detail,
+      &mut state.kernel,
+      Some(BOXSET_ID),
+      DetailMessage::LoadMoreCollectionItems,
+    );
+    assert!(matches!(
+      full.detail.data.collection_append,
+      LoadState::Loading
+    ));
+    let msgs = fx
+      .run_task(more, |req| {
+        assert!(req.target().contains("startIndex=3"));
+        FixtureReply::Failure
+      })
+      .await;
+    for msg in msgs {
+      let Message::Detail(detail_msg) = msg else {
+        continue;
+      };
+      drop(update(
+        &mut full.detail,
+        &mut state.kernel,
+        Some(BOXSET_ID),
+        detail_msg,
+      ));
+    }
+    assert!(matches!(
+      full.detail.data.collection_append,
+      LoadState::Failed(_)
+    ));
+    let LoadState::Ready(page) = &full.detail.data.collection_items else {
+      panic!("page 1 must stay visible when page 2 fails");
+    };
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.next_start_index, 3);
+
+    // Retrying LoadMoreCollectionItems fetches cursor 3, deduplicates overlap, and finishes.
+    let retry_more = update(
+      &mut full.detail,
+      &mut state.kernel,
+      Some(BOXSET_ID),
+      DetailMessage::LoadMoreCollectionItems,
+    );
+    let msgs = fx
+      .run_task(retry_more, |req| {
+        assert!(req.target().contains("startIndex=3"));
+        FixtureReply::Json(
+          serde_json::json!({
+            "Items": [
+              {"Id": "00000000000000000000000000000002", "Name": "Show 2 Duplicate", "Type": "Series"},
+              {"Id": "00000000000000000000000000000003", "Name": "Episode 3", "Type": "Episode"}
+            ],
+            "TotalRecordCount": 5,
+            "StartIndex": 3
+          })
+          .to_string(),
+        )
+      })
+      .await;
+    for msg in msgs {
+      let Message::Detail(detail_msg) = msg else {
+        continue;
+      };
+      drop(update(
+        &mut full.detail,
+        &mut state.kernel,
+        Some(BOXSET_ID),
+        detail_msg,
+      ));
+    }
+    assert!(matches!(
+      full.detail.data.collection_append,
+      LoadState::Idle
+    ));
+    let LoadState::Ready(page) = &full.detail.data.collection_items else {
+      panic!("expected merged collection page");
+    };
+    let ids: Vec<_> = page.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(
+      ids,
+      [
+        "00000000000000000000000000000001",
+        "00000000000000000000000000000002",
+        "00000000000000000000000000000003",
+      ]
+    );
+    assert!(!page.has_more);
+
+    // Back navigation + restore retains loaded collection items and paging state without reloading.
+    let mut saved = std::mem::take(&mut full.detail.data);
+    saved.collection_append = LoadState::Loading;
+    leave_view(&mut full.detail, &mut state.kernel);
+    let restored_task = restore(&mut full.detail, &mut state.kernel, BOXSET_ID, saved);
+    assert!(matches!(
+      full.detail.data.collection_append,
+      LoadState::Idle
+    ));
+    let LoadState::Ready(restored_page) = &full.detail.data.collection_items else {
+      panic!("restore must preserve loaded collection items");
+    };
+    assert_eq!(restored_page.items.len(), 3);
+    assert!(full.detail.collection_op.is_none());
+    drop(restored_task);
+  }
+
+  #[tokio::test]
+  async fn boxset_collection_operation_token_cancels_on_replace_leave_retry_and_drop() {
+    let fx = BrowseFixture::new();
+    let mut state = crate::app::update::tests::test_state();
+    activate_sdk_fixture(&mut state.kernel, &fx);
+    state.kernel.client = Some(fx.client());
+
+    let mut surface = Surface::default();
+    surface.items.insert(
+      BOXSET_ID.to_owned(),
+      test_video_item(BOXSET_ID, "Sci-Fi Anthology", "BoxSet"),
+    );
+    surface.data.content = LoadState::Ready(DetailContent::Item(Box::new(boxset_detail())));
+    state
+      .kernel
+      .request_gate
+      .set_detail_item(Some(BOXSET_ID.to_owned()));
+
+    // Replacement cancels previous collection OperationToken.
+    drop(start_collection_load(
+      &mut surface,
+      &mut state.kernel,
+      BOXSET_ID.to_owned(),
+    ));
+    let first = Arc::clone(surface.collection_op.as_ref().expect("first op token"));
+    assert!(!first.is_cancelled());
+    drop(start_collection_load(
+      &mut surface,
+      &mut state.kernel,
+      BOXSET_ID.to_owned(),
+    ));
+    assert!(first.is_cancelled());
+    let second = Arc::clone(surface.collection_op.as_ref().expect("second op token"));
+    assert!(!second.is_cancelled());
+
+    // leave_view cancels active collection OperationToken.
+    leave_view(&mut surface, &mut state.kernel);
+    assert!(second.is_cancelled());
+    assert!(surface.collection_op.is_none());
+
+    // start_load (used by DetailMessage::Retry) cancels active collection OperationToken.
+    surface.data.content = LoadState::Ready(DetailContent::Item(Box::new(boxset_detail())));
+    state
+      .kernel
+      .request_gate
+      .set_detail_item(Some(BOXSET_ID.to_owned()));
+    drop(start_collection_load(
+      &mut surface,
+      &mut state.kernel,
+      BOXSET_ID.to_owned(),
+    ));
+    let third = Arc::clone(surface.collection_op.as_ref().expect("third op token"));
+    drop(update(
+      &mut surface,
+      &mut state.kernel,
+      Some(BOXSET_ID),
+      DetailMessage::Retry,
+    ));
+    assert!(third.is_cancelled());
+
+    // Dropping the detail Surface cancels its active OperationToken.
+    surface.data.content = LoadState::Ready(DetailContent::Item(Box::new(boxset_detail())));
+    state
+      .kernel
+      .request_gate
+      .set_detail_item(Some(BOXSET_ID.to_owned()));
+    drop(start_collection_load(
+      &mut surface,
+      &mut state.kernel,
+      BOXSET_ID.to_owned(),
+    ));
+    let fourth = Arc::clone(surface.collection_op.as_ref().expect("fourth op token"));
+    assert!(!fourth.is_cancelled());
+    drop(surface);
+    assert!(fourth.is_cancelled());
+  }
+
+  #[tokio::test]
+  async fn boxset_retry_and_metadata_refresh_serialize_in_both_orders() {
+    let mut fx = BrowseFixture::new();
+    let mut state = crate::app::update::tests::test_state();
+    activate_sdk_fixture(&mut state.kernel, &fx);
+    state.kernel.client = Some(fx.client());
+
+    let full = state.full.as_mut().unwrap();
+    full.detail.items.insert(
+      BOXSET_ID.to_owned(),
+      test_video_item(BOXSET_ID, "Sci-Fi Anthology", "BoxSet"),
+    );
+    full.detail.data.content = LoadState::Ready(DetailContent::Item(Box::new(boxset_detail())));
+    full.detail.data.collection_items = LoadState::Failed(UiText::new(COLLECTION_FAILURE));
+    state
+      .kernel
+      .request_gate
+      .set_detail_item(Some(BOXSET_ID.to_owned()));
+
+    // Order 1 (refresh-before-retry): while metadata refresh is in flight,
+    // RetryCollectionItems is ignored so it cannot race and be discarded.
+    let refresh_task = refresh(&mut full.detail, &mut state.kernel, BOXSET_ID);
+    assert!(full.detail.refresh_token.is_some());
+    drop(update(
+      &mut full.detail,
+      &mut state.kernel,
+      Some(BOXSET_ID),
+      DetailMessage::RetryCollectionItems,
+    ));
+    assert!(
+      full.detail.collection_op.is_none()
+        && matches!(full.detail.data.collection_items, LoadState::Failed(_))
+    );
+
+    // Refresh settles -> starts one clean first-page collection load.
+    let msgs = fx
+      .run_task(refresh_task, |_| FixtureReply::Json(boxset_detail_json()))
+      .await;
+    assert_eq!(msgs.len(), 1);
+    let Message::Detail(loaded) = msgs.into_iter().next().unwrap() else {
+      panic!("expected detail loaded");
+    };
+    let followup = update(&mut full.detail, &mut state.kernel, Some(BOXSET_ID), loaded);
+    assert!(full.detail.refresh_token.is_none());
+    assert!(matches!(
+      full.detail.data.collection_items,
+      LoadState::Loading
+    ));
+    let mut page_calls = 0;
+    let msgs = fx
+      .run_task(followup, |_| {
+        page_calls += 1;
+        FixtureReply::Json(
+          serde_json::json!({
+            "Items": [{"Id": "00000000000000000000000000000001", "Name": "Film 1", "Type": "Movie"}],
+            "TotalRecordCount": 1,
+            "StartIndex": 0
+          })
+          .to_string(),
+        )
+      })
+      .await;
+    assert_eq!(page_calls, 1);
+    for msg in msgs {
+      if let Message::Detail(detail_msg) = msg {
+        drop(update(
+          &mut full.detail,
+          &mut state.kernel,
+          Some(BOXSET_ID),
+          detail_msg,
+        ));
+      }
+    }
+    assert!(matches!(
+      &full.detail.data.collection_items,
+      LoadState::Ready(page) if page.items.len() == 1
+    ));
+
+    // Order 2 (retry-before-refresh): while RetryCollectionItems is in flight,
+    // refresh() is ignored so it cannot cancel or overwrite the retry result.
+    full.detail.data.collection_items = LoadState::Failed(UiText::new(COLLECTION_FAILURE));
+    let retry_task = update(
+      &mut full.detail,
+      &mut state.kernel,
+      Some(BOXSET_ID),
+      DetailMessage::RetryCollectionItems,
+    );
+    assert!(matches!(
+      full.detail.data.collection_items,
+      LoadState::Loading
+    ));
+    let retry_token = Arc::clone(full.detail.collection_op.as_ref().expect("retry op"));
+    drop(refresh(&mut full.detail, &mut state.kernel, BOXSET_ID));
+    assert!(full.detail.refresh_token.is_none());
+    assert!(!retry_token.is_cancelled());
+
+    let msgs = fx
+      .run_task(retry_task, |_| {
+        FixtureReply::Json(
+          serde_json::json!({
+            "Items": [{"Id": "00000000000000000000000000000002", "Name": "Film 2", "Type": "Movie"}],
+            "TotalRecordCount": 1,
+            "StartIndex": 0
+          })
+          .to_string(),
+        )
+      })
+      .await;
+    for msg in msgs {
+      if let Message::Detail(detail_msg) = msg {
+        drop(update(
+          &mut full.detail,
+          &mut state.kernel,
+          Some(BOXSET_ID),
+          detail_msg,
+        ));
+      }
+    }
+    assert!(matches!(
+      &full.detail.data.collection_items,
+      LoadState::Ready(page) if page.items.len() == 1 && page.items[0].name == "Film 2"
+    ));
+
+    // Failed refresh clears refresh_token so a subsequent RetryCollectionItems succeeds.
+    full.detail.data.collection_items = LoadState::Failed(UiText::new(COLLECTION_FAILURE));
+    let failed_refresh = refresh(&mut full.detail, &mut state.kernel, BOXSET_ID);
+    let msgs = fx.run_task(failed_refresh, |_| FixtureReply::Failure).await;
+    for msg in msgs {
+      if let Message::Detail(detail_msg) = msg {
+        drop(update(
+          &mut full.detail,
+          &mut state.kernel,
+          Some(BOXSET_ID),
+          detail_msg,
+        ));
+      }
+    }
+    assert!(full.detail.refresh_token.is_none());
+    let retry_after_fail = update(
+      &mut full.detail,
+      &mut state.kernel,
+      Some(BOXSET_ID),
+      DetailMessage::RetryCollectionItems,
+    );
+    assert!(matches!(
+      full.detail.data.collection_items,
+      LoadState::Loading
+    ));
+    let msgs = fx
+      .run_task(retry_after_fail, |_| {
+        FixtureReply::Json(
+          serde_json::json!({
+            "Items": [{"Id": "00000000000000000000000000000003", "Name": "Film 3", "Type": "Movie"}],
+            "TotalRecordCount": 1,
+            "StartIndex": 0
+          })
+          .to_string(),
+        )
+      })
+      .await;
+    for msg in msgs {
+      if let Message::Detail(detail_msg) = msg {
+        drop(update(
+          &mut full.detail,
+          &mut state.kernel,
+          Some(BOXSET_ID),
+          detail_msg,
+        ));
+      }
+    }
+    assert!(matches!(
+      &full.detail.data.collection_items,
+      LoadState::Ready(page) if page.items.len() == 1 && page.items[0].name == "Film 3"
+    ));
+  }
 }
