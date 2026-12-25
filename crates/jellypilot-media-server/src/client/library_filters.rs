@@ -825,6 +825,36 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn boxset_library_filters_scan_boxsets_without_media_types_or_quality_facets() {
+    for provider in [Jellyfin, Emby] {
+      let mut collection = movie(0, "Japan");
+      collection["Type"] = json!("BoxSet");
+      collection["Name"] = json!("Collection 0");
+      let (srv, c) = queued(provider, vec![page(vec![collection], 0, 1)]).await;
+      let mut req = request();
+      req.collection_type = VideoLibraryKind::BoxSets;
+
+      let opts = c
+        .library()
+        .filter_options(req.library_id.clone(), VideoLibraryKind::BoxSets)
+        .await
+        .unwrap();
+      assert!(opts.qualities.is_empty());
+      assert_eq!(opts.countries, ["Japan"]);
+      assert_eq!(opts.genres, ["Drama"]);
+
+      let filtered = browse(&c, req).await.unwrap();
+      assert_eq!(names(&filtered), ["Collection 0"]);
+      assert_eq!(filtered.collection_type, VideoLibraryKind::BoxSets);
+
+      let reqs = srv.take_requests();
+      assert_eq!(reqs.len(), 1);
+      assert_eq!(reqs[0].q("IncludeItemTypes"), Some("BoxSet"));
+      assert!(reqs[0].q("MediaTypes").is_none());
+    }
+  }
+
+  #[tokio::test]
   async fn facet_scan_preserves_an_active_restricted_browse_snapshot() {
     let items = vec![movie(0, "Japan"), movie(1, "Japan"), movie(2, "Japan")];
     let (srv, c) = queued(

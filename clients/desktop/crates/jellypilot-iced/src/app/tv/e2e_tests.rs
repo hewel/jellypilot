@@ -979,3 +979,47 @@ async fn journey_account_sign_out_cancel_safety() {
     &keys[1]
   );
 }
+
+#[test]
+fn tv_shortcuts_filter_out_boxsets_without_removing_them_from_desktop_home_data() {
+  let mut s = tv_state("tv-boxsets-filter");
+  let movies = VideoLibraryShortcut {
+    id: "lib-movies".into(),
+    name: "Movies".into(),
+    collection_type: "movies".into(),
+    item_count: Some(12),
+    artwork_image_id: None,
+  };
+  let collections = VideoLibraryShortcut {
+    id: "lib-boxsets".into(),
+    name: "Collections".into(),
+    collection_type: "boxsets".into(),
+    item_count: Some(4),
+    artwork_image_id: None,
+  };
+  let shows = VideoLibraryShortcut {
+    id: "lib-shows".into(),
+    name: "Shows".into(),
+    collection_type: "tvshows".into(),
+    item_count: Some(7),
+    artwork_image_id: None,
+  };
+  s.full.as_mut().unwrap().home.data.shortcuts = LoadState::Ready(vec![movies, collections, shows]);
+
+  // TV mode omits "boxsets" from its shortcuts and rail actions.
+  let tv_shortcuts = navigation::shortcuts(&s);
+  let ids: Vec<_> = tv_shortcuts.iter().map(|lib| lib.id.as_str()).collect();
+  assert_eq!(ids, ["lib-movies", "lib-shows"]);
+  let rail_libs: Vec<_> = navigation::rail_actions(&s)
+    .into_iter()
+    .filter(|action| matches!(action, navigation::RailAction::Library(_)))
+    .collect();
+  assert_eq!(rail_libs.len(), 2);
+
+  // Desktop home shortcuts retain all three entries including "boxsets".
+  let LoadState::Ready(desktop_shortcuts) = &s.full.as_ref().unwrap().home.data.shortcuts else {
+    panic!("expected ready shortcuts");
+  };
+  assert_eq!(desktop_shortcuts.len(), 3);
+  assert_eq!(desktop_shortcuts[1].collection_type, "boxsets");
+}

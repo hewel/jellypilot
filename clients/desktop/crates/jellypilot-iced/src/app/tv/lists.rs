@@ -452,6 +452,7 @@ pub fn activate(state: &mut State, focus: Focus) -> Task<AppMessage> {
     Focus::Empty => {
       let destination = super::navigation::shortcuts(state)
         .first()
+        .copied()
         .map(|library| Destination::Library {
           library_id: library.id.clone(),
           collection_type: library.collection_type.clone(),

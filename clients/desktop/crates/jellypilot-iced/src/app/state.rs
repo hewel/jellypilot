@@ -19,8 +19,8 @@ use jellypilot_core::startup_capture::emit_startup_stage;
 use jellypilot_core::LoadState;
 use jellypilot_media_server::artwork::{ArtworkAdapter, ArtworkLimits};
 use jellypilot_media_server::{
-  ArtworkDiskCache, LibraryLatestRow, MediaServerProvider, VideoLibraryItem, VideoLibraryShortcut,
-  VideoSeasonEpisodesPage,
+  ArtworkDiskCache, LibraryLatestRow, MediaServerProvider, VideoCollectionItemsPage,
+  VideoLibraryItem, VideoLibraryShortcut, VideoSeasonEpisodesPage,
 };
 use jellypilot_mpv::playback::PlaybackController;
 use jellypilot_ui::theme::ThemeMode as UiThemeMode;
@@ -430,10 +430,12 @@ pub struct DetailState {
   pub content: LoadState<DetailContent, UiText>,
   pub season_neighbors: LoadState<VideoSeasonEpisodesPage, UiText>,
   pub similar_items: LoadState<Vec<VideoLibraryItem>, UiText>,
+  pub collection_items: LoadState<VideoCollectionItemsPage, UiText>,
   pub season_episodes: LoadState<VideoSeasonEpisodesPage, UiText>,
   /// Append feedback is separate so loaded rows stay usable while paging.
   pub season_append: LoadState<(), UiText>,
   pub neighbors_append: LoadState<(), UiText>,
+  pub collection_append: LoadState<(), UiText>,
   pub selected_season_id: Option<String>,
   /// Season number requested by the navigation that opened this detail (the
   /// originating season when arriving from an episode's parent-series link).
@@ -782,7 +784,8 @@ impl State {
     };
     let detail_loading = matches!(full.detail.data.content, LoadState::Loading)
       || matches!(full.detail.data.season_episodes, LoadState::Loading)
-      || matches!(full.detail.data.season_neighbors, LoadState::Loading);
+      || matches!(full.detail.data.season_neighbors, LoadState::Loading)
+      || matches!(full.detail.data.collection_items, LoadState::Loading);
     let artwork_loading = full.home.artwork.has_loading()
       || full.browse.artwork.has_loading()
       || full.detail.artwork.has_loading();

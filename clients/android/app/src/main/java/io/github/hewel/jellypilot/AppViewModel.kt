@@ -949,7 +949,9 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
         loadLibraries(token)
         refreshWatchlist(token)
         val home = sdk.videoHome(token)
-        val latest = libraries.map { library -> library to sdk.libraryLatest(token, library.id) }
+        val latest = libraries
+          .filterNot { it.collectionType.equals("boxsets", ignoreCase = true) }
+          .map { library -> library to sdk.libraryLatest(token, library.id) }
         val candidates = sdk.homeFeaturedItems(home, latest.map { it.second }).take(5)
         val parentIds = candidates.filter { it.itemType == "Episode" }.mapNotNull { it.seriesId }.distinct()
         val parents = if (parentIds.isEmpty()) emptyMap() else sdk.videoItemsByIds(token, parentIds).associateBy { it.id }
@@ -971,6 +973,7 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
 
   private suspend fun loadLibraries(token: OperationToken) {
     val result = sdk.libraryShortcuts(token)
+      .filterNot { it.collectionType.equals("boxsets", ignoreCase = true) }
     currentCoroutineContext().ensureActive()
     libraries = result
     mutableState.update { previous -> previous.copy(libraries = result.map { LibraryUi(it.id, it.name) }, libraryId = previous.libraryId?.takeIf { id -> result.any { it.id == id } } ?: result.firstOrNull()?.id) }

@@ -79,12 +79,14 @@ pub(super) fn overview_expanded(state: &State) -> bool {
 }
 
 fn actions(state: &State) -> Vec<Focus> {
-  if state
-    .full
-    .as_ref()
-    .is_none_or(|full| !matches!(full.detail.data.content, LoadState::Ready(_)))
-  {
-    return Vec::new();
+  match state.full.as_ref().map(|full| &full.detail.data.content) {
+    Some(LoadState::Ready(DetailContent::Item(item)))
+      if item.item_type.eq_ignore_ascii_case("BoxSet") =>
+    {
+      return Vec::new();
+    }
+    Some(LoadState::Ready(_)) => {}
+    _ => return Vec::new(),
   }
   navigation::detail_playable(state)
     .map(|_| Focus::DetailPlay)

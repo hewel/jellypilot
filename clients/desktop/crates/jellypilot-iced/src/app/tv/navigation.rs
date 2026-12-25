@@ -62,12 +62,17 @@ pub(super) fn focused_item(state: &State) -> Option<&VideoLibraryItem> {
   }
 }
 
-pub(super) fn shortcuts(state: &State) -> &[VideoLibraryShortcut] {
+pub(super) fn shortcuts(state: &State) -> Vec<&VideoLibraryShortcut> {
   state
     .full
     .as_ref()
     .and_then(|full| match &full.home.data.shortcuts {
-      LoadState::Ready(shortcuts) => Some(shortcuts.as_slice()),
+      LoadState::Ready(shortcuts) => Some(
+        shortcuts
+          .iter()
+          .filter(|shortcut| !shortcut.collection_type.eq_ignore_ascii_case("boxsets"))
+          .collect(),
+      ),
       _ => None,
     })
     .unwrap_or_default()
@@ -317,7 +322,7 @@ pub(super) fn activate(state: &mut State, focus: Focus) -> Task<AppMessage> {
       Some(RailAction::SavedBrowse) => Some(AppMessage::Home(HomeMessage::Navigate(
         Destination::SavedBrowse,
       ))),
-      Some(RailAction::Library(index)) => shortcuts(state).get(*index).map(|library| {
+      Some(RailAction::Library(index)) => shortcuts(state).get(*index).copied().map(|library| {
         AppMessage::Home(HomeMessage::Navigate(Destination::Library {
           library_id: library.id.clone(),
           collection_type: library.collection_type.clone(),
@@ -448,6 +453,7 @@ pub(super) fn input(state: &mut State, input: Input) -> Task<AppMessage> {
       _ => None,
     };
     return item
+      .filter(|item| !item.item_type.eq_ignore_ascii_case("BoxSet"))
       .map(|item| play(state, Playable::from(item.clone())))
       .map_or_else(Task::none, Task::done);
   }

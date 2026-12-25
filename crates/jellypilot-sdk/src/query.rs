@@ -7,9 +7,10 @@
 use std::sync::Arc;
 
 use jellypilot_media_server::{
-    FavoritesPage, FavoritesPageRequest, VideoItemDetail, VideoItemStreams, VideoLibraryItem,
-    VideoLibraryShortcut, VideoPlaybackTarget, VideoSeasonEpisodesPage,
-    VideoSeasonEpisodesPageRequest, VideoShowDetail, VideoUserDataAction, VideoUserDataUpdate,
+    FavoritesPage, FavoritesPageRequest, VideoCollectionItemsPage, VideoCollectionItemsPageRequest,
+    VideoItemDetail, VideoItemStreams, VideoLibraryItem, VideoLibraryShortcut, VideoPlaybackTarget,
+    VideoSeasonEpisodesPage, VideoSeasonEpisodesPageRequest, VideoShowDetail, VideoUserDataAction,
+    VideoUserDataUpdate,
 };
 
 use crate::{OperationToken, Sdk, SdkError};
@@ -49,7 +50,7 @@ impl Sdk {
         token: Arc<OperationToken>,
     ) -> Result<jellypilot_media_server::VideoHome, SdkError> {
         self.inner
-            .scoped(&token, move |client| async move {
+            .scoped(&token, |client| async move {
                 client.library().video_home().await.map_err(SdkError::from)
             })
             .await
@@ -61,7 +62,7 @@ impl Sdk {
         token: Arc<OperationToken>,
     ) -> Result<Vec<VideoLibraryShortcut>, SdkError> {
         self.inner
-            .scoped(&token, move |client| async move {
+            .scoped(&token, |client| async move {
                 client
                     .library()
                     .library_shortcuts()
@@ -78,7 +79,7 @@ impl Sdk {
         library_id: String,
     ) -> Result<Vec<VideoLibraryItem>, SdkError> {
         self.inner
-            .scoped(&token, move |client| async move {
+            .scoped(&token, |client| async move {
                 client
                     .library()
                     .library_latest(library_id)
@@ -113,7 +114,7 @@ impl Sdk {
         item_id: String,
     ) -> Result<VideoItemDetail, SdkError> {
         self.inner
-            .scoped(&token, move |client| async move {
+            .scoped(&token, |client| async move {
                 client
                     .library()
                     .item_detail(item_id)
@@ -130,7 +131,7 @@ impl Sdk {
         item_id: String,
     ) -> Result<VideoItemStreams, SdkError> {
         self.inner
-            .scoped(&token, move |client| async move {
+            .scoped(&token, |client| async move {
                 client
                     .library()
                     .item_streams(item_id)
@@ -147,7 +148,7 @@ impl Sdk {
         series_id: String,
     ) -> Result<VideoShowDetail, SdkError> {
         self.inner
-            .scoped(&token, move |client| async move {
+            .scoped(&token, |client| async move {
                 client
                     .library()
                     .show_detail(series_id)
@@ -164,7 +165,7 @@ impl Sdk {
         request: VideoSeasonEpisodesPageRequest,
     ) -> Result<VideoSeasonEpisodesPage, SdkError> {
         self.inner
-            .scoped(&token, move |client| async move {
+            .scoped(&token, |client| async move {
                 client
                     .library()
                     .season_episodes_page(request)
@@ -181,7 +182,7 @@ impl Sdk {
         item_id: String,
     ) -> Result<Vec<VideoLibraryItem>, SdkError> {
         self.inner
-            .scoped(&token, move |client| async move {
+            .scoped(&token, |client| async move {
                 client
                     .library()
                     .similar_video(item_id)
@@ -191,29 +192,22 @@ impl Sdk {
             .await
     }
 
-    /// Paginated member items belonging to a collection (`BoxSet`).
+    /// Paginated direct member items belonging to a Collection (`BoxSet`).
     pub async fn collection_items_page(
         &self,
         token: Arc<OperationToken>,
         collection_id: String,
         start_index: i32,
         limit: i32,
-    ) -> Result<jellypilot_media_server::VideoLibraryPage, SdkError> {
+    ) -> Result<VideoCollectionItemsPage, SdkError> {
         self.inner
             .scoped(&token, move |client| async move {
                 client
                     .library()
-                    .browse_video(jellypilot_media_server::VideoLibraryPageRequest {
-                        library_id: collection_id,
-                        collection_type: jellypilot_media_server::VideoLibraryKind::Mixed,
+                    .collection_items_page(VideoCollectionItemsPageRequest {
+                        collection_id,
                         start_index,
                         limit,
-                        sort: jellypilot_media_server::VideoLibrarySort::Title,
-                        sort_direction:
-                            jellypilot_media_server::VideoLibrarySortDirection::Ascending,
-                        played_filter: jellypilot_media_server::VideoLibraryPlayedFilter::All,
-                        favorites_only: false,
-                        filters: Default::default(),
                     })
                     .await
                     .map_err(SdkError::from)
@@ -228,7 +222,7 @@ impl Sdk {
         series_id: String,
     ) -> Result<Option<VideoLibraryItem>, SdkError> {
         self.inner
-            .scoped(&token, move |client| async move {
+            .scoped(&token, |client| async move {
                 client
                     .library()
                     .next_episode_item(series_id)
@@ -245,7 +239,7 @@ impl Sdk {
         series_id: String,
     ) -> Result<Option<VideoPlaybackTarget>, SdkError> {
         self.inner
-            .scoped(&token, move |client| async move {
+            .scoped(&token, |client| async move {
                 client
                     .library()
                     .next_playable_episode(series_id)
@@ -262,7 +256,7 @@ impl Sdk {
         item_ids: Vec<String>,
     ) -> Result<Vec<VideoLibraryItem>, SdkError> {
         self.inner
-            .scoped(&token, move |client| async move {
+            .scoped(&token, |client| async move {
                 client
                     .library()
                     .video_items_by_ids(item_ids)

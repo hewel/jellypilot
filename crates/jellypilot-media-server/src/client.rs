@@ -45,9 +45,10 @@ const ICED_REMOTE_COMMANDS: &[&str] = &[
 const EMBEDDED_REMOTE_COMMANDS: &[&str] = &["Play", "Playstate", "SetVolume", "ToggleMute"];
 const MAX_VIDEO_ITEM_BATCH_SIZE: usize = 100;
 const MAX_SEASON_EPISODE_PAGE_SIZE: i32 = 100;
+const MAX_COLLECTION_ITEMS_PAGE_SIZE: i32 = 100;
 const MAX_COMPAT_SEASON_EPISODES: i32 = 10_000;
 
-fn season_episode_page_has_more(
+fn bounded_page_has_more(
   reported_total_record_count: Option<i32>,
   next_start_index: i32,
   returned_count: i32,
@@ -3615,7 +3616,7 @@ impl<'a> JellyfinLibrary<'a> {
     let next_start_index = start_index.saturating_add(returned_count);
     let total_record_count =
       reported_total_record_count.map_or(next_start_index, |total| total.max(next_start_index));
-    let has_more = season_episode_page_has_more(
+    let has_more = bounded_page_has_more(
       reported_total_record_count,
       next_start_index,
       returned_count,
@@ -3632,6 +3633,68 @@ impl<'a> JellyfinLibrary<'a> {
       next_start_index,
       has_more,
       episodes,
+    })
+  }
+
+  /// Loads a bounded page of direct member items belonging to a Collection (`BoxSet`),
+  /// preserving the collection's server-configured display order.
+  pub async fn collection_items_page(
+    &self,
+    request: VideoCollectionItemsPageRequest,
+  ) -> Result<VideoCollectionItemsPage, JellyfinError> {
+    if self.client.provider() == MediaServerProvider::Emby {
+      return self.emby_collection_items_page(request).await;
+    }
+
+    let collection_id = request.collection_id.trim().to_string();
+    if collection_id.is_empty() {
+      return Err(JellyfinError::HttpError(
+        "Collection id is required for collection browsing".to_string(),
+      ));
+    }
+
+    let server_url = self.client.server_url()?;
+    let token = self.client.access_token()?;
+    let user_id = self.client.user_id()?;
+    let configuration = self
+      .client
+      .openapi_configuration(&server_url, Some(&token))?;
+    let start_index = request.start_index.max(0);
+    let limit = request.limit.clamp(1, MAX_COLLECTION_ITEMS_PAGE_SIZE);
+
+    let response = jellyfin_api::apis::library_api::get_items(
+      &configuration,
+      video_collection_items_params(user_id, collection_id.clone(), start_index, limit),
+    )
+    .await
+    .map_err(|err| JellyfinClient::openapi_error("Video collection items", err))?;
+
+    let reported_total_record_count = response.total_record_count.map(|total| total.max(0));
+    let mut response_items = response.items.unwrap_or_default();
+    response_items.truncate(limit as usize);
+    let returned_count = i32::try_from(response_items.len()).unwrap_or(i32::MAX);
+    let items = response_items
+      .into_iter()
+      .filter_map(|item| map_video_library_item(&server_url, item))
+      .collect::<Vec<_>>();
+    let next_start_index = start_index.saturating_add(returned_count);
+    let total_record_count =
+      reported_total_record_count.map_or(next_start_index, |total| total.max(next_start_index));
+    let has_more = bounded_page_has_more(
+      reported_total_record_count,
+      next_start_index,
+      returned_count,
+      limit,
+    );
+
+    Ok(VideoCollectionItemsPage {
+      collection_id,
+      start_index,
+      next_start_index,
+      limit,
+      total_record_count,
+      has_more,
+      items,
     })
   }
 
@@ -4376,7 +4439,7 @@ impl<'a> JellyfinLibrary<'a> {
     let next_start_index = start_index.saturating_add(returned_count);
     let total_record_count =
       reported_total_record_count.map_or(next_start_index, |total| total.max(next_start_index));
-    let has_more = season_episode_page_has_more(
+    let has_more = bounded_page_has_more(
       reported_total_record_count,
       next_start_index,
       returned_count,
@@ -4393,6 +4456,58 @@ impl<'a> JellyfinLibrary<'a> {
       next_start_index,
       has_more,
       episodes,
+    })
+  }
+
+  async fn emby_collection_items_page(
+    &self,
+    request: VideoCollectionItemsPageRequest,
+  ) -> Result<VideoCollectionItemsPage, JellyfinError> {
+    let collection_id = request.collection_id.trim().to_string();
+    if collection_id.is_empty() {
+      return Err(JellyfinError::HttpError(
+        "Collection id is required for collection browsing".to_string(),
+      ));
+    }
+
+    let server_url = self.client.server_url()?;
+    let user_id = self.client.user_id()?;
+    let start_index = request.start_index.max(0);
+    let limit = request.limit.clamp(1, MAX_COLLECTION_ITEMS_PAGE_SIZE);
+    let response = self
+      .client
+      .get_with_query::<emby_api::models::QueryResultBaseItemDto>(
+        &format!("/Users/{user_id}/Items"),
+        &emby_collection_items_query(&collection_id, start_index, limit),
+      )
+      .await?;
+
+    let reported_total_record_count = response.total_record_count.map(|total| total.max(0));
+    let mut response_items = response.items.unwrap_or_default();
+    response_items.truncate(limit as usize);
+    let returned_count = i32::try_from(response_items.len()).unwrap_or(i32::MAX);
+    let items = response_items
+      .into_iter()
+      .filter_map(|item| map_emby_video_library_item(&server_url, item))
+      .collect::<Vec<_>>();
+    let next_start_index = start_index.saturating_add(returned_count);
+    let total_record_count =
+      reported_total_record_count.map_or(next_start_index, |total| total.max(next_start_index));
+    let has_more = bounded_page_has_more(
+      reported_total_record_count,
+      next_start_index,
+      returned_count,
+      limit,
+    );
+
+    Ok(VideoCollectionItemsPage {
+      collection_id,
+      start_index,
+      next_start_index,
+      limit,
+      total_record_count,
+      has_more,
+      items,
     })
   }
 
@@ -4813,6 +4928,36 @@ fn video_browse_items_params(
     enable_total_record_count: Some(true),
     enable_images: Some(true),
   }
+}
+
+fn video_collection_items_params(
+  user_id: String,
+  collection_id: String,
+  start_index: i32,
+  limit: i32,
+) -> jellyfin_api::apis::library_api::GetItemsParams {
+  let mut params = video_browse_items_params(VideoBrowseItemsQuery {
+    user_id,
+    parent_id: Some(collection_id),
+    start_index,
+    limit,
+    include_item_types: vec![
+      jellyfin_api::models::BaseItemKind::Movie,
+      jellyfin_api::models::BaseItemKind::Series,
+      jellyfin_api::models::BaseItemKind::Episode,
+      jellyfin_api::models::BaseItemKind::BoxSet,
+    ],
+    media_types: None,
+    sort: VideoLibrarySort::Title,
+    sort_direction: VideoLibrarySortDirection::Ascending,
+    played_filter: VideoLibraryPlayedFilter::All,
+    favorites_only: false,
+  });
+  // Direct members only; omit SortBy/SortOrder so Jellyfin honors DisplayOrder.
+  params.recursive = Some(false);
+  params.sort_by = None;
+  params.sort_order = None;
+  params
 }
 
 fn video_root_items_params(
@@ -6195,6 +6340,34 @@ fn emby_browse_items_query(query: EmbyBrowseItemsQuery) -> Vec<(&'static str, St
     params.push(("IsFavorite", "true".to_string()));
   }
   params
+}
+
+fn emby_collection_items_query(
+  collection_id: &str,
+  start_index: i32,
+  limit: i32,
+) -> Vec<(&'static str, String)> {
+  // Direct members only; omit SortBy/SortOrder so Emby honors DisplayOrder.
+  vec![
+    ("ParentId", collection_id.to_string()),
+    ("StartIndex", start_index.to_string()),
+    ("Limit", limit.to_string()),
+    ("Recursive", "false".to_string()),
+    (
+      "IncludeItemTypes",
+      "Movie,Series,Episode,BoxSet".to_string(),
+    ),
+    ("Fields", emby_home_fields()),
+    ("EnableUserData", "true".to_string()),
+    ("EnableImages", "true".to_string()),
+    ("ImageTypeLimit", "1".to_string()),
+    (
+      "EnableImageTypes",
+      "Primary,Logo,Backdrop,Thumb".to_string(),
+    ),
+    ("EnableTotalRecordCount", "true".to_string()),
+    ("GroupItemsIntoCollections", "false".to_string()),
+  ]
 }
 
 fn emby_root_video_items_query(start_index: i32, limit: i32) -> Vec<(&'static str, String)> {
@@ -8560,5 +8733,200 @@ mod tests {
       .iter()
       .any(|(k, v)| *k == "IncludeItemTypes" && v == "Movie,Series"));
     assert!(!params.iter().any(|(k, _)| *k == "MediaTypes"));
+  }
+
+  #[tokio::test]
+  async fn collections_shortcuts_detail_paging_and_home_latest_skip_work_for_both_providers() {
+    let boxsets_lib_id = "00000000000000000000000000000023";
+    let collection_id = "00000000000000000000000000000070";
+    let nested_boxset_id = "00000000000000000000000000000071";
+
+    for provider in BOTH {
+      let (srv, c) = FakeMediaServer::connected(provider).await;
+      let lib = c.library();
+
+      srv.set_override(move |req| {
+        if req.path == "/UserViews" || req.path.ends_with("/Views") {
+          let body = format!(
+            r#"{{"Items":[
+              {{"Id":"{MOVIES_LIB_ID}","Name":"Movies","Type":"CollectionFolder","CollectionType":"movies","RecursiveItemCount":8}},
+              {{"Id":"{boxsets_lib_id}","Name":"Collections","Type":"CollectionFolder","CollectionType":"boxsets","RecursiveItemCount":3}}
+            ],"TotalRecordCount":2}}"#
+          );
+          return Some(FakeResponse::ok(body));
+        }
+        if req.path == format!("/Items/{collection_id}")
+          || req.path == format!("/Users/{USER_ID}/Items/{collection_id}")
+        {
+          let body = format!(
+            r#"{{
+              "Id":"{collection_id}",
+              "Name":"Sci-Fi Anthology",
+              "Type":"BoxSet",
+              "Overview":"Curated sci-fi collection.",
+              "ProductionYear":2024,
+              "Genres":["Sci-Fi"],
+              "ImageTags":{{"Primary":"boxset-primary","Logo":"boxset-logo"}},
+              "BackdropImageTags":["boxset-backdrop"],
+              "UserData":{{"Key":"k","PlaybackPositionTicks":600000000,"Played":false,"IsFavorite":true}},
+              "MediaSources":[{{"Container":"mkv","MediaStreams":[{{"Type":"Video","Width":1920,"Height":1080}}]}}]
+            }}"#
+          );
+          return Some(FakeResponse::ok(body));
+        }
+        if req.q("parentId") == Some(collection_id) {
+          return match req.q("startIndex") {
+            Some("0") => {
+              // 3 raw records for limit=2: 1 malformed (missing Id) + 1 valid + 1 excess beyond limit.
+              let body = format!(
+                r#"{{"Items":[
+                  {{"Name":"Malformed Without Id","Type":"Movie"}},
+                  {{"Id":"{MOVIE_ID}","Name":"Member Movie","Type":"Movie","ImageTags":{{"Primary":"m-poster"}}}},
+                  {{"Id":"{SERIES_ID}","Name":"Excess Beyond Limit","Type":"Series"}}
+                ],"TotalRecordCount":5,"StartIndex":0}}"#
+              );
+              Some(FakeResponse::ok(body))
+            }
+            Some("2") => {
+              // Unknown TotalRecordCount with full raw page (2 == limit) -> has_more = true.
+              let body = format!(
+                r#"{{"Items":[
+                  {{"Id":"{EPISODE_ID}","Name":"Special Episode","Type":"Episode","SeriesId":"{SERIES_ID}","SeriesName":"Anthology"}},
+                  {{"Id":"{nested_boxset_id}","Name":"Sub-Collection","Type":"BoxSet"}}
+                ]}}"#
+              );
+              Some(FakeResponse::ok(body))
+            }
+            Some("4") => {
+              // Unknown TotalRecordCount with partial raw page (1 < limit) -> has_more = false.
+              let body = format!(
+                r#"{{"Items":[
+                  {{"Id":"{SERIES_ID}","Name":"Final Series","Type":"Series"}}
+                ]}}"#
+              );
+              Some(FakeResponse::ok(body))
+            }
+            _ => Some(FakeResponse::ok(r#"{"Items":[],"TotalRecordCount":0}"#)),
+          };
+        }
+        None
+      });
+
+      // Home loads shortcuts (keeping "boxsets") while skipping /Items/Latest for "boxsets".
+      let (_home, shortcuts, latest_rows) = crate::home::load_home_data(Arc::new(c.clone())).await;
+      let shortcuts = shortcuts.unwrap();
+      assert_eq!(
+        strs(&shortcuts, |s| &s.collection_type),
+        ["movies", "boxsets"]
+      );
+      let latest_rows = latest_rows.unwrap();
+      assert_eq!(strs(&latest_rows, |r| &r.library_id), [MOVIES_LIB_ID]);
+      let home_reqs = srv.take_requests();
+      assert!(home_reqs
+        .iter()
+        .filter(|r| r.path.ends_with("/Items/Latest"))
+        .all(|r| r.q("parentId") != Some(boxsets_lib_id)));
+
+      // BoxSet detail maps non-playable with no media_info.
+      let detail = lib.item_detail(collection_id.into()).await.unwrap();
+      assert_eq!(detail.id, collection_id);
+      assert_eq!(detail.item_type, "BoxSet");
+      assert!(!detail.can_play && !detail.can_resume && detail.media_info.is_none());
+      assert_eq!(
+        srv.img_tail(&detail.artwork_image_id, collection_id),
+        "Primary?tag=boxset-primary"
+      );
+      let _ = srv.take_requests();
+
+      // Page 1: verifies query params, raw-record truncation, and cursor advance over filtered item.
+      let page1 = lib
+        .collection_items_page(VideoCollectionItemsPageRequest {
+          collection_id: collection_id.into(),
+          start_index: -5,
+          limit: 2,
+        })
+        .await
+        .unwrap();
+      assert_eq!(page1.collection_id, collection_id);
+      assert_eq!(page1.start_index, 0);
+      assert_eq!(page1.limit, 2);
+      assert_eq!(page1.total_record_count, 5);
+      assert_eq!(
+        page1.next_start_index, 2,
+        "cursor must advance by raw record count (2), not filtered items.len() (1)"
+      );
+      assert!(page1.has_more);
+      assert_eq!(strs(&page1.items, |i| &i.id), [MOVIE_ID]);
+
+      let reqs = srv.take_requests();
+      assert_eq!(reqs.len(), 1);
+      let req = &reqs[0];
+      req.assert_params(&format!(
+        "parentId={collection_id}&startIndex=0&limit=2&recursive=false&enableTotalRecordCount=true&enableUserData=true&enableImages=true&imageTypeLimit=1&!sortBy&!sortOrder&!mediaTypes"
+      ));
+      assert_eq!(
+        req.q_values("includeItemTypes"),
+        ["Movie", "Series", "Episode", "BoxSet"]
+      );
+      assert_eq!(
+        req.q_values("enableImageTypes"),
+        ["Primary", "Logo", "Backdrop", "Thumb"]
+      );
+      if provider == Jellyfin {
+        req.assert_params("collapseBoxSetItems=false");
+      } else {
+        req.assert_params("groupItemsIntoCollections=false");
+      }
+
+      // Page 2: unknown total with full page keeps has_more = true and returns Episode + BoxSet.
+      let page2 = lib
+        .collection_items_page(VideoCollectionItemsPageRequest {
+          collection_id: collection_id.into(),
+          start_index: page1.next_start_index,
+          limit: 2,
+        })
+        .await
+        .unwrap();
+      assert_eq!(
+        (
+          page2.start_index,
+          page2.next_start_index,
+          page2.total_record_count
+        ),
+        (2, 4, 4)
+      );
+      assert!(page2.has_more);
+      assert_eq!(strs(&page2.items, |i| &i.item_type), ["Episode", "BoxSet"]);
+
+      // Page 3: unknown total with partial page ends pagination.
+      let page3 = lib
+        .collection_items_page(VideoCollectionItemsPageRequest {
+          collection_id: collection_id.into(),
+          start_index: page2.next_start_index,
+          limit: 2,
+        })
+        .await
+        .unwrap();
+      assert_eq!(
+        (
+          page3.start_index,
+          page3.next_start_index,
+          page3.total_record_count
+        ),
+        (4, 5, 5)
+      );
+      assert!(!page3.has_more);
+      assert_eq!(strs(&page3.items, |i| &i.id), [SERIES_ID]);
+
+      // Blank collection ID is rejected before network I/O.
+      assert!(lib
+        .collection_items_page(VideoCollectionItemsPageRequest {
+          collection_id: "   ".into(),
+          start_index: 0,
+          limit: 24,
+        })
+        .await
+        .is_err());
+    }
   }
 }

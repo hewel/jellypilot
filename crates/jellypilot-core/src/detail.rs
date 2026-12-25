@@ -2,13 +2,15 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use jellypilot_media_server::{
-    JellyfinClient, JellyfinError, VideoItemDetail, VideoLibraryItem, VideoSeason,
-    VideoSeasonEpisodesPage, VideoSeasonEpisodesPageRequest, VideoShowDetail, VideoUserDataUpdate,
+    JellyfinClient, JellyfinError, VideoCollectionItemsPage, VideoCollectionItemsPageRequest,
+    VideoItemDetail, VideoLibraryItem, VideoSeason, VideoSeasonEpisodesPage,
+    VideoSeasonEpisodesPageRequest, VideoShowDetail, VideoUserDataUpdate,
 };
 
 use crate::LoadState;
 
 pub const SEASON_EPISODE_PAGE_SIZE: i32 = 30;
+pub const COLLECTION_ITEMS_PAGE_SIZE: i32 = 30;
 
 #[derive(Clone)]
 pub enum DetailContent {
@@ -111,6 +113,43 @@ pub fn append_season_page(
     true
 }
 
+/// Continues from the server cursor of a Collection (`BoxSet`) page.
+#[must_use]
+pub fn next_collection_page_request(
+    page: &VideoCollectionItemsPage,
+) -> Option<VideoCollectionItemsPageRequest> {
+    (page.has_more && page.next_start_index > page.start_index).then(|| {
+        VideoCollectionItemsPageRequest {
+            collection_id: page.collection_id.clone(),
+            start_index: page.next_start_index,
+            limit: COLLECTION_ITEMS_PAGE_SIZE,
+        }
+    })
+}
+
+/// Appends only the next page of the same Collection (`BoxSet`), retaining
+/// loaded order and deduplicating overlapping records by item ID.
+/// Returns `false` without changing content for a mismatched page.
+#[must_use]
+pub fn append_collection_page(
+    loaded: &mut VideoCollectionItemsPage,
+    mut next: VideoCollectionItemsPage,
+) -> bool {
+    if !loaded.has_more
+        || next.collection_id != loaded.collection_id
+        || next.start_index != loaded.next_start_index
+    {
+        return false;
+    }
+    let mut ids: HashSet<_> = loaded.items.iter().map(|item| item.id.clone()).collect();
+    next.items.retain(|item| ids.insert(item.id.clone()));
+    loaded.items.extend(next.items);
+    loaded.total_record_count = next.total_record_count;
+    loaded.has_more = next.has_more && next.next_start_index > next.start_index;
+    loaded.next_start_index = next.next_start_index;
+    true
+}
+
 /// Loads provider-neutral similar video cards for a detail shelf.
 pub async fn load_similar_items(
     client: &JellyfinClient,
@@ -172,6 +211,12 @@ pub fn detail_episode_key(item_id: &str) -> String {
 #[must_use]
 pub fn detail_similar_key(item_id: &str) -> String {
     format!("detail-similar:{item_id}")
+}
+
+/// Artwork cell key shared by the detail update and view for a collection member card.
+#[must_use]
+pub fn detail_collection_item_key(item_id: &str) -> String {
+    format!("detail-collection:{item_id}")
 }
 
 /// Reads the current (item id, played, favorite) user-data flags of ready
@@ -370,5 +415,68 @@ mod tests {
             &detail,
             LoadState::Ready(DetailContent::Show(show)) if show.played && !show.favorite
         ));
+    }
+
+    #[test]
+    fn collection_paging_advances_cursor_deduplicates_overlaps_and_rejects_mismatches() {
+        let mut loaded = VideoCollectionItemsPage {
+            collection_id: "boxset-1".to_owned(),
+            start_index: 0,
+            next_start_index: 30,
+            limit: COLLECTION_ITEMS_PAGE_SIZE,
+            total_record_count: 35,
+            has_more: true,
+            items: vec![
+                crate::cards::test_video_item("item-1", "First", "Movie"),
+                crate::cards::test_video_item("item-2", "Second", "Series"),
+            ],
+        };
+        let request = next_collection_page_request(&loaded).expect("next collection page");
+        assert_eq!(request.collection_id, "boxset-1");
+        assert_eq!(request.start_index, 30);
+        assert_eq!(request.limit, COLLECTION_ITEMS_PAGE_SIZE);
+
+        let wrong_collection = VideoCollectionItemsPage {
+            collection_id: "boxset-2".to_owned(),
+            start_index: 30,
+            next_start_index: 35,
+            limit: COLLECTION_ITEMS_PAGE_SIZE,
+            total_record_count: 35,
+            has_more: false,
+            items: vec![crate::cards::test_video_item("item-3", "Third", "Movie")],
+        };
+        assert!(!append_collection_page(&mut loaded, wrong_collection));
+        assert!(!append_collection_page(
+            &mut loaded,
+            VideoCollectionItemsPage {
+                collection_id: "boxset-1".to_owned(),
+                start_index: 0,
+                next_start_index: 30,
+                limit: COLLECTION_ITEMS_PAGE_SIZE,
+                total_record_count: 35,
+                has_more: true,
+                items: vec![],
+            },
+        ));
+        assert_eq!(loaded.items.len(), 2);
+
+        let next = VideoCollectionItemsPage {
+            collection_id: "boxset-1".to_owned(),
+            start_index: 30,
+            next_start_index: 35,
+            limit: COLLECTION_ITEMS_PAGE_SIZE,
+            total_record_count: 35,
+            has_more: false,
+            items: vec![
+                crate::cards::test_video_item("item-2", "Duplicate", "Series"),
+                crate::cards::test_video_item("item-3", "Third", "Episode"),
+            ],
+        };
+        assert!(append_collection_page(&mut loaded, next));
+        let ids: Vec<_> = loaded.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["item-1", "item-2", "item-3"]);
+        assert_eq!(loaded.next_start_index, 35);
+        assert!(!loaded.has_more);
+        assert!(next_collection_page_request(&loaded).is_none());
     }
 }

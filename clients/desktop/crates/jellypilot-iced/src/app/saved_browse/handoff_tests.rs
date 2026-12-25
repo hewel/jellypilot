@@ -143,3 +143,62 @@ async fn mixed_saved_filter_round_trips_through_saved_fixture() {
   .await
   .expect("mixed saved fixture resolves");
 }
+
+#[tokio::test]
+async fn boxsets_open_save_and_saved_fixture_round_trip() {
+  tokio::time::timeout(Duration::from_secs(5), async {
+    let (mut fx, mut s) = (
+      BrowseFixture::new(),
+      crate::app::update::tests::test_state(),
+    );
+    activate_sdk_fixture(&mut s.kernel, &fx);
+    let lib = VideoLibraryShortcut {
+      id: LIBRARY.into(),
+      name: "Collections".into(),
+      collection_type: "boxsets".into(),
+      artwork_image_id: None,
+      item_count: Some(3),
+    };
+    s.full.as_mut().unwrap().home.data.shortcuts = jellypilot_core::LoadState::Ready(vec![lib]);
+    s.shell.destination = Destination::Library {
+      library_id: LIBRARY.into(),
+      collection_type: "boxsets".into(),
+    };
+
+    let draft = SavedBrowseDraft {
+      name: "Collections Filter".into(),
+      library_id: LIBRARY.into(),
+      library_name: "Collections".into(),
+      collection_type: VideoLibraryKind::BoxSets,
+      preferences: BrowsePreferences::default(),
+    };
+    let session = open_saved_fixture(&mut s.kernel, &mut fx, draft).await;
+    let snapshot = session.snapshot().expect("boxsets saved snapshot");
+    assert_eq!(
+      snapshot
+        .saved
+        .as_ref()
+        .expect("saved state")
+        .filter
+        .collection_type,
+      VideoLibraryKind::BoxSets
+    );
+    s.full.as_mut().unwrap().browse.session = Some(session.clone());
+    drop(crate::app::browse::sync_snapshot(
+      &mut s.full.as_mut().unwrap().browse,
+      &mut s.kernel,
+    ));
+
+    // open_save maps the "boxsets" shortcut into VideoLibraryKind::BoxSets.
+    drop(send(&mut s, Action::SaveCurrent));
+    let editor = s.saved_browse.editor.as_ref().expect("save editor opened");
+    let EditorKind::Save(save_draft) = &editor.kind else {
+      panic!("expected Save editor");
+    };
+    assert_eq!(save_draft.collection_type, VideoLibraryKind::BoxSets);
+    assert_eq!(save_draft.library_id, LIBRARY);
+    session.close();
+  })
+  .await
+  .expect("boxsets open_save and saved fixture resolve");
+}

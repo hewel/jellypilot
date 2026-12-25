@@ -326,6 +326,12 @@ Server-supplied episode continuation suggestions for the current Profile Scope. 
 
 Avoid: discovery recommendations, guaranteed zero-progress episodes.
 
+### Collection
+
+A media-server-managed `BoxSet` container (from a `boxsets` library) that groups direct member items such as movies, series, episodes, or nested collections in server-defined display order. A Collection is non-playable and distinct from Personal Lists (Watchlist, Favorites, Watch History) and Saved Filters.
+
+Avoid: Personal Lists, Watchlist, playlist.
+
 ### Personal Lists
 
 The Library Browser destination (labeled "个人列表" in Simplified Chinese) that shows Watchlist, Favorites, and Watch History as separate sections for the current Profile Scope.

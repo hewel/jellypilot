@@ -24,7 +24,9 @@ use iced::widget::{
 };
 use iced::{gradient, padding};
 use iced::{Alignment, Background, ContentFit, Degrees, Element, Fill, Length, Pixels};
-use jellypilot_core::detail::{detail_episode_key, detail_similar_key, DetailContent};
+use jellypilot_core::detail::{
+  detail_collection_item_key, detail_episode_key, detail_similar_key, DetailContent,
+};
 use jellypilot_core::item_actions::Action;
 use jellypilot_core::LoadState;
 use jellypilot_media_server::{
@@ -117,6 +119,10 @@ fn detail_ready<'a>(
       DetailContent::Item(item) => &item.metadata,
       DetailContent::Show(show) => &show.metadata,
     };
+    let is_boxset = matches!(
+      content,
+      DetailContent::Item(item) if item.item_type.eq_ignore_ascii_case("BoxSet")
+    );
     match content {
       DetailContent::Item(item) if item.item_type.eq_ignore_ascii_case("episode") => {
         page = page.push(
@@ -138,8 +144,8 @@ fn detail_ready<'a>(
       }
       DetailContent::Item(_) => {}
     }
-    page = page
-      .push(
+    if !is_boxset || !metadata.cast.is_empty() || !metadata.creators.is_empty() {
+      page = page.push(
         (detail_section(
           cast_section(
             state,
@@ -151,14 +157,19 @@ fn detail_ready<'a>(
           inset,
         ))
         .boxed(),
-      )
-      .push(
-        (detail_section(
-          similar_section(state, skeleton_phase, reduced_motion),
-          inset,
-        ))
-        .boxed(),
       );
+    }
+    page = page.push(
+      (detail_section(
+        if is_boxset {
+          collection_section(state, skeleton_phase, reduced_motion)
+        } else {
+          similar_section(state, skeleton_phase, reduced_motion)
+        },
+        inset,
+      ))
+      .boxed(),
+    );
     if let DetailContent::Item(item) = content {
       if item.media_info.is_some() {
         page = page.push(
@@ -219,6 +230,7 @@ fn item_hero<'a>(
       favorite: item.favorite,
       is_episode: item.item_type.eq_ignore_ascii_case("episode"),
       is_movie: item.item_type.eq_ignore_ascii_case("movie"),
+      is_boxset: item.item_type.eq_ignore_ascii_case("boxset"),
     },
     skeleton_phase,
     reduced_motion,
@@ -275,6 +287,7 @@ fn show_hero<'a>(
       favorite: show.favorite,
       is_episode: false,
       is_movie: false,
+      is_boxset: false,
     },
     skeleton_phase,
     reduced_motion,
@@ -309,6 +322,7 @@ struct HeroContent<'a> {
   favorite: bool,
   is_episode: bool,
   is_movie: bool,
+  is_boxset: bool,
 }
 
 fn hero<'a>(
@@ -353,17 +367,21 @@ fn hero<'a>(
         .boxed(),
       );
     }
-    copy = copy.push(
-      (detail_actions(
-        state,
-        content.playback_label.clone(),
-        content.playback.clone(),
-        content.id,
-        content.played,
-        content.favorite,
-      ))
-      .boxed(),
-    );
+    // Non-playable Collection (BoxSet) containers omit playback, Watchlist,
+    // Favorites, and Mark Played controls to stay consistent with Personal Lists.
+    if !content.is_boxset {
+      copy = copy.push(
+        (detail_actions(
+          state,
+          content.playback_label.clone(),
+          content.playback.clone(),
+          content.id,
+          content.played,
+          content.favorite,
+        ))
+        .boxed(),
+      );
+    }
     if let Some(progress) = &content.resume_progress {
       copy = copy.push(
         (text(progress.clone())
@@ -1530,21 +1548,103 @@ fn episode_paging<'a>(
   .boxed()
 }
 
+fn collection_section(
+  state: &State,
+  skeleton_phase: f32,
+  reduced_motion: bool,
+) -> Element<'_, Message> {
+  let detail_data = &state.full.as_ref().expect("FullUi required").detail.data;
+  let heading = state.t("detail-collection-items");
+  let body = match &detail_data.collection_items {
+    LoadState::Loading => similar_skeletons(skeleton_phase, reduced_motion),
+    LoadState::Failed(error) => retryable_surface(
+      state.palette(),
+      state.kernel.locale,
+      error,
+      Message::Detail(DetailMessage::RetryCollectionItems),
+    ),
+    LoadState::Idle => status_surface(state.palette(), state.t("detail-no-collection-items")),
+    LoadState::Ready(page) => {
+      if page.items.is_empty() && !page.has_more {
+        status_surface(state.palette(), state.t("detail-no-collection-items"))
+      } else {
+        let mut content = Column::<Element<'_, Message>>::new().spacing(TOKENS.spacing.s3);
+        if !page.items.is_empty() {
+          let mut cards = Row::<Element<'_, Message>>::new().spacing(18);
+          for item in &page.items {
+            cards = cards.push(
+              (shelf_card(
+                state,
+                item,
+                detail_collection_item_key(&item.id),
+                skeleton_phase,
+                reduced_motion,
+              ))
+              .boxed(),
+            );
+          }
+          content = content.push(
+            (scrollable(cards)
+              .smooth_scroll(false)
+              .id(iced::widget::Id::new("detail-collection-items"))
+              .direction(Direction::Horizontal(Scrollbar::new()))
+              .height(SIMILAR_SCROLL_HEIGHT)
+              .style(jellypilot_ui::theme::scrollable))
+            .boxed(),
+          );
+        }
+        content = content.push(collection_paging(
+          state,
+          page.has_more,
+          &detail_data.collection_append,
+        ));
+        content.boxed()
+      }
+    }
+  };
+  column![section_title(state.palette(), heading), body]
+    .spacing(14)
+    .boxed()
+}
+
+fn collection_paging<'a>(
+  state: &'a State,
+  has_more: bool,
+  append: &'a LoadState<(), UiText>,
+) -> Element<'a, Message> {
+  if let LoadState::Failed(error) = append {
+    return retryable_surface(
+      state.palette(),
+      state.kernel.locale,
+      error,
+      Message::Detail(DetailMessage::LoadMoreCollectionItems),
+    );
+  }
+  if !has_more {
+    return space::vertical().height(0).boxed();
+  }
+  let loading = matches!(append, LoadState::Loading);
+  control_button(
+    None,
+    Some(state.t(if loading {
+      "common-loading"
+    } else {
+      "detail-load-more-collection-items"
+    })),
+    ButtonVariant::Tonal,
+  )
+  .min_height(40.0)
+  .on_press_maybe((!loading).then_some(Message::Detail(DetailMessage::LoadMoreCollectionItems)))
+  .boxed()
+}
+
 fn similar_section(
   state: &State,
   skeleton_phase: f32,
   reduced_motion: bool,
 ) -> Element<'_, Message> {
   let detail_data = &state.full.as_ref().expect("FullUi required").detail.data;
-  let is_boxset = matches!(
-    &detail_data.content,
-    LoadState::Ready(DetailContent::Item(item)) if item.item_type.eq_ignore_ascii_case("BoxSet")
-  );
-  let heading = state.t(if is_boxset {
-    "detail-collection-items"
-  } else {
-    "detail-similar"
-  });
+  let heading = state.t("detail-similar");
   let items = match &detail_data.similar_items {
     LoadState::Loading => {
       return column![
@@ -1579,7 +1679,16 @@ fn similar_section(
   };
   let mut cards = Row::<Element<'_, Message>>::new().spacing(18);
   for item in items {
-    cards = cards.push((similar_card(state, item, skeleton_phase, reduced_motion)).boxed());
+    cards = cards.push(
+      (shelf_card(
+        state,
+        item,
+        detail_similar_key(&item.id),
+        skeleton_phase,
+        reduced_motion,
+      ))
+      .boxed(),
+    );
   }
   let cards = scrollable(cards)
     .smooth_scroll(false)
@@ -1592,13 +1701,13 @@ fn similar_section(
     .boxed()
 }
 
-fn similar_card<'a>(
+fn shelf_card<'a>(
   state: &'a State,
   item: &'a VideoLibraryItem,
+  key: String,
   skeleton_phase: f32,
   reduced_motion: bool,
 ) -> Element<'a, Message> {
-  let key = detail_similar_key(&item.id);
   let poster = artwork(
     state,
     card_image_spec(key, item),
@@ -2656,5 +2765,146 @@ mod tests {
         bounds
       )
       .is_empty());
+  }
+
+  #[tokio::test]
+  async fn boxset_detail_view_hides_actions_and_empty_cast_and_uses_collection_copy() {
+    #[derive(Default)]
+    struct CollectText(Vec<String>);
+    impl widget::Operation for CollectText {
+      fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+        visit(self);
+      }
+      fn text(
+        &mut self,
+        _id: Option<&widget::Id>,
+        _bounds: Rectangle,
+        state: &mut dyn widget::operation::Text,
+      ) {
+        self.0.push(state.text().into_owned());
+      }
+    }
+
+    let renderer = iced::Renderer::new(renderer::Settings::default(), Some("software"))
+      .await
+      .expect("renderer");
+    let bounds = Size::new(1280.0, 900.0);
+    let (viewport, limits) = (
+      Rectangle::with_size(bounds),
+      layout::Limits::new(Size::ZERO, bounds),
+    );
+    let render_texts = |state: &State| -> Vec<String> {
+      let mut el = view(state);
+      let mut tree = widget::Tree::new(&el);
+      el.diff(&mut tree);
+      let node = crate::app::test_support::layout_widget(&mut el, &mut tree, &renderer, &limits);
+      let mut collected = CollectText::default();
+      el.operate(
+        &mut tree,
+        node.layout(),
+        &viewport,
+        &renderer,
+        &mut collected,
+      );
+      collected.0
+    };
+
+    let mut state = crate::app::update::tests::test_state();
+    state.full = Some(crate::app::state::FullUi::default());
+    let detail = VideoItemDetail {
+      id: "boxset-1".into(),
+      name: "Space Trilogy".into(),
+      item_type: "BoxSet".into(),
+      overview: Some("Three classic films.".into()),
+      original_language: None,
+      production_year: Some(2024),
+      runtime_seconds: None,
+      series_id: None,
+      series_name: None,
+      season_number: None,
+      episode_number: None,
+      genres: vec!["Sci-Fi".into()],
+      played: false,
+      favorite: false,
+      played_percentage: None,
+      resume_position_seconds: None,
+      can_resume: false,
+      can_play: false,
+      artwork_image_id: None,
+      backdrop_image_id: None,
+      logo_image_id: None,
+      series_poster_image_id: None,
+      media_info: None,
+      metadata: Default::default(),
+    };
+    state.full.as_mut().unwrap().detail.data.content =
+      LoadState::Ready(DetailContent::Item(Box::new(detail)));
+
+    // Empty collection uses dedicated collection empty copy and omits Play/Played/Cast.
+    state.full.as_mut().unwrap().detail.data.collection_items =
+      LoadState::Ready(jellypilot_media_server::VideoCollectionItemsPage {
+        collection_id: "boxset-1".into(),
+        start_index: 0,
+        next_start_index: 0,
+        limit: 30,
+        total_record_count: 0,
+        has_more: false,
+        items: Vec::new(),
+      });
+    let empty_texts = render_texts(&state);
+    assert!(empty_texts
+      .iter()
+      .any(|t| t == &state.t("detail-collection-items")));
+    assert!(empty_texts
+      .iter()
+      .any(|t| t == &state.t("detail-no-collection-items")));
+    assert!(!empty_texts
+      .iter()
+      .any(|t| t == &state.t("detail-no-similar")));
+    assert!(!empty_texts.iter().any(|t| t == &state.t("detail-play")));
+    assert!(!empty_texts
+      .iter()
+      .any(|t| t == &state.t("detail-mark-played")));
+    assert!(!empty_texts
+      .iter()
+      .any(|t| t == &state.t("detail-cast-heading")));
+
+    // Failed collection load uses dedicated collection error copy.
+    state.full.as_mut().unwrap().detail.data.collection_items =
+      LoadState::Failed(UiText::new("detail-collection-items-error"));
+    let error_texts = render_texts(&state);
+    assert!(error_texts
+      .iter()
+      .any(|t| t == &state.t("detail-collection-items-error")));
+    assert!(!error_texts
+      .iter()
+      .any(|t| t == &state.t("detail-similar-error")));
+
+    // Ready collection with more pages renders Load more button; append error preserves items.
+    state.full.as_mut().unwrap().detail.data.collection_items =
+      LoadState::Ready(jellypilot_media_server::VideoCollectionItemsPage {
+        collection_id: "boxset-1".into(),
+        start_index: 0,
+        next_start_index: 1,
+        limit: 1,
+        total_record_count: 2,
+        has_more: true,
+        items: vec![crate::app::test_support::test_video_item(
+          "m-1", "Film One", "Movie",
+        )],
+      });
+    let paged_texts = render_texts(&state);
+    assert!(paged_texts.iter().any(|t| t == "Film One"));
+    assert!(paged_texts
+      .iter()
+      .any(|t| t == &state.t("detail-load-more-collection-items")));
+
+    state.full.as_mut().unwrap().detail.data.collection_append =
+      LoadState::Failed(UiText::new("detail-more-collection-items-error"));
+    let append_error_texts = render_texts(&state);
+    assert!(append_error_texts.iter().any(|t| t == "Film One"));
+    assert!(append_error_texts
+      .iter()
+      .any(|t| t == &state.t("detail-more-collection-items-error")));
   }
 }
