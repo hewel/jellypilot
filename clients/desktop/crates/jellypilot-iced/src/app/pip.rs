@@ -467,7 +467,7 @@ pub(super) fn update(state: &mut State, action: Message) -> Task<AppMessage> {
         level: window::Level::AlwaysOnTop,
         exit_on_close_request: false,
         icon: crate::window_icon(),
-        ..window::Settings::default()
+        ..crate::window_settings()
       });
       let surface = &mut state.shell.pip;
       surface.generation = surface.generation.wrapping_add(1);

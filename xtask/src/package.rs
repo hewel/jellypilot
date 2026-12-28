@@ -404,4 +404,51 @@ mod tests {
     assert!(config["appimage"]["files"].is_object());
     assert!(config["nsis"].is_object());
   }
+
+  #[test]
+  fn linux_desktop_entries_and_runtime_app_id_stay_aligned() {
+    let root = crate::root();
+    let config = load_packager_config(&root.join(PACKAGER_CONFIG)).unwrap();
+    let identifier = config["identifier"]
+      .as_str()
+      .expect("Packager.toml identifier must be a string");
+    let expected_wm_class = format!("StartupWMClass={identifier}");
+
+    let template_rel = config["deb"]["desktop-template"]
+      .as_str()
+      .expect("Packager.toml deb.desktop-template must be set");
+    let template = fs::read_to_string(root.join(template_rel)).unwrap();
+    assert!(
+      template.lines().any(|line| line == expected_wm_class),
+      "{template_rel} must declare {expected_wm_class}"
+    );
+
+    let arch_desktop_path = root.join(format!(
+      "clients/desktop/packaging/arch/{identifier}.desktop"
+    ));
+    let arch_desktop = fs::read_to_string(&arch_desktop_path).unwrap();
+    assert!(
+      arch_desktop.lines().any(|line| line == expected_wm_class),
+      "{} must declare {expected_wm_class}",
+      arch_desktop_path.display()
+    );
+
+    let arch_sha256 = util::sha256_file(&arch_desktop_path).unwrap();
+    let pkgbuild =
+      fs::read_to_string(root.join("clients/desktop/packaging/arch/PKGBUILD")).unwrap();
+    assert!(
+      pkgbuild.contains(&format!("'{arch_sha256}'")),
+      "PKGBUILD sha256sums must match {arch_sha256} for {}",
+      arch_desktop_path.display()
+    );
+
+    let iced_lib =
+      fs::read_to_string(root.join("clients/desktop/crates/jellypilot-iced/src/lib.rs")).unwrap();
+    assert!(
+      iced_lib.contains(&format!(
+        "pub(crate) const APPLICATION_ID: &str = \"{identifier}\";"
+      )),
+      "jellypilot-iced APPLICATION_ID must match Packager.toml identifier {identifier}"
+    );
+  }
 }

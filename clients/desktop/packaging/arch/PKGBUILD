@@ -49,7 +49,7 @@ source=(
 )
 sha256sums=(
   'SKIP'
-  '24b41b6713ba0b61c5b451dedd08b3ebb72b1eda4d49eadfadffe313d9dcc0be'
+  'b19eb10949a2fe2173e57bebb4415c9817e51bdf48efa8301af2bfb0d99307b4'
 )
 
 build() {

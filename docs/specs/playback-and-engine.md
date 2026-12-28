@@ -185,7 +185,7 @@ Transition handshakes protect playback continuity:
 - **Close** sends a pause command, waits for controller acknowledgement before closing the auxiliary window, and preserves any browsed main page. Pause failure retains the auxiliary window with an inline error. A newer explicit pause cancels any deferred resume.
 - Closing the main window while the auxiliary window is active never pauses playback or quits the app, even without a tray. Compositor-forced closure of the auxiliary window pauses playback, revokes queued commands, and triggers orderly quit if no main window or tray remains.
 - Window IDs, transition generations, session tokens, and media replacement generations fence stale callbacks. Playback end, account handoff, and Quit retire the window.
-- On Wayland, applications do not control arbitrary screen placement or guaranteed always-on-top stacking. On niri, float the window manually or match its exact title `JellyPilot — Picture-in-Picture` in a window rule. Cross-workspace stickiness is not provided.
+- On Linux, desktop windows (main and auxiliary) advertise Wayland `app_id` and X11 `WM_CLASS` `top.pigfun.jellypilot` to match the installed desktop entry. On Wayland, applications do not control arbitrary screen placement or guaranteed always-on-top stacking. On niri, float the window manually or match `app-id` `top.pigfun.jellypilot` with exact title `JellyPilot — Picture-in-Picture` in a window rule. Cross-workspace stickiness is not provided.
 
 ## Embedded player input and chrome behavior
 
