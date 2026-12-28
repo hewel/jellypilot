@@ -3,18 +3,26 @@ package io.github.hewel.jellypilot.ui
 import android.graphics.Bitmap
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -22,6 +30,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -86,15 +95,32 @@ internal fun BoxScope.ArtworkImage(
 @Composable
 internal fun Poster(item: MediaUi, modifier: Modifier = Modifier, selected: Boolean? = null, enabled: Boolean = true, titleLines: Int = 1, open: () -> Unit) {
   val enlarged = LocalDensity.current.fontScale > 1.3f
+  var focused by remember { mutableStateOf(false) }
+  val focusScale by animateFloatAsState(if (focused) 1.04f else 1f, tween(130), label = "posterScale")
   Column(
-    modifier.clickable(enabled = enabled, onClick = open).semantics(mergeDescendants = true) {
-      if (selected != null) {
-        role = Role.Checkbox
-        toggleableState = ToggleableState(selected)
+    modifier
+      .graphicsLayer {
+        scaleX = focusScale
+        scaleY = focusScale
       }
-    }, verticalArrangement = Arrangement.spacedBy(6.dp),
+      .onFocusChanged { focused = it.isFocused }
+      .clickable(enabled = enabled, onClick = open)
+      .semantics(mergeDescendants = true) {
+        if (selected != null) {
+          role = Role.Checkbox
+          toggleableState = ToggleableState(selected)
+        }
+      },
+    verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(MaterialTheme.shapes.medium)) {
+    val posterShape = MaterialTheme.shapes.medium
+    Box(
+      Modifier
+        .fillMaxWidth()
+        .aspectRatio(2f / 3f)
+        .clip(posterShape)
+        .then(if (focused) Modifier.border(2.5.dp, Color.White, posterShape) else Modifier),
+    ) {
       Artwork(item.artwork, null, Modifier.matchParentSize(), rounded = false)
       if (!item.played && item.progress > 0f) LinearProgressIndicator(
         progress = { item.progress }, modifier = Modifier.fillMaxWidth().height(4.dp).align(Alignment.BottomCenter),
@@ -173,27 +199,120 @@ internal fun playbackLabel(item: MediaUi, compact: Boolean = false): String {
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PlayAction(
   item: MediaUi, modifier: Modifier = Modifier, progressEdge: Boolean = false,
-  compactLabel: Boolean = false, play: () -> Unit,
+  compactLabel: Boolean = false, onLongClick: (() -> Unit)? = null, play: () -> Unit,
 ) {
   val enabled = item.playable && !item.updating
+  val actionBg = LocalPilotColors.current.action
+  val isLightBg = actionBg.red * 0.2126f + actionBg.green * 0.7152f + actionBg.blue * 0.0722f > 0.5f
+  val ink = if (isLightBg) Color(0xFF0A0A0A) else Color.White
+  var focused by remember { mutableStateOf(false) }
+  val focusScale by animateFloatAsState(if (focused) 1.04f else 1f, tween(130), label = "playActionScale")
   Surface(
-    onClick = play, enabled = enabled,
-    modifier = modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.medium,
-    color = LocalPilotColors.current.action.copy(alpha = if (enabled) 1f else 0.45f), contentColor = Color.White.copy(alpha = if (enabled) 1f else 0.6f),
+    modifier = modifier
+      .graphicsLayer {
+        scaleX = focusScale
+        scaleY = focusScale
+      }
+      .clip(CircleShape)
+      .onFocusChanged { focused = it.isFocused }
+      .combinedClickable(
+        enabled = enabled,
+        onClick = play,
+        onLongClick = onLongClick,
+      )
+      .heightIn(min = 48.dp),
+    shape = CircleShape,
+    border = if (focused) BorderStroke(3.dp, if (isLightBg) Color(0xFF90CAF9) else Color.White) else null,
+    color = actionBg.copy(alpha = if (enabled) 1f else 0.45f), contentColor = ink.copy(alpha = if (enabled) 1f else 0.6f),
   ) {
     Box(contentAlignment = Alignment.Center) {
       if (item.progress > 0f && !item.played) Box(Modifier.matchParentSize()) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(item.progress).background(Color.White.copy(alpha = 0.12f))) {
-          if (progressEdge) Box(Modifier.align(Alignment.CenterEnd).width(2.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.6f)))
+        Box(Modifier.fillMaxHeight().fillMaxWidth(item.progress).background(ink.copy(alpha = 0.14f))) {
+          if (progressEdge) Box(Modifier.align(Alignment.CenterEnd).width(2.dp).fillMaxHeight().background(ink.copy(alpha = 0.55f)))
         }
       }
-      Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PilotIcon(R.drawable.ic_player_play, modifier = Modifier.size(16.dp))
-        Text(playbackLabel(item, compactLabel), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+        Text(playbackLabel(item, compactLabel), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
       }
+    }
+  }
+}
+
+@Composable
+internal fun PlaybackModeDialog(
+  title: String,
+  onDirectPlay: () -> Unit,
+  onTranscode: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = Color(0xFF14151A),
+    titleContentColor = Color.White,
+    textContentColor = Color.White.copy(alpha = 0.8f),
+    shape = RoundedCornerShape(20.dp),
+    title = {
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Playback Options", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold))
+        if (title.isNotBlank()) {
+          Text(
+            title,
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.White.copy(alpha = 0.65f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+    },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        PlaybackModeOption(
+          label = "Direct Play",
+          subtitle = "Original quality stream without server transcoding",
+          onClick = {
+            onDismiss()
+            onDirectPlay()
+          },
+        )
+        PlaybackModeOption(
+          label = "Transcode (1080p)",
+          subtitle = "Ask server to transcode to H.264 1080p for compatibility",
+          onClick = {
+            onDismiss()
+            onTranscode()
+          },
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = onDismiss) {
+        Text("Cancel", color = Color.White.copy(alpha = 0.8f))
+      }
+    },
+  )
+}
+
+@Composable
+private fun PlaybackModeOption(label: String, subtitle: String, onClick: () -> Unit) {
+  var focused by remember { mutableStateOf(false) }
+  Surface(
+    onClick = onClick,
+    modifier = Modifier
+      .fillMaxWidth()
+      .onFocusChanged { focused = it.isFocused },
+    shape = RoundedCornerShape(14.dp),
+    color = if (focused) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.07f),
+    border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) Color.White else Color.White.copy(alpha = 0.12f)),
+  ) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Text(label, color = Color.White, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+      Text(subtitle, color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.bodySmall)
     }
   }
 }
@@ -220,14 +339,31 @@ internal fun SectionHeading(title: String, action: String? = null, onAction: () 
 }
 
 @Composable
-internal fun MediaLogo(artwork: ArtworkUi, title: String, modifier: Modifier = Modifier, width: androidx.compose.ui.unit.Dp = 208.dp, height: androidx.compose.ui.unit.Dp = 67.dp, maxTitleLines: Int = Int.MAX_VALUE) {
+internal fun MediaLogo(
+  artwork: ArtworkUi,
+  title: String,
+  modifier: Modifier = Modifier,
+  width: androidx.compose.ui.unit.Dp = 208.dp,
+  height: androidx.compose.ui.unit.Dp = 67.dp,
+  maxTitleLines: Int = Int.MAX_VALUE,
+  alignment: Alignment = Alignment.CenterStart,
+) {
   val context = LocalContext.current
   val request = remember(context, artwork) {
     ImageRequest.Builder(context).data(artwork).diskCacheKey(artwork.cacheKey).memoryCacheKey(artwork.cacheKey).build()
   }
   var loaded by remember(artwork) { mutableStateOf(false) }
-  Box(modifier) {
-    if (!loaded) Text(title, color = Color.White, style = MaterialTheme.typography.headlineLarge, maxLines = maxTitleLines, overflow = TextOverflow.Ellipsis)
-    AsyncImage(request, title, Modifier.widthIn(max = width).fillMaxWidth().height(height), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart, onSuccess = { loaded = true })
+  Box(modifier, contentAlignment = alignment) {
+    if (!loaded) {
+      Text(
+        text = title,
+        color = Color.White,
+        style = MaterialTheme.typography.headlineLarge,
+        textAlign = if (alignment == Alignment.Center) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start,
+        maxLines = maxTitleLines,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+    AsyncImage(request, title, Modifier.widthIn(max = width).fillMaxWidth().height(height), contentScale = ContentScale.Fit, alignment = alignment, onSuccess = { loaded = true })
   }
 }

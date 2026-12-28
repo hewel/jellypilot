@@ -1,6 +1,9 @@
 package io.github.hewel.jellypilot.bridge
 
 import android.content.Context
+import android.media.MediaCodecList
+import android.os.Build
+import android.util.Log
 import io.github.hewel.jellypilot.ffi.JellypilotSdk
 import io.github.hewel.jellypilot.ffi.SdkConfig
 import io.github.hewel.jellypilot.ffi.SdkHooks
@@ -25,7 +28,7 @@ object CoreBridge {
    */
   fun create(context: Context, deviceName: String, hooks: SdkHooks? = null): JellypilotSdk {
     val appContext = context.applicationContext
-    return JellypilotSdk(
+    val sdk = JellypilotSdk(
       config = SdkConfig(
         storageDir = appContext.filesDir.absolutePath,
         deviceName = deviceName,
@@ -33,5 +36,43 @@ object CoreBridge {
       credentialStore = KeystoreCredentialStore(appContext),
       hooks = hooks,
     )
+    // Normal playback always uses Direct Play by default; transcoding is
+    // requested on demand when the user long-presses Play and chooses Transcode.
+    return sdk
+  }
+
+  /**
+   * Queries Android's [MediaCodecList] for hardware-accelerated HEVC (falling
+   * back to AVC) decoder maximum supported resolution.
+   */
+  fun detectHardwareVideoLimit(): Pair<Int, Int>? {
+    val codecs = runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos }
+      .getOrNull() ?: return null
+    for (mime in listOf("video/hevc", "video/avc")) {
+      var bestW = 0
+      var bestH = 0
+      for (info in codecs) {
+        if (info.isEncoder) continue
+        val lower = info.name.lowercase()
+        val isSoftware = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          info.isSoftwareOnly || !info.isHardwareAccelerated
+        } else {
+          lower.startsWith("omx.google.") || lower.startsWith("c2.android.") || lower.startsWith("c2.google.")
+        }
+        if (isSoftware) continue
+        val caps = runCatching { info.getCapabilitiesForType(mime) }.getOrNull() ?: continue
+        val video = caps.videoCapabilities ?: continue
+        val w = video.supportedWidths.upper
+        val h = video.supportedHeights.upper
+        if (w * h > bestW * bestH) {
+          bestW = w
+          bestH = h
+        }
+      }
+      if (bestW > 0 && bestH > 0) {
+        return bestW to bestH
+      }
+    }
+    return null
   }
 }

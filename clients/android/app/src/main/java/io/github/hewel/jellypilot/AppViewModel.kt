@@ -1204,11 +1204,44 @@ internal class AppViewModel(application: Application, private val sdk: Jellypilo
   fun sendRemoteCommand(generation: ULong, key: RemoteControlTargetKey, command: RemoteControlCommand) = remoteController.execute(generation, key, command)
   fun playRemoteItem(generation: ULong, key: RemoteControlTargetKey) = remoteController.play(generation, key)
 
-  fun playItem(id: String, fromBeginning: Boolean = false) {
+  fun playItem(id: String, fromBeginning: Boolean = false, transcode: Boolean = false) {
     if (rejectWhileCleanupPending()) return
-    val choice = state.value.detailTracks?.takeIf { it.targetId == id }
+    val current = state.value
+    val choice = current.detailTracks?.takeIf { it.targetId == id }
     val selection = choice?.let { PlaybackSelection(null, it.selectedAudio, it.selectedSubtitle) }
-    playback.play(id, fromBeginning, selection)
+    val preview = resolvePlaybackPreview(current, id)
+    playback.play(id, fromBeginning, selection, preview, transcode = transcode)
+  }
+
+  private fun resolvePlaybackPreview(current: AppUiState, id: String): PlaybackPreview? {
+    val detail = current.detail
+    if (detail != null && (detail.id == id || detail.playTargetId == id || detail.playbackEpisode?.id == id)) {
+      val ep = detail.playbackEpisode?.takeIf { it.id == id } ?: detail.takeIf { it.episodeCode != null }
+      return PlaybackPreview(
+        title = detail.seriesTitle?.takeIf { it.isNotBlank() } ?: detail.title,
+        episodeLabel = ep?.let { listOfNotNull(it.episodeCode, it.title).joinToString(" · ").takeIf { s -> s.isNotBlank() } },
+        logo = detail.logo,
+      )
+    }
+    current.detailItems.firstOrNull { it.id == id }?.let { ep ->
+      return PlaybackPreview(
+        title = detail?.title?.takeIf { it.isNotBlank() } ?: ep.seriesTitle?.takeIf { it.isNotBlank() } ?: ep.title,
+        episodeLabel = listOfNotNull(ep.episodeCode, ep.title).joinToString(" · ").takeIf { it.isNotBlank() },
+        logo = ep.logo ?: detail?.logo,
+      )
+    }
+    val match = current.featured.firstOrNull { it.id == id || it.playTargetId == id }
+      ?: current.homeRows.asSequence().flatMap { it.items.asSequence() }.firstOrNull { it.id == id || it.playTargetId == id }
+      ?: current.items.firstOrNull { it.id == id || it.playTargetId == id }
+      ?: current.listItems.firstOrNull { it.id == id || it.playTargetId == id }
+    return match?.let { item ->
+      PlaybackPreview(
+        title = item.seriesTitle?.takeIf { it.isNotBlank() } ?: item.title,
+        episodeLabel = item.takeIf { it.episodeCode != null }
+          ?.let { listOfNotNull(it.episodeCode, it.title).joinToString(" · ").takeIf { s -> s.isNotBlank() } },
+        logo = item.logo,
+      )
+    }
   }
   fun playPlayback() = playback.playPlayback()
   fun pausePlayback() = playback.pausePlayback()
