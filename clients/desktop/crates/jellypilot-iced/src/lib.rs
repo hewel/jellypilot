@@ -22,6 +22,9 @@ const DEFAULT_WINDOW_SIZE: Size = Size::new(
   jellypilot_core::window_geometry::FULL_DEFAULT_SIZE.0,
   jellypilot_core::window_geometry::FULL_DEFAULT_SIZE.1,
 );
+/// Canonical desktop application identifier matching `Packager.toml` and the
+/// Linux `.desktop` entry (`top.pigfun.jellypilot.desktop`).
+pub(crate) const APPLICATION_ID: &str = "top.pigfun.jellypilot";
 /// Bundled 256×256 application icon shown in the window decorations and taskbar.
 const WINDOW_ICON_PNG: &[u8] = include_bytes!("../../../../../assets/icons/128x128@2x.png");
 
@@ -157,6 +160,7 @@ fn run_application(
     app::view,
   )
   .settings(iced::Settings {
+    id: Some(APPLICATION_ID.to_owned()),
     line_height: jellypilot_ui::fonts::DEFAULT_LINE_HEIGHT,
     // iced 0.14 measured text without the new metrics-hinting quantization.
     metrics_hinting: false,
@@ -203,6 +207,26 @@ fn run_application(
     .map_err(Into::into);
   emit_startup_stage("event-loop-returned");
   result
+}
+
+/// Returns base window settings with Linux desktop identity populated.
+///
+/// `iced_winit` ignores `iced::Settings::id` on Linux and passes
+/// `platform_specific.application_id` directly to Wayland `set_app_id` and X11
+/// `WM_CLASS`, so every opened window must start from these settings.
+pub(crate) fn window_settings() -> window::Settings {
+  #[cfg(target_os = "linux")]
+  let platform_specific = window::settings::PlatformSpecific {
+    application_id: APPLICATION_ID.to_owned(),
+    ..window::settings::PlatformSpecific::default()
+  };
+  #[cfg(not(target_os = "linux"))]
+  let platform_specific = window::settings::PlatformSpecific::default();
+
+  window::Settings {
+    platform_specific,
+    ..window::Settings::default()
+  }
 }
 
 pub(crate) fn window_icon() -> Option<window::Icon> {

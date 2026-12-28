@@ -4,5 +4,6 @@ Name=JellyPilot
 Comment=Jellyfin and Emby companion with embedded MPV
 Exec=jellypilot
 Icon=top.pigfun.jellypilot
+StartupWMClass=top.pigfun.jellypilot
 Categories=AudioVideo;Player;
 Terminal=false

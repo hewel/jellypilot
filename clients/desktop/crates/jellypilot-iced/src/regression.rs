@@ -669,7 +669,7 @@ pub(crate) fn update(state: &mut crate::app::State, message: &Message) -> Option
           max_size: Some(iced::Size::new(320.0, 180.0)),
           resizable: false,
           exit_on_close_request: false,
-          ..Default::default()
+          ..crate::window_settings()
         });
         run.pip = PipProbe {
           main: Some(main),

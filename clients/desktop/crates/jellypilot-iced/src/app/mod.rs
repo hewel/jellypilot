@@ -158,7 +158,7 @@ fn open_window(geometry: WindowGeometry) -> (iced::window::Id, Task<iced::window
     icon: crate::window_icon(),
     // Both App Modes close the window while the tray/runtime remain available.
     exit_on_close_request: false,
-    ..iced::window::Settings::default()
+    ..crate::window_settings()
   });
   let open = if probe {
     open
@@ -278,4 +278,31 @@ fn motion_enabled(state: &State) -> bool {
 
 pub fn theme(state: &State, _window_id: iced::window::Id) -> Theme {
   state.native_theme()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+  use super::*;
+  use iced::futures::StreamExt;
+  use iced_runtime::{window::Action as WindowAction, Action};
+
+  #[tokio::test]
+  async fn open_window_sets_linux_application_id() {
+    let geometry = WindowGeometry::for_mode(AppMode::Full, None);
+    let (id, task) = open_window(geometry);
+    let mut actions = iced_runtime::task::into_stream(task).expect("open_window emits a task");
+    let opened_settings = loop {
+      match actions.next().await {
+        Some(Action::Window(WindowAction::Open(opened_id, settings, _))) if opened_id == id => {
+          break settings;
+        }
+        Some(_) => continue,
+        None => panic!("open_window did not emit WindowAction::Open for {id:?}"),
+      }
+    };
+    assert_eq!(
+      opened_settings.platform_specific.application_id,
+      crate::APPLICATION_ID
+    );
+  }
 }

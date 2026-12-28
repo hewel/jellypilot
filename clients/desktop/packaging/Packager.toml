@@ -30,6 +30,9 @@ installMode = "currentUser"
 
 [deb]
 package-name = "jellypilot"
+# Shared by cargo-packager for both .deb and .AppImage so StartupWMClass
+# matches the runtime Linux Wayland app_id and X11 WM_CLASS.
+desktop-template = "clients/desktop/packaging/linux/jellypilot.desktop.hbs"
 section = "video"
 priority = "optional"
 depends = [
