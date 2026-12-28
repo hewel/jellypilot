@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">JellyPilot TV</string>
+  <string name="tv_details">Details</string>
+  <string name="tv_lists">Lists</string>
+</resources>

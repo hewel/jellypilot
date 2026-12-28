@@ -162,10 +162,25 @@ interface PlayerHost {
 
   /**
    * Destroys the host: detaches any surface, stops the event and render
-   * threads, and terminates libmpv. Blocks until native teardown completes.
+   * threads, and terminates the player. Blocks until teardown completes.
    * All later calls are rejected with [RejectionReason.RELEASED].
    */
   fun release()
+
+  /** Pauses playback and returns whether [generation] is active. */
+  fun pauseAndConfirm(generation: Long): Boolean {
+    pause()
+    return snapshot.generation == generation
+  }
+
+  /** Optional temporary 2x speed gesture hooks. */
+  fun beginTemporarySpeed(token: Long, generation: Long) {}
+  fun endTemporarySpeed(token: Long) {}
+
+  /** Optional picture framing hooks. */
+  fun setPictureMode(generation: Long, mode: PictureMode) {}
+  fun previewPictureZoom(generation: Long, zoom: Float) {}
+  fun finishPictureZoom(generation: Long, commit: Boolean) {}
 
   companion object {
     /** Track id that deselects a track kind (mpv `no`). */

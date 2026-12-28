@@ -295,7 +295,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
   }
 
   /** A business admission can be released only after the queued native resume was revoked and paused. */
-  fun pauseAndConfirm(generation: Long): Boolean {
+  override fun pauseAndConfirm(generation: Long): Boolean {
     var acknowledged = false
     runBlocking {
       if (released || current.generation != generation) {
@@ -371,7 +371,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
   }
 
   /** A temporary override is owned by the native media lifetime, independently of Compose disposal. */
-  fun beginTemporarySpeed(token: Long, generation: Long) {
+  override fun beginTemporarySpeed(token: Long, generation: Long) {
     enqueue {
       if (released || !admissionEligible || liveStartedRecord()?.fileLoaded != true ||
         current.generation != generation || !current.isPlaying || current.paused) return@enqueue
@@ -386,7 +386,7 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
   }
 
-  fun endTemporarySpeed(token: Long) {
+  override fun endTemporarySpeed(token: Long) {
     enqueue { if (!released && temporarySpeed?.token == token) restoreTemporarySpeed() }
   }
 
@@ -399,11 +399,11 @@ class MpvPlayerHost(context: Context, private val config: PlayerHostConfig) : Pl
     }
   }
 
-  fun setPictureMode(generation: Long, mode: PictureMode) = changeFraming(generation) { select(mode) }
+  override fun setPictureMode(generation: Long, mode: PictureMode) = changeFraming(generation) { select(mode) }
 
-  fun previewPictureZoom(generation: Long, zoom: Float) = changeFraming(generation) { previewZoom(zoom) }
+  override fun previewPictureZoom(generation: Long, zoom: Float) = changeFraming(generation) { previewZoom(zoom) }
 
-  fun finishPictureZoom(generation: Long, commit: Boolean) = changeFraming(generation) { finishZoom(commit) }
+  override fun finishPictureZoom(generation: Long, commit: Boolean) = changeFraming(generation) { finishZoom(commit) }
 
   private fun changeFraming(generation: Long, change: PictureFramingSession.() -> Unit) = enqueue {
     if (released || shuttingDown || !admissionEligible || current.generation != generation ||

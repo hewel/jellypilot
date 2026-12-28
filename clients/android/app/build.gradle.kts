@@ -70,7 +70,10 @@ $paths</vector>
 }
 
 val brandAssets = tasks.register<BrandAssets>("prepareBrandAssets") {
-  from(rootProject.file("../../assets/ui/fonts")) { into("fonts") }
+  from(rootProject.file("../../assets/ui/fonts")) {
+    into("fonts")
+    exclude("MiSansVF.ttf", "MISANS-LICENSE.pdf")
+  }
   from(rootProject.file("../../assets/ui/icons/LICENSE")) { into("icons") }
   outputDirectory.set(layout.buildDirectory.dir("generated/brandAssets"))
   into(outputDirectory)
@@ -150,8 +153,18 @@ android {
     targetSdk = 37
     versionCode = providers.gradleProperty("jellypilot.versionCode").orElse("1").get().toInt()
     versionName = "2.2.2-android-preview"
-    ndk { abiFilters += "arm64-v8a" }
+    ndk { abiFilters += providers.environmentVariable("JELLYPILOT_ANDROID_ABI").orElse("arm64-v8a").get() }
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  }
+  flavorDimensions += "formFactor"
+  productFlavors {
+    create("phone") {
+      dimension = "formFactor"
+    }
+    create("tv") {
+      dimension = "formFactor"
+      applicationIdSuffix = ".tv"
+    }
   }
   buildFeatures { compose = true; buildConfig = true }
   compileOptions {
@@ -197,6 +210,7 @@ dependencies {
   implementation(libs.core.ktx)
   implementation(libs.coroutines.android)
   implementation(libs.media3.session)
+  implementation(libs.media3.ui)
   implementation(libs.coil.compose)
   implementation(libs.coil.network.okhttp)
   debugImplementation(libs.compose.ui.tooling)

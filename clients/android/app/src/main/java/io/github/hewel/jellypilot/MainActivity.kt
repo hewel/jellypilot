@@ -12,10 +12,10 @@ import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.hewel.jellypilot.ui.AppRoot
 import io.github.hewel.jellypilot.ui.Destination
 import io.github.hewel.jellypilot.ui.ThemePreference
 import io.github.hewel.jellypilot.ui.NativePlayerScreen
-import io.github.hewel.jellypilot.ui.PilotApp
 
 class MainActivity : AppCompatActivity() {
   private var browsingOrientation: Int? = null
@@ -48,7 +48,7 @@ class MainActivity : AppCompatActivity() {
           isAppearanceLightNavigationBars = !dark && !state.showPlayer
         }
       }
-      PilotApp(model) { NativePlayerScreen(model, model.player, model::back) }
+      AppRoot(model) { NativePlayerScreen(model, model.player, model::back) }
     }
   }
 
