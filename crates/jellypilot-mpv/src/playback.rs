@@ -47,7 +47,7 @@ const DIRECT_PLAYBACK_CACHE_OPTIONS: [(&str, &str); 8] = [
   ("cache-pause-initial", "cache-pause-initial=yes"),
   ("cache-pause-wait", "cache-pause-wait=3"),
 ];
-const MPV_FILE_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
+const MPV_FILE_LOAD_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// MPV process settings used when constructing a playback controller.
 #[derive(Default)]

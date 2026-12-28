@@ -45,8 +45,12 @@ pub struct Surface {
   pub data: DetailState,
   pub artwork: ImageCollection,
   pub(crate) season_menu_open: bool,
-  /// The Media Specifications track list currently open; at most one at a time.
+  /// The Media Specifications track picker currently open; at most one at a time.
   pub(crate) track_menu_open: Option<TrackMenu>,
+  /// User-selected audio stream index for the current detail item (passed to PlaybackIntent::Start).
+  pub(crate) selected_audio_stream_index: Option<i32>,
+  /// User-selected subtitle stream index (`Some(-1)` disables subtitles).
+  pub(crate) selected_subtitle_stream_index: Option<i32>,
   /// Season preselection requested by the navigation that opened the current
   /// detail item: (detail item id, originating season number). Consumed by the
   /// next load; a mismatched or stale request is dropped, never applied.
@@ -165,6 +169,16 @@ pub fn update(
       surface.track_menu_open = None;
       Task::none()
     }
+    DetailMessage::AudioTrackSelected(index) => {
+      surface.selected_audio_stream_index = Some(index);
+      surface.track_menu_open = None;
+      Task::none()
+    }
+    DetailMessage::SubtitleTrackSelected(index) => {
+      surface.selected_subtitle_stream_index = Some(index);
+      surface.track_menu_open = None;
+      Task::none()
+    }
     DetailMessage::Loaded { token, result } => {
       if surface.refresh_token == Some(token) {
         surface.refresh_token = None;
@@ -244,6 +258,8 @@ pub fn start_load(
   surface.cancel_collection_load();
   surface.season_menu_open = false;
   surface.track_menu_open = None;
+  surface.selected_audio_stream_index = None;
+  surface.selected_subtitle_stream_index = None;
   surface.refresh_token = None;
   surface.view_generation = next_view_generation();
   surface.view_item_id = item_id.map(str::to_owned);
@@ -1185,6 +1201,8 @@ pub(crate) fn leave_view(surface: &mut Surface, kernel: &mut Kernel) {
   surface.cancel_collection_load();
   surface.season_menu_open = false;
   surface.track_menu_open = None;
+  surface.selected_audio_stream_index = None;
+  surface.selected_subtitle_stream_index = None;
   surface.refresh_token = None;
   surface.view_generation = next_view_generation();
   surface.view_item_id = None;

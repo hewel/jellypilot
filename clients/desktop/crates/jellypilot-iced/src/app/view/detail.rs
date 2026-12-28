@@ -144,7 +144,7 @@ fn detail_ready<'a>(
       }
       DetailContent::Item(_) => {}
     }
-    if !is_boxset || !metadata.cast.is_empty() || !metadata.creators.is_empty() {
+    if !metadata.cast.is_empty() || !metadata.creators.is_empty() {
       page = page.push(
         (detail_section(
           cast_section(
@@ -1037,8 +1037,8 @@ fn spec_label<'a>(palette: &'static ThemePalette, label: String) -> Element<'a, 
   .boxed()
 }
 
-/// The audio or subtitle chip: a read-only track-list trigger summarizing the
-/// default (or first) track plus the count of other tracks of that type.
+/// The audio or subtitle chip: an interactive track picker summarizing the
+/// currently selected (or default) track plus the count of other tracks.
 fn track_chip<'a>(
   state: &'a State,
   menu: TrackMenu,
@@ -1049,7 +1049,12 @@ fn track_chip<'a>(
   if streams.is_empty() {
     return spec_label(palette, empty_label);
   }
-  let summary = track_summary(state.kernel.locale, streams);
+  let detail_surface = &state.full.as_ref().expect("FullUi required").detail;
+  let selected_index = match menu {
+    TrackMenu::Audio => detail_surface.selected_audio_stream_index,
+    TrackMenu::Subtitles => detail_surface.selected_subtitle_stream_index,
+  };
+  let summary = track_summary(state.kernel.locale, menu, streams, selected_index);
   let icon = match menu {
     TrackMenu::Audio => Icon::AudioTrack,
     TrackMenu::Subtitles => Icon::Subtitles,
@@ -1062,12 +1067,18 @@ fn track_chip<'a>(
         IconControlState::Disabled => palette.text.muted,
       };
       row![
-        icon_with_color(icon, IconSize::Custom(12.0), color),
+        icon_with_color(icon, IconSize::Custom(13.0), color),
         text(summary.clone())
-          .size(12)
+          .size(12.5)
+          .font(HEADING_FONT)
           .line_height(Pixels(16.0))
           .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
           .color(color),
+        icon_with_color(
+          Icon::ChevronDown,
+          IconSize::Custom(12.0),
+          color.scale_alpha(0.75)
+        ),
       ]
       .spacing(6)
       .align_y(Alignment::Center)
@@ -1075,22 +1086,22 @@ fn track_chip<'a>(
     },
     ButtonVariant::Pill,
   )
-  .padding([3, 8])
-  .min_height(40.0)
-  .radius(TOKENS.radii.md)
+  .padding([4, 12])
+  .min_height(36.0)
+  .radius(TOKENS.radii.full)
   .on_press(Message::Detail(DetailMessage::TrackMenuToggled(menu)));
-  let open = state
-    .full
-    .as_ref()
-    .expect("FullUi required")
-    .detail
-    .track_menu_open
-    == Some(menu);
+  let open = detail_surface.track_menu_open == Some(menu);
   // The popover still draws this content while its exit animation settles.
-  let content = scrollable(track_list(palette, state.kernel.locale, streams))
-    .smooth_scroll(false)
-    .height(Length::Fit.max(280.0))
-    .style(jellypilot_ui::theme::scrollable);
+  let content = scrollable(track_list(
+    palette,
+    state.kernel.locale,
+    menu,
+    streams,
+    selected_index,
+  ))
+  .smooth_scroll(false)
+  .height(Length::Fit.max(300.0))
+  .style(jellypilot_ui::theme::scrollable);
   jellypilot_ui::overlay::popover(
     trigger,
     content,
@@ -1104,49 +1115,152 @@ fn track_chip<'a>(
   )
 }
 
-/// The read-only track rows inside a specification popover: language, format
-/// and the file's default marker, without selection or playback controls.
+/// Interactive track rows inside the Audio/Subtitle specification popover.
 fn track_list<'a>(
   palette: &'static ThemePalette,
   locale: Localizer,
+  menu: TrackMenu,
   streams: &'a [VideoStreamInfo],
+  selected_index: Option<i32>,
 ) -> Element<'a, Message> {
+  let active_index = selected_index.or_else(|| {
+    streams
+      .iter()
+      .find(|stream| stream.is_default)
+      .or_else(|| streams.first())
+      .and_then(|stream| stream.index)
+  });
+
+  let make_option =
+    move |label: String, is_selected: bool, message: Option<Message>| -> Element<'a, Message> {
+      let mut inner = Row::<Element<'_, Message>>::new()
+        .spacing(TOKENS.spacing.s2)
+        .align_y(Alignment::Center)
+        .width(Fill)
+        .push(
+          text(label)
+            .size(12.5)
+            .font(if is_selected {
+              HEADING_FONT
+            } else {
+              jellypilot_ui::fonts::BODY_FONT
+            })
+            .line_height(Pixels(17.0))
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .color(if is_selected {
+              palette.colors.primary
+            } else {
+              palette.text.body
+            })
+            .width(Fill)
+            .boxed(),
+        );
+      if is_selected {
+        inner = inner.push(
+          icon_with_color(Icon::Check, IconSize::Custom(13.0), palette.colors.primary).boxed(),
+        );
+      }
+      iced::widget::button(inner)
+        .padding([8, 10])
+        .width(Fill)
+        .on_press_maybe(message)
+        .style(move |_theme, status| {
+          let hovered = matches!(
+            status,
+            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+          );
+          iced::widget::button::Style {
+            background: if is_selected {
+              Some(Background::Color(
+                palette.colors.primaryContainer.scale_alpha(0.55),
+              ))
+            } else if hovered {
+              Some(Background::Color(
+                palette.colors.onSurface.scale_alpha(0.08),
+              ))
+            } else {
+              None
+            },
+            border: iced::Border {
+              radius: TOKENS.radii.md.into(),
+              color: if is_selected {
+                palette.colors.primary.scale_alpha(0.45)
+              } else {
+                iced::Color::TRANSPARENT
+              },
+              width: if is_selected { 1.0 } else { 0.0 },
+              ..iced::Border::default()
+            },
+            ..iced::widget::button::Style::default()
+          }
+        })
+        .boxed()
+    };
+
   let mut rows = Column::<Element<'_, Message>>::new()
     .spacing(TOKENS.spacing.s1)
     .width(Fill);
+
+  if menu == TrackMenu::Subtitles {
+    let off_selected = selected_index == Some(-1);
+    rows = rows.push(make_option(
+      locale.text("common-off"),
+      off_selected,
+      Some(Message::Detail(DetailMessage::SubtitleTrackSelected(-1))),
+    ));
+  }
+
   for stream in streams {
-    let mut row = Row::<Element<'_, Message>>::new()
-      .spacing(TOKENS.spacing.s2)
-      .align_y(Alignment::Center)
-      .width(Fill);
-    row = row.push(
-      (text(track_label(locale, stream))
-        .size(12)
-        .line_height(Pixels(16.0))
-        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-        .color(palette.text.body)
-        .width(Fill))
-      .boxed(),
-    );
-    if stream.is_default {
-      row = row.push(
-        (text(locale.text("detail-default-track"))
-          .size(11)
-          .color(palette.text.metadata))
-        .boxed(),
-      );
-    }
-    rows = rows.push((row).boxed());
+    let is_selected = stream.index.is_some() && active_index == stream.index;
+    let message = stream.index.map(|idx| match menu {
+      TrackMenu::Audio => Message::Detail(DetailMessage::AudioTrackSelected(idx)),
+      TrackMenu::Subtitles => Message::Detail(DetailMessage::SubtitleTrackSelected(idx)),
+    });
+    rows = rows.push(make_option(
+      track_label(locale, stream),
+      is_selected,
+      message,
+    ));
   }
   rows.boxed()
 }
 
-/// One track's label: the server-formatted title when present, otherwise the
-/// composed language/codec/channel facts. Missing language is labeled unknown.
+fn friendly_codec_name(codec: &str) -> String {
+  match codec.trim().to_ascii_lowercase().as_str() {
+    "eac3" | "ec-3" => "Dolby Digital+".to_owned(),
+    "ac3" => "Dolby Digital".to_owned(),
+    "truehd" => "TrueHD".to_owned(),
+    "dts" => "DTS".to_owned(),
+    "aac" => "AAC".to_owned(),
+    "opus" => "Opus".to_owned(),
+    "flac" => "FLAC".to_owned(),
+    "subrip" | "srt" => "SRT".to_owned(),
+    "ass" | "ssa" => "ASS".to_owned(),
+    "hdmv_pgs_subtitle" | "pgssub" => "PGS".to_owned(),
+    "webvtt" | "vtt" => "VTT".to_owned(),
+    other => other.to_ascii_uppercase(),
+  }
+}
+
+/// Clean human-readable track label: prioritizes `Language · Codec · Layout`
+/// so noisy release-group URLs (`www.1TamilMV.de - [...]`) don't clutter chips
+/// or pickers.
 fn track_label(locale: Localizer, stream: &VideoStreamInfo) -> String {
   let language = nonempty(stream.language.as_deref())
     .map(|code| language_label(locale, code))
     .unwrap_or_else(|| locale.text("common-unknown"));
+  let mut details = Vec::new();
+  if let Some(codec) = nonempty(stream.codec.as_deref()) {
+    details.push(friendly_codec_name(codec));
+  }
+  if let Some(layout) = nonempty(stream.channel_layout.as_deref()) {
+    details.push(layout.to_owned());
+  } else if let Some(channels) = stream.channels {
+    details.push(locale.format("detail-channels", &[("count", channels.into())]));
+  }
+  if !details.is_empty() {
+    return format!("{language} · {}", details.join(" "));
+  }
   if let Some(title) = nonempty(stream.display_title.as_deref()) {
     return if nonempty(stream.language.as_deref()).is_some() {
       title.to_owned()
@@ -1154,26 +1268,25 @@ fn track_label(locale: Localizer, stream: &VideoStreamInfo) -> String {
       format!("{language} · {title}")
     };
   }
-  let mut values = vec![language];
-  if let Some(codec) = nonempty(stream.codec.as_deref()) {
-    values.push(codec.to_owned());
-  }
-  if let Some(layout) = nonempty(stream.channel_layout.as_deref()) {
-    values.push(layout.to_owned());
-  } else if let Some(channels) = stream.channels {
-    values.push(locale.format("detail-channels", &[("count", channels.into())]));
-  }
-  values.join(" ")
+  language
 }
 
-/// The chip summary: the explicitly default track when the source marks one,
-/// otherwise the first track in server order, plus the count of other tracks
-/// of the same type in this source.
-fn track_summary(locale: Localizer, streams: &[VideoStreamInfo]) -> String {
-  let summary = streams
-    .iter()
-    .find(|stream| stream.is_default)
-    .or_else(|| streams.first())
+/// The chip summary: the user's selected track when chosen, otherwise the
+/// default/first track, plus the count of other tracks of the same type.
+fn track_summary(
+  locale: Localizer,
+  menu: TrackMenu,
+  streams: &[VideoStreamInfo],
+  selected_index: Option<i32>,
+) -> String {
+  if menu == TrackMenu::Subtitles && selected_index == Some(-1) {
+    return locale.text("common-off");
+  }
+  let chosen = selected_index
+    .and_then(|idx| streams.iter().find(|stream| stream.index == Some(idx)))
+    .or_else(|| streams.iter().find(|stream| stream.is_default))
+    .or_else(|| streams.first());
+  let summary = chosen
     .map(|stream| track_label(locale, stream))
     .unwrap_or_default();
   let others = streams.len().saturating_sub(1);
@@ -2031,11 +2144,20 @@ fn resume_progress_label(locale: Localizer, episode: &VideoLibraryItem) -> Optio
 }
 
 fn playback_message(state: &State, item: Playable, position: PlaybackStartPosition) -> Message {
+  let selection = state
+    .full
+    .as_ref()
+    .map(|full| jellypilot_mpv::playback::PlaybackSelection {
+      media_source_id: None,
+      audio_stream_index: full.detail.selected_audio_stream_index,
+      subtitle_stream_index: full.detail.selected_subtitle_stream_index,
+    })
+    .unwrap_or_default();
   Message::Playback(PlaybackMessage::Intent(Box::new(PlaybackIntent::Start {
     item,
     position,
     intro: state.kernel.intro_availability(),
-    selection: Box::default(),
+    selection: Box::new(selection),
   })))
 }
 
@@ -2674,6 +2796,7 @@ mod tests {
         s.0.expect("track panel container")
       };
     let track = |title: &str, is_default| VideoStreamInfo {
+      index: Some(0),
       codec: Some("aac".into()),
       language: Some("eng".into()),
       channels: Some(2),
