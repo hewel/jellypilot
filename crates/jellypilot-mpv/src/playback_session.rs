@@ -1859,7 +1859,7 @@ impl AdjacentSlot {
 fn should_fetch_intro_ranges(availability: IntroAvailability, item_type: &str) -> bool {
   availability.mode != IntroSkipMode::Off
     && availability.skipper_available
-    && item_type == "Episode"
+    && matches!(item_type, "Episode" | "Movie")
 }
 
 fn manual_intro_skip_requested(messages: &[String]) -> bool {

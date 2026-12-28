@@ -19,6 +19,24 @@ use crate::variants::SurfaceVariant;
 /// Shared contour choice for ordinary rounded rectangle surfaces.
 pub const SURFACE_SMOOTHING: f32 = 0.6;
 
+/// Floating glass pill surface for the top navigation island.
+pub fn glass_island(theme: &Theme) -> container::Style {
+    let palette = palette(theme);
+    let colors = palette.colors;
+    container::Style {
+        background: Some(Background::Color(colors.surfaceContainer.scale_alpha(0.84))),
+        text_color: Some(colors.onSurface),
+        border: Border {
+            smoothing: 0.0,
+            radius: TOKENS.radii.full.into(),
+            color: colors.borderSubtle,
+            width: 1.0,
+        },
+        shadow: palette.shadows.raised_high.iced(),
+        ..container::Style::default()
+    }
+}
+
 /// Resolves a surface role to an iced container style.
 pub fn style(theme: &Theme, variant: SurfaceVariant) -> container::Style {
     let palette = palette(theme);

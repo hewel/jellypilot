@@ -38,7 +38,7 @@ const RAIL: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.22);
     clippy::disallowed_methods,
     reason = "embedded_player Catalog widget defines scoped cinema chrome colors"
 )]
-const BUFFERED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.35);
+const BUFFERED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.55);
 /// Intro/credit interval wash; Paper paints it at the buffered layer's value.
 #[expect(
     clippy::disallowed_methods,

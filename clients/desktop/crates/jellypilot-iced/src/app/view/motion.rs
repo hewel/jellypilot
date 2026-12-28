@@ -9,7 +9,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use iced::Element;
-use jellypilot_ui::tokens::TOKENS;
 use jellypilot_ui::widgets::motion;
 
 pub(crate) use jellypilot_ui::widgets::motion::Axis;
@@ -65,10 +64,10 @@ pub(crate) struct RetainedPlayerBar {
 
 /// Hover/press-scale surfaces: menus, dialogs, account surfaces, and
 /// player-control visibility.
-pub(crate) const SURFACE_DURATION: std::time::Duration = TOKENS.durations.ms200;
-/// Structural changes: page navigation, Sidebar collapse, grid reflow, Hero
-/// changes, and long-overview expansion.
-pub(crate) const STRUCTURAL_DURATION: std::time::Duration = TOKENS.durations.ms300;
+pub(crate) const SURFACE_DURATION: std::time::Duration = std::time::Duration::from_millis(240);
+/// Structural changes: page navigation, grid reflow, Hero crossfades, and
+/// long-overview expansion.
+pub(crate) const STRUCTURAL_DURATION: std::time::Duration = std::time::Duration::from_millis(350);
 
 /// A stable key for the current page so `motion::transition` animates only
 /// real navigation, never data refreshes on the same destination.

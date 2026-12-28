@@ -91,6 +91,8 @@ struct State {
   image: Option<Identity>,
   grid_epoch: Option<(u64, u64)>,
   inventory: Option<Inventory>,
+  dirty: bool,
+  last_viewport: Option<Rectangle>,
 }
 
 struct Observer<'a> {
@@ -116,6 +118,8 @@ impl Widget<Message, Theme, iced::Renderer> for Observer<'_> {
       image: self.image.clone(),
       grid_epoch: self.grid_epoch,
       inventory: None,
+      dirty: true,
+      last_viewport: None,
     })
   }
 
@@ -126,6 +130,7 @@ impl Widget<Message, Theme, iced::Renderer> for Observer<'_> {
       _ => state.image = self.image.clone(),
     }
     state.grid_epoch = self.grid_epoch;
+    state.dirty = true;
     tree.diff_children(std::slice::from_mut(&mut self.content));
   }
 
@@ -139,6 +144,7 @@ impl Widget<Message, Theme, iced::Renderer> for Observer<'_> {
     renderer: &iced::Renderer,
     limits: &layout::Limits,
   ) {
+    tree.state.downcast_mut::<State>().dirty = true;
     self.content.layout(&mut tree.children[0], renderer, limits);
     tree.size = tree.children[0].size;
     tree.children[0].translation = iced::Vector::ZERO;
@@ -167,8 +173,26 @@ impl Widget<Message, Theme, iced::Renderer> for Observer<'_> {
       let state = tree.state.downcast_mut::<State>();
       if !self.active {
         state.inventory = None;
+        state.dirty = true;
+        state.last_viewport = None;
         return;
       }
+      let is_redraw = matches!(
+        event,
+        Event::Window(iced::window::Event::RedrawRequested(_))
+      );
+      if !is_redraw || state.last_viewport != Some(*viewport) {
+        state.dirty = true;
+      }
+      if !state.dirty {
+        return;
+      }
+      // Keep dirty across non-redraw input events so the following
+      // RedrawRequested still observes scroll/layout updates applied on redraw.
+      if is_redraw {
+        state.dirty = false;
+      }
+      state.last_viewport = Some(*viewport);
       let inventory = state.inventory.get_or_insert_default();
       inventory.begin();
       self.content.operate(

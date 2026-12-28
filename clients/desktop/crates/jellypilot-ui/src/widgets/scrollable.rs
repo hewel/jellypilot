@@ -6,28 +6,25 @@ use iced::{Background, Border, Color, Theme};
 use crate::tokens::{palette, SemanticColors, ThemePalette, TOKENS};
 
 /// Resolves a scrollable interaction status to JellyPilot scrollbar chrome.
+/// Scrollbars auto-hide when idle (`Status::Active`) and appear smoothly on
+/// hover or drag.
 pub fn style(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
     let palette = palette(theme);
+    let visible = !matches!(status, scrollable::Status::Active { .. });
     let (horizontal_interactive, vertical_interactive) = axis_interactions(status);
 
     scrollable::Style {
         container: Default::default(),
-        vertical_rail: rail(palette.colors, vertical_interactive),
-        horizontal_rail: rail(palette.colors, horizontal_interactive),
-        gap: Some(Background::Color(with_alpha(
-            palette.colors.surfaceContainerLowest,
-            0.4,
-        ))),
+        vertical_rail: rail(palette.colors, visible, vertical_interactive),
+        horizontal_rail: rail(palette.colors, visible, horizontal_interactive),
+        gap: None,
         auto_scroll: auto_scroll(palette),
     }
 }
 
-fn rail(colors: SemanticColors, is_interactive: bool) -> scrollable::Rail {
+fn rail(colors: SemanticColors, visible: bool, is_interactive: bool) -> scrollable::Rail {
     scrollable::Rail {
-        background: Some(Background::Color(with_alpha(
-            colors.surfaceContainerLowest,
-            0.4,
-        ))),
+        background: None,
         border: Border {
             smoothing: 0.0,
             radius: TOKENS.radii.full.into(),
@@ -35,12 +32,12 @@ fn rail(colors: SemanticColors, is_interactive: bool) -> scrollable::Rail {
             width: 0.0,
         },
         scroller: scrollable::Scroller {
-            background: Background::Color(scroller_background(colors, is_interactive)),
+            background: Background::Color(scroller_background(colors, visible, is_interactive)),
             border: Border {
                 smoothing: 0.0,
                 radius: TOKENS.radii.full.into(),
                 color: Color::TRANSPARENT,
-                width: 2.0,
+                width: 0.0,
             },
         },
     }
@@ -68,11 +65,13 @@ fn axis_interactions(status: scrollable::Status) -> (bool, bool) {
     }
 }
 
-fn scroller_background(colors: SemanticColors, is_interactive: bool) -> Color {
-    if is_interactive {
-        colors.outline
+fn scroller_background(colors: SemanticColors, visible: bool, is_interactive: bool) -> Color {
+    if !visible {
+        Color::TRANSPARENT
+    } else if is_interactive {
+        with_alpha(colors.onSurface, 0.55)
     } else {
-        colors.outlineVariant
+        with_alpha(colors.onSurface, 0.26)
     }
 }
 

@@ -63,6 +63,9 @@ pub fn view(state: &State) -> Element<'_, AppMessage> {
   if let Some(overlay) = super::saved_browse::overlay(state) {
     layers.push((overlay).boxed());
   }
+  if let Some(loading) = crate::app::view::player::starting_indicator(state) {
+    layers.push(loading);
+  }
   iced::widget::Stack::with_children(layers)
     .width(Fill)
     .height(Fill)
@@ -144,12 +147,28 @@ fn browse_view(state: &State) -> Element<'_, AppMessage> {
     })
     .width(Fill)
     .height(Fill);
+  let is_hero_page = matches!(
+    state.shell.destination,
+    Destination::Home | Destination::Detail(_)
+  );
+  let ambient_bg = crate::app::view::hero_morph::backdrop(
+    crate::app::view::shell::ambient_backdrop_handle(state),
+    if is_hero_page { 0.35 } else { 1.0 },
+    is_hero_page,
+  );
   observe_images(
-    container(row![rail(state, scale), content].height(Fill).width(Fill))
-      .style(style::canvas)
+    container(
+      stack![
+        ambient_bg,
+        row![rail(state, scale), content].height(Fill).width(Fill),
+      ]
       .width(Fill)
-      .height(Fill)
-      .boxed(),
+      .height(Fill),
+    )
+    .style(style::canvas)
+    .width(Fill)
+    .height(Fill)
+    .boxed(),
     state.images_active(),
   )
 }

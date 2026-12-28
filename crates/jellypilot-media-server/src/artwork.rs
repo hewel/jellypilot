@@ -20,10 +20,10 @@ use crate::{
 };
 
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-pub const MAX_CACHED_BYTES: usize = 32 * 1024 * 1024;
-pub const MAX_CACHED_ENTRIES: usize = 256;
-pub const MAX_RASTER_CACHED_BYTES: usize = 64 * 1024 * 1024;
-pub const MAX_RASTER_CACHED_ENTRIES: usize = 512;
+pub const MAX_CACHED_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_CACHED_ENTRIES: usize = 160;
+pub const MAX_RASTER_CACHED_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_RASTER_CACHED_ENTRIES: usize = 256;
 pub const MAX_ACTIVE_LOADS: usize = 24;
 pub const MAX_ACTIVE_BYTES: usize = 384 * 1024 * 1024;
 pub const DECODE_PIXEL_BUFFER_RESERVATIONS: usize = 2;
@@ -243,8 +243,8 @@ impl ArtworkSizeClass {
   #[must_use]
   pub const fn target_box(self) -> (u32, u32) {
     match self {
-      Self::Card => (400, 600),
-      Self::Hero => (440, 660),
+      Self::Card => (560, 600),
+      Self::Hero => (600, 660),
       Self::Backdrop => (1920, 1920),
       Self::Avatar => (128, 128),
     }
@@ -439,7 +439,11 @@ fn decode_raster_with_derived(
   // `thumbnail` scales to fill the box even for smaller images; skip it to
   // keep the downsample shrink-only.
   let sized = if decoded.width() > target_width || decoded.height() > target_height {
-    decoded.thumbnail(target_width, target_height)
+    decoded.resize(
+      target_width,
+      target_height,
+      image::imageops::FilterType::Triangle,
+    )
   } else {
     decoded
   };
