@@ -246,9 +246,13 @@ pub enum DetailMessage {
   SeasonMenuToggled,
   SeasonMenuDismissed,
   SeasonSelected(String),
-  /// Toggles the read-only track list anchored to a Media Specifications chip.
+  /// Toggles the track picker anchored to a Media Specifications chip.
   TrackMenuToggled(super::state::TrackMenu),
   TrackMenuDismissed,
+  /// Preselects an audio stream index for the current detail item before playback.
+  AudioTrackSelected(i32),
+  /// Preselects a subtitle stream index (`-1` disables subtitles) before playback.
+  SubtitleTrackSelected(i32),
   /// Opens the loaded episode's parent series through normal navigation.
   OpenSeries,
   Loaded {
