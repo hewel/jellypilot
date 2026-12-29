@@ -124,6 +124,7 @@ fn bindings() -> Result<()> {
 
 fn rust(release: bool) -> Result<()> {
   let toolchain = toolchain::resolve()?;
+  let spec = toolchain::active_abi();
   let mut command = process::cargo();
   command.args([
     "build",
@@ -133,7 +134,7 @@ fn rust(release: bool) -> Result<()> {
     "--package",
     FFI_PACKAGE,
     "--target",
-    RUST_TARGET,
+    spec.rust_target,
   ]);
   if release {
     // Scope size tuning to the Android cdylib. Gradle archives the line tables
@@ -148,20 +149,22 @@ fn rust(release: bool) -> Result<()> {
     &toolchain.llvm_bin_dir,
     &format!("{}-clang", toolchain.clang_triple),
   );
+  let target_env = spec.rust_target.replace('-', "_");
+  let target_upper = target_env.to_ascii_uppercase();
   command
-    .env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", &clang)
-    .env("CC_aarch64_linux_android", &clang)
+    .env(format!("CARGO_TARGET_{target_upper}_LINKER"), &clang)
+    .env(format!("CC_{target_env}"), &clang)
     .env(
-      "AR_aarch64_linux_android",
+      format!("AR_{target_env}"),
       toolchain::executable(&toolchain.llvm_bin_dir, "llvm-ar"),
     )
     .env(
-      "RANLIB_aarch64_linux_android",
+      format!("RANLIB_{target_env}"),
       toolchain::executable(&toolchain.llvm_bin_dir, "llvm-ranlib"),
     );
   process::run(&mut command)?;
   let built = target_dir()
-    .join(RUST_TARGET)
+    .join(spec.rust_target)
     .join(if release { "release" } else { "debug" })
     .join(FFI_LIBRARY);
   toolchain::require_file(
@@ -177,8 +180,13 @@ fn rust(release: bool) -> Result<()> {
 
 fn mpv() -> Result<()> {
   crate::android_mpv::build()?;
-  toolchain::require_file(&toolchain::artifact_root().join("lib/libmpv.so"),
-    "The native pipeline finished without producing libmpv.so; inspect target/android/mpv/arm64-v8a/manifest.json.")
+  let abi = toolchain::active_abi().abi;
+  toolchain::require_file(
+    &toolchain::artifact_root().join("lib/libmpv.so"),
+    &format!(
+      "The native pipeline finished without producing libmpv.so; inspect target/android/mpv/{abi}/manifest.json."
+    ),
+  )
 }
 
 fn gradle(toolchain: &toolchain::Toolchain, task: &str) -> Result<()> {

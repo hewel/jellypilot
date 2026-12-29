@@ -8,12 +8,14 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import androidx.core.content.ContextCompat
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.view.Surface
+import androidx.media3.common.text.Cue
 import androidx.media3.session.MediaSession
 import io.github.hewel.jellypilot.player.*
 import java.io.File
@@ -33,6 +35,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
@@ -96,7 +99,12 @@ internal class NativePlayback(
   private val opening = AtomicReference<CancellationSignal?>()
   private val surfaceLock = Any()
   private var surfaceEpoch = 0L
-  @Volatile private var host: MpvPlayerHost? = null
+  val useHardwareExoPlayer: Boolean =
+    application.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+  @Volatile private var host: PlayerHost? = null
+  private val emptyCues = MutableStateFlow<List<Cue>>(emptyList())
+  val subtitleCues: StateFlow<List<Cue>>
+    get() = (host as? ExoPlayerHost)?.subtitleCues ?: emptyCues
   private var mediaSession: MediaSession? = null
   // A replacement owner can initialize before the previous main-thread session has released.
   private val mediaSessionId = "jellypilot-${UUID.randomUUID()}"
@@ -220,9 +228,15 @@ internal class NativePlayback(
           val directory = File(application.cacheDir, "mpv").apply { mkdirs() }
           // Visibility pauses explicitly; account admission must not pause the
           // current session before protected credential deletion succeeds.
-          val created = MpvPlayerHost(application, PlayerHostConfig(
-            directory.path, exportTrustRoots(directory).path, pauseWhenIneligible = false,
-          ))
+          val created: PlayerHost = if (useHardwareExoPlayer) {
+            ExoPlayerHost(application, PlayerHostConfig(
+              directory.path, tlsCaFile = null, pauseWhenIneligible = false,
+            ))
+          } else {
+            MpvPlayerHost(application, PlayerHostConfig(
+              directory.path, exportTrustRoots(directory).path, pauseWhenIneligible = false,
+            ))
+          }
           created.setAdmissionEligible(false)
           created.addListener(listener)
           synchronized(surfaceLock) { host = created }
@@ -307,11 +321,13 @@ internal class NativePlayback(
       beforeResume()
       accepted = resumeMedia(stillCurrent = current)
       return accepted
-    } catch (_: TimeoutCancellationException) {
+    } catch (e: TimeoutCancellationException) {
+      android.util.Log.e("NativePlayback", "startMedia timed out", e)
       return false
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
       throw cancelled
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      android.util.Log.e("NativePlayback", "startMedia failed", e)
       return false
     } finally {
       if (!accepted) retireMedia()
@@ -359,14 +375,15 @@ internal class NativePlayback(
           mutableError.value = application.localizedString(R.string.player_audio_focus_denied)
           submitted.completeExceptionally(IllegalStateException("Audio focus was denied"))
         }
-      } catch (_: Exception) {
+      } catch (e: Exception) {
+        android.util.Log.e("NativePlayback", "loadMedia rejected", e)
         retire(epoch)
-        submitted.completeExceptionally(IllegalStateException("Player rejected the media load"))
+        submitted.completeExceptionally(IllegalStateException("Player rejected the media load", e))
       }
     }
     if (!queued) error("Player is closed")
     return try {
-      val loaded = withTimeout(30_000) { submitted.await() }
+      val loaded = withTimeout(45_000) { submitted.await() }
       check(stillCurrent() && admissionEligible) { "Playback admission changed" }
       loaded
     }

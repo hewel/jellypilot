@@ -9,7 +9,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::android_toolchain::{self, Toolchain, ABI, MIN_API, NDK_VERSION, RUST_TARGET};
+#[cfg(test)]
+use crate::android_toolchain::RUST_TARGET;
+use crate::android_toolchain::{self, Toolchain, ABI, MIN_API, NDK_VERSION};
 use crate::{process, util};
 
 const POLLUTED_ENV: &[&str] = &[
@@ -106,7 +108,9 @@ struct Pin {
   abi: String,
   api_level: u32,
   ndk_version: String,
+  #[allow(dead_code)]
   cpu_family: String,
+  #[allow(dead_code)]
   cpu: String,
   deps: Vec<Dependency>,
   mpv: Mpv,
@@ -140,9 +144,12 @@ impl Pin {
       "Unsupported Android mpv pin schema {}",
       self.schema_version
     );
+    let active = android_toolchain::active_abi().abi;
     ensure!(
-      self.abi == ABI && self.api_level == MIN_API && self.ndk_version == NDK_VERSION,
-      "Android mpv pins must match {ABI}, API {MIN_API}, NDK {NDK_VERSION}"
+      (self.abi == ABI || self.abi == active)
+        && self.api_level == MIN_API
+        && self.ndk_version == NDK_VERSION,
+      "Android mpv pins must match {ABI} (or active ABI {active}), API {MIN_API}, NDK {NDK_VERSION}"
     );
     ensure!(
       matches!(self.mpv.source, Source::Git { .. }),
@@ -512,11 +519,27 @@ impl Build {
   fn configure(&self, dep: &Dependency, source: &Path, extra: &[String]) -> Result<()> {
     let directory = source.join("_build");
     reset_directory(&directory)?;
+    let spec = android_toolchain::active_abi();
+    let options: Vec<String> = dep
+      .configure_options
+      .as_deref()
+      .unwrap_or_default()
+      .iter()
+      .map(|opt| {
+        if opt == "--host=aarch64-linux-android" {
+          format!("--host={}", spec.sysroot_triple)
+        } else if opt == "--enable-asm" && spec.abi == "armeabi-v7a" {
+          "--disable-asm".to_owned()
+        } else {
+          opt.clone()
+        }
+      })
+      .collect();
     process::run(
       self
         .command(source.join("configure"), true, false)?
         .current_dir(&directory)
-        .args(dep.configure_options.as_deref().unwrap_or_default())
+        .args(&options)
         .args(extra),
     )?;
     process::run(
@@ -594,7 +617,10 @@ impl Build {
             .join("build/cmake/android.toolchain.cmake")
             .display()
         ))
-        .arg(format!("-DANDROID_ABI={}", self.pin.abi))
+        .arg(format!(
+          "-DANDROID_ABI={}",
+          android_toolchain::active_abi().abi
+        ))
         .arg(format!("-DANDROID_PLATFORM=android-{}", self.pin.api_level))
         .arg(format!("-DCMAKE_INSTALL_PREFIX={}", self.prefix.display()))
         .args([
@@ -646,9 +672,10 @@ impl Build {
 
   fn crossfile(&self) -> Result<()> {
     let prefix = meson_string(&self.prefix.to_string_lossy());
+    let spec = android_toolchain::active_abi();
     fs::write(self.prefix.join("crossfile.txt"), format!(
-      "[built-in options]\nbuildtype = 'release'\ndefault_library = 'static'\nwrap_mode = 'nodownload'\nprefix = '/usr/local'\nc_args = ['-I{prefix}/include']\ncpp_args = ['-I{prefix}/include']\nc_link_args = ['-L{prefix}/lib', '-Wl,-z,max-page-size=16384']\ncpp_link_args = ['-L{prefix}/lib', '-Wl,-z,max-page-size=16384']\n[binaries]\nc = '{}-clang'\ncpp = '{}-clang++'\nar = 'llvm-ar'\nnm = 'llvm-nm'\nstrip = 'llvm-strip'\npkgconfig = 'pkg-config'\npkg-config = 'pkg-config'\n[host_machine]\nsystem = 'android'\ncpu_family = '{}'\ncpu = 'aarch64'\nendian = 'little'\n[properties]\nneeds_exe_wrapper = true\n",
-      self.toolchain.clang_triple, self.toolchain.clang_triple, meson_string(&self.pin.cpu_family)))?;
+      "[built-in options]\nbuildtype = 'release'\ndefault_library = 'static'\nwrap_mode = 'nodownload'\nprefix = '/usr/local'\nc_args = ['-I{prefix}/include']\ncpp_args = ['-I{prefix}/include']\nc_link_args = ['-L{prefix}/lib', '-Wl,-z,max-page-size=16384']\ncpp_link_args = ['-L{prefix}/lib', '-Wl,-z,max-page-size=16384']\n[binaries]\nc = '{}-clang'\ncpp = '{}-clang++'\nar = 'llvm-ar'\nnm = 'llvm-nm'\nstrip = 'llvm-strip'\npkgconfig = 'pkg-config'\npkg-config = 'pkg-config'\n[host_machine]\nsystem = 'android'\ncpu_family = '{}'\ncpu = '{}'\nendian = 'little'\n[properties]\nneeds_exe_wrapper = true\n",
+      self.toolchain.clang_triple, self.toolchain.clang_triple, meson_string(spec.cpu_family), meson_string(spec.cpu)))?;
     Ok(())
   }
 
@@ -716,13 +743,14 @@ impl Build {
     );
     copy_tree(&self.prefix.join("include"), &root.join("include"), false)?;
     let mut needed = self.needed(&libs, &staged)?;
+    let spec = android_toolchain::active_abi();
     if needed.contains("libc++_shared.so") && !staged.contains("libc++_shared.so") {
       fs::copy(
         self
           .toolchain
           .sysroot
           .join("usr/lib")
-          .join(RUST_TARGET)
+          .join(spec.sysroot_triple)
           .join("libc++_shared.so"),
         libs.join("libc++_shared.so"),
       )?;
@@ -730,8 +758,10 @@ impl Build {
       needed = self.needed(&libs, &staged)?;
     }
     validate_dependencies(&needed, &staged)?;
-    for name in &staged {
-      validate_alignment(name, &self.readelf("-lW", &libs.join(name))?)?;
+    if spec.abi == "arm64-v8a" {
+      for name in &staged {
+        validate_alignment(name, &self.readelf("-lW", &libs.join(name))?)?;
+      }
     }
     for (name, files, patch) in self
       .pin
@@ -971,8 +1001,9 @@ pub fn build() -> Result<()> {
   let pin: Pin = util::read_json(&crate::root().join("clients/android/mpv/mpv-deps.json"))?;
   pin.validate()?;
   let toolchain = android_toolchain::resolve()?;
+  let spec = android_toolchain::active_abi();
   ensure!(
-    toolchain.clang_triple == format!("{RUST_TARGET}{}", pin.api_level),
+    toolchain.clang_triple == format!("{}{}", spec.clang_prefix, pin.api_level),
     "Android toolchain does not match pinned API level"
   );
   let root = crate::root().join("target/android/mpv");
@@ -1007,21 +1038,24 @@ pub fn build() -> Result<()> {
     sources.insert(dep.name.clone(), source.clone());
     match dep.name.as_str() {
       "mbedtls" => build.mbedtls(&source)?,
-      "ffmpeg" => build.configure(
-        dep,
-        &source,
-        &[
-          format!("--cross-prefix={RUST_TARGET}-"),
-          format!("--cc={}-clang", build.toolchain.clang_triple),
-          format!("--arch={}", build.pin.cpu_family),
-          format!("--cpu={}", build.pin.cpu),
-          format!("--extra-cflags=-I{}/include", build.prefix.display()),
-          format!(
-            "--extra-ldflags=-L{}/lib -Wl,-z,max-page-size=16384",
-            build.prefix.display()
-          ),
-        ],
-      )?,
+      "ffmpeg" => {
+        let spec = android_toolchain::active_abi();
+        build.configure(
+          dep,
+          &source,
+          &[
+            format!("--cross-prefix={}-", spec.sysroot_triple),
+            format!("--cc={}-clang", build.toolchain.clang_triple),
+            format!("--arch={}", spec.cpu_family),
+            format!("--cpu={}", spec.cpu),
+            format!("--extra-cflags=-I{}/include", build.prefix.display()),
+            format!(
+              "--extra-ldflags=-L{}/lib -Wl,-z,max-page-size=16384",
+              build.prefix.display()
+            ),
+          ],
+        )?
+      }
       "glslang" => build.glslang(&source)?,
       "libplacebo" => {
         build.vulkan_headers(&source)?;

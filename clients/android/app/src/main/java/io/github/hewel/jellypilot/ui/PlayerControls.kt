@@ -58,13 +58,34 @@ internal fun PlayerFullControls(
   BoxWithConstraints(Modifier.fillMaxSize()) {
     val reflow = playerControlsReflow(maxWidth, maxHeight, density.fontScale)
     val gutter = if (maxWidth >= 960.dp) 24.dp else 16.dp
+    val identity: @Composable (Modifier) -> Unit = { modifier ->
+      val cleanTitle = cleanMediaName(playback?.title ?: stringResource(R.string.player))
+      Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (playback?.logo != null) {
+          MediaLogo(playback.logo, cleanTitle, Modifier, 160.dp, 40.dp)
+        } else {
+          Text(cleanTitle,
+            style = phoneChromeTextStyle(MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, lineHeight = 22.sp)),
+            color = PilotPlayerTokens.foreground,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        playback?.episodeLabel?.let {
+          Text(cleanMediaName(it), style = phoneChromeTextStyle(MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp)),
+            color = PilotPlayerTokens.phoneMeta,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+      }
+    }
     val top: @Composable () -> Unit = {
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = back, modifier = Modifier.size(48.dp)) {
           PhoneChromeIcon(R.drawable.ic_chevron_left, stringResource(R.string.close_player), Modifier.size(24.dp))
         }
-        more()
+        identity(Modifier.weight(1f))
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+          more()
+        }
       }
     }
     val bottom: @Composable () -> Unit = {
@@ -74,25 +95,10 @@ internal fun PlayerFullControls(
           .padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        val identity: @Composable (Modifier) -> Unit = { modifier ->
-          Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(playback?.title ?: stringResource(R.string.player),
-              style = phoneChromeTextStyle(MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp, lineHeight = 26.sp)),
-              color = PilotPlayerTokens.foreground,
-              maxLines = 1, overflow = TextOverflow.Ellipsis)
-            playback?.episodeLabel?.let {
-              Text(it, style = phoneChromeTextStyle(MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp)),
-                color = PilotPlayerTokens.phoneMeta,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-          }
-        }
         if (reflow) {
-          identity(Modifier.fillMaxWidth())
           FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) { panels() }
-        } else Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
+        } else Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.End,
           verticalAlignment = Alignment.CenterVertically) {
-          identity(Modifier.weight(1f))
           Row(Modifier.offset(x = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) { panels() }
         }
@@ -146,6 +152,33 @@ private fun PhoneTransport(snapshot: PlayerSnapshot, ready: Boolean, playPause: 
       }
     }
   }
+}
+
+private val RELEASE_TAGS = setOf(
+  "2160P", "1080P", "720P", "480P", "4K", "UHD", "WEB-DL", "WEBDL", "WEBRIP",
+  "BLURAY", "BDRIP", "BRRIP", "DVDRIP", "HDTV", "HDR", "HDR10", "HDR10+",
+  "DV", "DOVI", "HEVC", "X265", "H265", "X264", "H264", "AV1", "DSNP", "NF",
+  "AMZN", "ATVP", "HMAX", "DDP5", "ATMOS", "AAC", "EAC3", "REMUX",
+)
+
+internal fun cleanMediaName(raw: String): String {
+  val trimmed = raw.trim()
+  val noExt = trimmed.removeSuffix(".mkv").removeSuffix(".mp4").removeSuffix(".avi").removeSuffix(".m4v")
+  val dotCount = noExt.count { it == '.' }
+  val looksLikeFilename = (dotCount >= 2 && !noExt.contains(' ')) ||
+    noExt.contains("2160p") || noExt.contains("1080p") || noExt.contains("720p") ||
+    noExt.contains("WEB-DL") || noExt.contains("WEBRip") || noExt.contains("BluRay") || noExt.contains("HDR10")
+  if (!looksLikeFilename) return trimmed
+  val kept = mutableListOf<String>()
+  for (token in noExt.replace('.', ' ').replace('_', ' ').split(Regex("\\s+"))) {
+    if (token.isEmpty()) continue
+    val upper = token.uppercase()
+    val isEpisodeCode = upper.startsWith("S") && upper.length >= 5 && upper.substring(1).contains('E') &&
+      upper.substring(1).all { it.isDigit() || it == 'E' }
+    if (upper in RELEASE_TAGS || token.startsWith("[") || isEpisodeCode) break
+    kept += token
+  }
+  return kept.joinToString(" ").trim().ifEmpty { trimmed }
 }
 
 @Composable
