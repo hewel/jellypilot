@@ -5788,7 +5788,6 @@ fn map_jellyfin_video_media_info(item: &jellyfin_api::models::BaseItemDto) -> Vi
 
 fn map_jellyfin_video_stream_info(stream: &jellyfin_api::models::MediaStream) -> VideoStreamInfo {
   VideoStreamInfo {
-    index: stream.index,
     codec: stream.codec.clone().flatten(),
     language: stream.language.clone().flatten(),
     channels: stream.channels.flatten().and_then(nonnegative_u32),
@@ -7271,7 +7270,6 @@ fn map_emby_video_media_info(item: &emby_api::models::BaseItemDto) -> VideoMedia
 
 fn map_emby_video_stream_info(stream: &emby_api::models::MediaStream) -> VideoStreamInfo {
   VideoStreamInfo {
-    index: stream.index,
     codec: stream.codec.clone(),
     language: stream.language.clone(),
     channels: stream.channels.flatten().and_then(nonnegative_u32),

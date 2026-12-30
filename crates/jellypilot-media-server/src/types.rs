@@ -426,9 +426,6 @@ pub struct VideoMediaInfo {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoStreamInfo {
-  /// Provider stream index used to preselect a track before playback starts.
-  #[serde(default)]
-  pub index: Option<i32>,
   pub codec: Option<String>,
   pub language: Option<String>,
   /// Audio channel count; absent for subtitles.
