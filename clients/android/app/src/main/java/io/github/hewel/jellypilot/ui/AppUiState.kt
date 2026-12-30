@@ -109,6 +109,7 @@ internal data class SkippedSegmentUi(val id: Long, val fromSeconds: Double, val 
 internal data class PlaybackUi(
   val title: String,
   val episodeLabel: String? = null,
+  val logo: ArtworkUi? = null,
   val queue: List<MediaUi> = emptyList(),
   val queueHasMore: Boolean = false,
   val queueLoading: Boolean = false,

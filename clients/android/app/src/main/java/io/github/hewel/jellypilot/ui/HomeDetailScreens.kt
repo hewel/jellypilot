@@ -2,8 +2,11 @@
 
 package io.github.hewel.jellypilot.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,10 +23,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
@@ -198,7 +203,7 @@ internal fun DetailIntro(
       val context = if (playback !== detail) heroPlaybackCaption(playback, includeEpisodeTitle = true) else remainingTime(detail)
       context?.let { Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium) }
       CinemaPlayActions(detail, playback, enabled, actions.play, actions.favorite, actions.watchlist,
-        progressEdge = false, compactLabel = !wide)
+        progressEdge = false, compactLabel = !wide, playTranscode = actions.playTranscode)
     }
     if (showStatus) {
       DetailWatchStatus(detail, playback, enabled, actions, Modifier.heroWash(atmosphere) {
@@ -286,12 +291,27 @@ internal fun CinemaIconButton(
 ) {
   val frosted = !circle && MaterialTheme.colorScheme.background.luminance() > 0.5f
   val ink = tint ?: if (frosted) MaterialTheme.colorScheme.onSurface else Color.White
-  FilledIconButton(onClick, modifier.size(48.dp), enabled = enabled, shape = if (circle) CircleShape else MaterialTheme.shapes.medium,
+  var focused by remember { mutableStateOf(false) }
+  val focusScale by animateFloatAsState(if (focused) 1.07f else 1f, tween(130), label = "cinemaIconScale")
+  val shape = if (circle) CircleShape else MaterialTheme.shapes.medium
+  FilledIconButton(
+    onClick,
+    modifier
+      .graphicsLayer {
+        scaleX = focusScale
+        scaleY = focusScale
+      }
+      .onFocusChanged { focused = it.isFocused }
+      .then(if (focused) Modifier.border(2.5.dp, Color.White, shape) else Modifier)
+      .size(48.dp),
+    enabled = enabled,
+    shape = shape,
     colors = IconButtonDefaults.filledIconButtonColors(
-      containerColor = if (circle) Color.Black.copy(alpha = 0.6f) else Color.White.copy(alpha = if (frosted) 0.71f else 0.08f),
+      containerColor = if (focused) Color.White.copy(alpha = 0.28f) else if (circle) Color.Black.copy(alpha = 0.6f) else Color.White.copy(alpha = if (frosted) 0.71f else 0.08f),
       contentColor = ink, disabledContainerColor = Color.White.copy(alpha = if (frosted) 0.42f else 0.04f),
       disabledContentColor = ink.copy(alpha = 0.45f),
-    )) { PilotIcon(icon, label) }
+    ),
+  ) { PilotIcon(icon, label) }
 }
 
 @Composable
@@ -299,7 +319,10 @@ internal fun CinemaPlayActions(
   item: MediaUi, playback: MediaUi, enabled: Boolean, play: (String, Boolean) -> Unit,
   setFavorite: (String, Boolean) -> Unit, setWatchlist: (String, Boolean) -> Unit,
   progressEdge: Boolean, compactLabel: Boolean = true,
+  playTranscode: ((String, Boolean) -> Unit)? = null,
 ) {
+  var showPlaybackMode by remember { mutableStateOf(false) }
+  val targetId = item.playTargetId ?: item.id
   Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     val playable = item.playable && playback.playable && enabled
@@ -308,8 +331,14 @@ internal fun CinemaPlayActions(
       if (playback.playable == playable && playback.updating == updating) playback
       else playback.copy(playable = playable, updating = updating)
     }
-    PlayAction(action, Modifier.weight(1f), progressEdge = progressEdge, compactLabel = compactLabel) {
-      play(item.playTargetId ?: item.id, playback.played)
+    PlayAction(
+      item = action,
+      modifier = Modifier.weight(1f),
+      progressEdge = progressEdge,
+      compactLabel = compactLabel,
+      onLongClick = if (playTranscode != null) ({ showPlaybackMode = true }) else null,
+    ) {
+      play(targetId, playback.played)
     }
     val available = item.collectionActionsAvailable
     val collectionEnabled = enabled && available && !item.updating
@@ -322,6 +351,14 @@ internal fun CinemaPlayActions(
     CinemaIconButton(if (watchlist) R.drawable.ic_bookmark_filled else R.drawable.ic_bookmark,
       stringResource(if (watchlist) R.string.remove_watchlist else R.string.add_watchlist),
       { setWatchlist(item.actionItemId, !watchlist) }, collectionEnabled)
+  }
+  if (showPlaybackMode && playTranscode != null) {
+    PlaybackModeDialog(
+      title = item.title,
+      onDirectPlay = { play(targetId, playback.played) },
+      onTranscode = { playTranscode(targetId, playback.played) },
+      onDismiss = { showPlaybackMode = false },
+    )
   }
 }
 
@@ -344,15 +381,21 @@ internal fun heroPlaybackCaption(item: MediaUi, includeEpisodeTitle: Boolean): S
 @Composable
 private fun CinemaTrackButton(icon: Int, label: String, value: String, modifier: Modifier, enabled: Boolean, onClick: () -> Unit) {
   val ink = if (enabled) Color.White else Color.White.copy(alpha = 0.6f)
-  Surface(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 48.dp),
-    shape = MaterialTheme.shapes.medium, color = Color.White.copy(alpha = 0.08f), contentColor = ink,
-    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))) {
-    Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      if (LocalDensity.current.fontScale <= 1.3f) PilotIcon(icon)
-      Column(Modifier.weight(1f)) {
-        Text(label, color = PilotPlayerTokens.secondary, style = MaterialTheme.typography.labelSmall)
-        Text(value, style = MaterialTheme.typography.labelLarge)
+  var focused by remember { mutableStateOf(false) }
+  Surface(
+    onClick = onClick, enabled = enabled,
+    modifier = modifier.onFocusChanged { focused = it.isFocused }.heightIn(min = 52.dp),
+    shape = MaterialTheme.shapes.medium,
+    color = Color.White.copy(alpha = if (focused) 0.22f else 0.08f),
+    contentColor = ink,
+    border = BorderStroke(if (focused) 2.5.dp else 1.dp, Color.White.copy(alpha = if (focused) 1f else 0.14f)),
+  ) {
+    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      if (LocalDensity.current.fontScale <= 1.3f) PilotIcon(icon, modifier = Modifier.size(18.dp))
+      Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, color = PilotPlayerTokens.secondary, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
       }
       PilotIcon(R.drawable.ic_chevron_down, modifier = Modifier.size(16.dp))
     }
@@ -468,11 +511,21 @@ internal fun EpisodeRow(
     val narrow = maxWidth < 360.dp || enlarged
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 12.dp)) {
-      Row(Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable(enabled = enabled, role = Role.Button) {
-        onNavigate?.invoke()
-        model.showDetail(item.id)
-      },
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 12.dp)) {
+      var rowFocused by remember { mutableStateOf(false) }
+      Row(
+        Modifier
+          .weight(1f)
+          .clip(MaterialTheme.shapes.medium)
+          .onFocusChanged { rowFocused = it.isFocused }
+          .background(if (rowFocused) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+          .then(if (rowFocused) Modifier.border(2.dp, Color.White, MaterialTheme.shapes.medium) else Modifier)
+          .clickable(enabled = enabled, role = Role.Button) {
+            onNavigate?.invoke()
+            model.showDetail(item.id)
+          }
+          .padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 12.dp),
+      ) {
         LandscapeCardImage(item, if (narrow) 88.dp else 120.dp, if (narrow) 56.dp else 76.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
           val title = item.episodeCode?.let { "$it ${item.title}" } ?: item.title

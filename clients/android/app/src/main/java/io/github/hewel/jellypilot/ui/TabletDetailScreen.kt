@@ -40,14 +40,17 @@ internal data class TabletDetailActions(
   val subtitle: (Int?) -> Unit,
   val detail: (String) -> Unit,
   val remotePlay: (MediaUi) -> Unit = {},
+  val playTranscode: (String, Boolean) -> Unit = { id, fromBeginning -> play(id, fromBeginning) },
 )
 
 @Composable
 internal fun DetailScreen(state: AppUiState, model: AppViewModel, tablet: Boolean) {
   val actions = remember(model) {
     TabletDetailActions(model::back, model::selectSeason, model::loadMoreEpisodes, model::loadDetailEpisodePreview,
-      model::playItem, model::setFavorite, model::setWatchlist, model::setPlayed,
-      { model.loadDetailTracks(it) }, model::selectDetailAudio, model::selectDetailSubtitle, model::showDetail, model::playOnAnotherDevice)
+      { id, fromBeginning -> model.playItem(id, fromBeginning, transcode = false) },
+      model::setFavorite, model::setWatchlist, model::setPlayed,
+      { model.loadDetailTracks(it) }, model::selectDetailAudio, model::selectDetailSubtitle, model::showDetail, model::playOnAnotherDevice,
+      { id, fromBeginning -> model.playItem(id, fromBeginning, transcode = true) })
   }
   AdaptiveDetailContent(state, tablet, actions) { phoneState, selectionResolved ->
     PhoneDetailScreen(phoneState, model, actions, selectionResolved)

@@ -250,6 +250,7 @@ struct SdkState {
     handoff_in_progress: bool,
     sign_out_cleanup_pending: bool,
     pending_watchlist_cleanup: HashMap<jellypilot_auth::SavedProfileKey, ProfileScope>,
+    playback_capabilities: jellypilot_media_server::PlaybackCapabilities,
 }
 
 /// Admission for one native playback command. A profile transition permanently
@@ -816,6 +817,7 @@ impl Sdk {
                 handoff_in_progress: false,
                 sign_out_cleanup_pending: false,
                 pending_watchlist_cleanup: HashMap::new(),
+                playback_capabilities: jellypilot_media_server::PlaybackCapabilities::default(),
             }),
             item_actions: item_actions::ItemActions::default(),
             account_op: Arc::new(AsyncMutex::new(())),
@@ -825,6 +827,20 @@ impl Sdk {
             playback: Mutex::new(playback::PlaybackRegistry::default()),
             shutdown: CancellationToken::new(),
         })
+    }
+
+    /// Configure device hardware decoder and bitrate limits for server transcode
+    /// negotiation (Direct Play within limits, HLS transcode above them).
+    pub fn set_playback_capabilities(
+        &self,
+        capabilities: jellypilot_media_server::PlaybackCapabilities,
+    ) {
+        if let Ok(mut state) = self.inner.state.lock() {
+            state.playback_capabilities = capabilities.clone();
+            if let Some(active) = state.active.as_ref() {
+                active.client.set_playback_capabilities(capabilities);
+            }
+        }
     }
 
     /// Mints an operation token bound to the current profile scope.
