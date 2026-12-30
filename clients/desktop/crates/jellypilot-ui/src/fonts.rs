@@ -13,8 +13,8 @@ use cosmic_text::{fontdb, Fallback, FontSystem, PlatformFallback};
 
 /// Unmodified Manrope V5 variable font, including its original 200-weight default.
 pub const MANROPE: &[u8] = include_bytes!("../../../../../assets/ui/fonts/ManropeV5VF.ttf");
-/// System CJK fallback is used instead of bundling the 20 MiB MiSans font.
-pub const MISANS: &[u8] = &[];
+/// Unmodified MiSans variable font, including its named Regular at weight 330.
+pub const MISANS: &[u8] = include_bytes!("../../../../../assets/ui/fonts/MiSansVF.ttf");
 
 /// Primary body typeface, rendered at weight 300 rather than the font's default 200.
 pub const BODY_FONT: Font = Font {
@@ -239,9 +239,7 @@ pub fn initialize() -> Result<(), io::Error> {
             .write()
             .map_err(|_| "iced font system lock is poisoned")?;
         for bytes in fonts() {
-            if !bytes.is_empty() {
-                system.load_font(Cow::Borrowed(bytes));
-            }
+            system.load_font(Cow::Borrowed(bytes));
         }
         configure(system.raw())
     });
@@ -254,7 +252,7 @@ fn configure(system: &mut FontSystem) -> Result<(), &'static str> {
     // families. Register runtime matching descriptors for our three semantic
     // weights; the shaper and rasterizer apply the real wght axis to the shared,
     // unchanged source. Keep the original face's weight and names intact.
-    for family in ["Manrope V5"] {
+    for family in ["Manrope V5", "MiSans VF"] {
         let db = system.db_mut();
         let original = db
             .faces()
@@ -296,10 +294,10 @@ struct BundledFallback {
 
 impl BundledFallback {
     fn new(locale: &str) -> Self {
-        let common = PlatformFallback.common_fallback().to_vec();
-        let han = PlatformFallback
-            .script_fallback(Script::Han, locale)
-            .to_vec();
+        let mut common = vec!["MiSans VF"];
+        common.extend_from_slice(PlatformFallback.common_fallback());
+        let mut han = vec!["MiSans VF"];
+        han.extend_from_slice(PlatformFallback.script_fallback(Script::Han, locale));
         Self { common, han }
     }
 }
