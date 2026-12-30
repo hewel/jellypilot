@@ -54,6 +54,7 @@ const DECODER_IMPORT_EXTENSIONS: &[&std::ffi::CStr] = &[
 pub struct DeviceContext {
     pub(crate) adapter: wgpu::Adapter,
     surface_format: wgpu::TextureFormat,
+    hdr_render: bool,
     available_formats: Vec<wgpu::TextureFormat>,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
@@ -94,10 +95,11 @@ impl DeviceContext {
     }
 
     /// Linux's HDR compositor needs continuous alpha coverage for translucent UI.
-    /// Keep a single renderer format across SDR/HDR transitions; the final pass
-    /// preserves SDR code values or converts the UI into the HDR10 container.
+    /// Use a float scene only when the presentation surface can actually output
+    /// HDR10 PQ; SDR-only surfaces render directly into `surface_format` without
+    /// an extra full-screen offscreen + composite pass.
     pub fn render_format(&self) -> wgpu::TextureFormat {
-        if cfg!(target_os = "linux") {
+        if self.hdr_render {
             wgpu::TextureFormat::Rgba16Float
         } else {
             self.surface_format
@@ -197,6 +199,14 @@ impl DeviceContext {
                 "the Vulkan surface has no supported SDR output format; available: {available_formats:?}",
             ))
         })?;
+        let hdr_render = cfg!(target_os = "linux")
+            && surface_format == wgpu::TextureFormat::Rgb10a2Unorm
+            && capabilities.format_capabilities.iter().any(|capability| {
+                capability.format == surface_format
+                    && capability
+                        .color_spaces
+                        .contains(wgpu::SurfaceColorSpaces::BT2100_PQ)
+            });
         let format = adapter.get_texture_format_features(wgpu::TextureFormat::Rgb10a2Unorm);
         if !format.allowed_usages.contains(
             wgpu::TextureUsages::RENDER_ATTACHMENT
@@ -371,6 +381,7 @@ impl DeviceContext {
         Ok(Self {
             adapter,
             surface_format,
+            hdr_render,
             available_formats,
             device,
             queue,

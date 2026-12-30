@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Opacity for an explicitly selected Hero image; image arrival alone is static.
 
 use std::time::Instant;
@@ -99,7 +100,7 @@ impl Widget<Message, Theme, iced::Renderer> for Fade {
       (state.started, event)
     {
       let progress =
-        now.saturating_duration_since(started).as_secs_f32() / TOKENS.durations.ms300.as_secs_f32();
+        now.saturating_duration_since(started).as_secs_f32() / TOKENS.durations.ms500.as_secs_f32();
       state.opacity = state.from + (1.0 - state.from) * TOKENS.easings.standard.sample(progress);
       if progress >= 1.0 {
         state.opacity = 1.0;

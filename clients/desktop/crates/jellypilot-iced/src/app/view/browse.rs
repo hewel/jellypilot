@@ -158,7 +158,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
 
   let navigation = container(header)
     .padding(iced::Padding {
-      top: TOKENS.spacing.s7,
+      top: 76.0,
       right: page_padding(class),
       bottom: TOKENS.spacing.s2,
       left: page_padding(class),

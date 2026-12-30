@@ -70,6 +70,32 @@ pub fn subscription(state: &State) -> Subscription<Message> {
         .map(|_| Message::Playback(PlaybackMessage::Intent(Box::new(PlaybackIntent::Tick)))),
     );
   }
+  if state.shell.images_visible
+    && state.shell.destination == super::state::Destination::Home
+    && !state.playback.view.lifecycle.playback_active
+    && !state.kernel.settings.snapshot().reduced_motion()
+  {
+    if let Some(full) = state.full.as_ref() {
+      let candidates: Vec<&str> = full
+        .home
+        .data
+        .hero_candidates()
+        .map(|(_, item)| item.id.as_str())
+        .collect();
+      if candidates.len() > 1 {
+        let current_id = full.home.data.featured_item().map(|item| item.id.as_str());
+        let current_index = current_id
+          .and_then(|id| candidates.iter().position(|candidate| *candidate == id))
+          .unwrap_or(0);
+        let next_id = candidates[(current_index + 1) % candidates.len()].to_owned();
+        subscriptions.push(
+          time::every(Duration::from_secs(7))
+            .with(next_id)
+            .map(|(id, _)| Message::Home(super::message::HomeMessage::HeroSelected(id))),
+        );
+      }
+    }
+  }
   if let Some(main) = state
     .shell
     .window_id

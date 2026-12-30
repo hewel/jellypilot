@@ -56,7 +56,12 @@ fn overview(state: &State, width: f32) -> Element<'_, Message> {
     space().height(TOKENS.spacing.s7),
     overview_section(state, Kind::History, &lists.history, width),
   ]
-  .padding([TOKENS.spacing.s10, TOKENS.spacing.s9])
+  .padding(iced::Padding {
+    top: 76.0,
+    right: TOKENS.spacing.s9,
+    bottom: TOKENS.spacing.s10,
+    left: TOKENS.spacing.s9,
+  })
   .width(Fill);
   scrollable(content)
     .smooth_scroll(false)
@@ -157,7 +162,12 @@ fn list_page(state: &State, kind: Kind, width: f32) -> Element<'_, Message> {
     pagination(state.kernel.locale, kind, page),
   ]
   .spacing(14)
-  .padding([TOKENS.spacing.s10, TOKENS.spacing.s9])
+  .padding(iced::Padding {
+    top: 76.0,
+    right: TOKENS.spacing.s9,
+    bottom: TOKENS.spacing.s10,
+    left: TOKENS.spacing.s9,
+  })
   .width(Fill);
   scrollable(content)
     .smooth_scroll(false)

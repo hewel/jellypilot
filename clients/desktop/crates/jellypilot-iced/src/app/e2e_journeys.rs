@@ -1311,12 +1311,12 @@ async fn journey_playback_queue_seek_volume_tools_and_intro_skip() {
   ));
 
   // 5. Per-series Intro Skipper override persists on disk.
-  assert_eq!(app.intro_mode(), Some(IntroMode::Automatic));
-  app.pb(PM::IntroModeChanged(false));
   assert_eq!(app.intro_mode(), Some(IntroMode::Manual));
+  app.pb(PM::IntroModeChanged(true));
+  assert_eq!(app.intro_mode(), Some(IntroMode::Automatic));
   assert_eq!(
     app.disk_cfg().snapshot().series_intro_mode(SHOW_ID, &scope),
-    IntroMode::Manual
+    IntroMode::Automatic
   );
 
   // 6. Stop and EOF produce clean idle state without error notices.
